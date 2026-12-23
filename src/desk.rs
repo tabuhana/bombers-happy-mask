@@ -33,6 +33,8 @@ const GAME_FADES: Duration = Duration::from_millis(380);
 // A game that hasn't drawn by then is shown as it is, with the way back over it.
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
 // As Bombers' own bars do it.
+// How far the bar reaches into the inner area. Home and the panes start under it, a game doesn't.
+const UNDER_BAR: f32 = BAR_AIR + BAR - RIM;
 const BAR_SLIDES: Duration = Duration::from_millis(420);
 const BAR_STAYS: Duration = Duration::from_millis(600);
 
@@ -115,7 +117,7 @@ struct Bar {
     out: Fade,
     // Puts it away once the mouse has been gone long enough.
     lingers: Option<Task<()>>,
-    // Home keeps it out.
+    // Out for good, which is everywhere but over a game.
     stays: bool,
     // The window is being dragged by it, or resized.
     held: bool,
@@ -169,6 +171,8 @@ pub struct Desk {
     panes: Vec<Pane>,
     in_use: Option<u32>,
     expanded: Option<u32>,
+    // The key for it, which a pane on its own has no use for.
+    expand_key: Fade,
     hand: Option<Hand>,
     marker: Glide,
     marker_shows: Fade,
@@ -211,6 +215,7 @@ impl Desk {
             panes: Vec::new(),
             in_use: None,
             expanded: None,
+            expand_key: Fade::still(false, PANE_FADES),
             hand: None,
             marker: Glide { takes: MARKER_MOVES, ..Glide::still(Rect::default()) },
             marker_shows: Fade::still(false, MARKER_MOVES),
@@ -233,7 +238,8 @@ impl Desk {
     }
 
     fn all(&self) -> Rect {
-        Rect { x: INSET, y: INSET, w: self.space.0 - INSET * 2.0, h: self.space.1 - INSET * 2.0 }
+        let h = self.space.1 - UNDER_BAR - INSET * 2.0;
+        Rect { x: INSET, y: UNDER_BAR + INSET, w: self.space.0 - INSET * 2.0, h }
     }
 
     fn placed(&self) -> Vec<(u32, Rect)> {
@@ -246,7 +252,9 @@ impl Desk {
 
     fn arrange(&mut self, at_once: bool) {
         let (all, expanded) = (self.all(), self.expanded);
-        for (id, rect) in self.placed() {
+        let placed = self.placed();
+        self.expand_key.go(placed.len() > 1);
+        for (id, rect) in placed {
             if let Some(pane) = self.pane(id) {
                 let rect = if expanded == Some(id) { all } else { rect };
                 pane.tucked.go(expanded.is_some_and(|expanded| expanded != id));
@@ -483,17 +491,17 @@ impl Desk {
         }
     }
 
-    // It hides over an open pane or a game, never on Home.
+    // It hides over a game, never over Home or the panes.
     fn keep_bar(&mut self, cx: &mut Context<Self>) {
-        let stays = self.view == View::Home && !matches!(self.stage, Stage::Leaving(_) | Stage::Game);
+        let stays = !matches!(self.stage, Stage::Leaving(_) | Stage::Game);
         if self.bar.stays == stays {
             return;
         }
         self.bar.stays = stays;
         if stays {
             self.bring_bar(cx);
-        } else if !self.bar.has_mouse && !self.bar.held {
-            // Something opened, so it makes room at once.
+        } else if !self.bar.held {
+            // It makes room at once, also when the mouse is still on the key that opened the game.
             self.put_bar_away(cx);
         }
     }
@@ -700,12 +708,10 @@ impl Desk {
         let art = &self.art;
         // Home steps back a little as the panes come over it.
         let size = 0.965 + 0.035 * shown;
-        // It starts under the bar, which stays out here.
-        let under = BAR_AIR + BAR - RIM;
-        let (w, h) = (self.space.0, self.space.1 - under);
+        let (w, h) = (self.space.0, self.space.1 - UNDER_BAR);
         let space = move |x: f32, y: f32, sw: f32, sh: f32| Rect {
             x: w * 0.5 + (x / 100.0 - 0.5) * w * size,
-            y: under + h * 0.6 + (y / 100.0 - 0.6) * h * size,
+            y: UNDER_BAR + h * 0.6 + (y / 100.0 - 0.6) * h * size,
             w: w * sw / 100.0 * size,
             h: h * sh / 100.0 * size,
         };
@@ -757,6 +763,7 @@ impl Desk {
         }
         // Laid out for where the pane is going, so nothing jumps about on the way.
         let (w, h) = (pane.glide.to.w - 2.0 - FRAME_RIM * 2.0, pane.glide.to.h - 2.0 - FRAME_RIM * 2.0 - STRIP_AIR - STRIP);
+        let key_shows = self.expand_key.now();
         let came = ease(share(pane.filled, PANE_FADES));
         let (sign, name, ground, writes) = match pane.screen {
             Some(screen) => (screen.icon(), screen.name(), screen.paper(), screen.ink()),
@@ -796,10 +803,15 @@ impl Desk {
                                 }),
                             )
                             .child(pane_key("split", id, "split", BAR_ON).on_click(cx.listener(move |desk, _, _, cx| desk.split(id, cx))))
-                            .child(
-                                pane_key("expand", id, if is_expanded { "shrink" } else { "expand" }, BAR_ON)
-                                    .on_click(cx.listener(move |desk, _, _, cx| desk.expand(id, cx))),
-                            )
+                            .when(key_shows > 0.0, |strip| {
+                                strip.child(
+                                    pane_key("expand", id, if is_expanded { "shrink" } else { "expand" }, BAR_ON)
+                                        .w(px(24.0 * key_shows))
+                                        .overflow_hidden()
+                                        .opacity(key_shows)
+                                        .on_click(cx.listener(move |desk, _, _, cx| desk.expand(id, cx))),
+                                )
+                            })
                             .child(pane_key("close", id, "x", CLOSE).on_click(cx.listener(move |desk, _, _, cx| desk.close(id, cx)))),
                     )
                     .when(lifted > 0.0, |paper| {
@@ -945,6 +957,7 @@ impl Desk {
     fn is_moving(&self) -> bool {
         self.view_since.elapsed() < VIEW_FADES
             || self.bar.out.is_moving()
+            || self.expand_key.is_moving()
             || self.marker.is_moving()
             || self.marker_shows.is_moving()
             || matches!(self.hand, Some(Hand::Pane { lifted: Some(since), .. }) if since.elapsed() < PANE_FADES)

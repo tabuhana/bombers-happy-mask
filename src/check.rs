@@ -101,9 +101,15 @@ impl Check<'_> {
         std::fs::create_dir_all(shots())?;
         self.wait(500).await;
         self.ask(|desk, cx| desk.open(Screen::Weather, None, cx))?;
-        self.until("opening a pane sends the bar away at once", 520, Desk::bar_is_away).await?;
+        self.wait(520).await;
+        self.now("the bar stays over a pane", Desk::bar_is_out)?;
+        self.picture("p0-one-alone")?;
         for screen in [Screen::Moods, Screen::Food, Screen::Gifts] {
             self.ask(|desk, cx| desk.open(screen, None, cx))?;
+            if screen == Screen::Moods {
+                self.wait(60).await;
+                self.picture("p0-second-on-its-way")?;
+            }
             self.wait(520).await;
         }
         let bar = |at: Rect| (at.x + 90.0, at.y + 24.0);
@@ -154,7 +160,7 @@ impl Check<'_> {
         self.click(key(gifts, 1.0)).await;
         let size = self.cx.update(|window, _| window.viewport_size())?;
         let big = self.where_is(Screen::Gifts)?;
-        self.tell("expand fills the space", near(big.w, f32::from(size.width) - 28.0) && near(big.h, f32::from(size.height) - 28.0));
+        self.tell("expand fills the space", near(big.w, f32::from(size.width) - 28.0) && near(big.h, f32::from(size.height) - 66.0));
         self.picture("p5-expanded")?;
         self.click(key(big, 1.0)).await;
         let back = self.where_is(Screen::Gifts)?;
@@ -214,18 +220,12 @@ impl Check<'_> {
         let before = self.ask(|desk, _| desk.arrangement())?;
         self.tell("a pane is scrolled down", before.iter().any(|(_, _, scrolled)| *scrolled < -50.0));
 
-        self.until("the bar is away over the panes", 2000, Desk::bar_is_away).await?;
-        self.touch_top().await?;
+        self.now("the bar stays over the panes", Desk::bar_is_out)?;
         self.ask(|desk, cx| desk.mouse_at(20.0, cx))?;
-        self.picture("5-four-and-bar")?;
-        self.wait(1200).await;
-        self.now("the bar stays while the mouse is on it", Desk::bar_is_out)?;
-        self.ask(|desk, cx| desk.mouse_at(300.0, cx))?;
-        self.until("and goes when the mouse leaves it", 2000, Desk::bar_is_away).await?;
 
         self.ask(|desk, cx| desk.swap(cx))?;
         self.until("the game opened", 8000, Desk::is_in_game).await?;
-        self.wait(200).await;
+        self.until("the bar made room at once, the mouse still on it", 200, Desk::bar_is_away).await?;
         self.whose_mouse(false)?;
         self.touch_top().await?;
         self.whose_mouse(true)?;
@@ -280,7 +280,7 @@ impl Check<'_> {
         self.tell("the panes are still as they were left", before == last);
 
         self.ask(|desk, cx| desk.press_mark(cx))?;
-        self.until("back on Home, the bar comes and stays", 2000, Desk::bar_is_out).await?;
+        self.until("the bar stays, back on Home", 2000, Desk::bar_is_out).await?;
         self.ask(|desk, cx| desk.swap(cx))?;
         self.until("a game opened from Home", 8000, Desk::is_in_game).await?;
         self.until("sends the bar away", 3000, Desk::bar_is_away).await?;

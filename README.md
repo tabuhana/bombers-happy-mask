@@ -14,7 +14,7 @@ cargo run --release
 ```
 
 The controller key in the bar opens a three.js game from `../../../../game-vibes-kit/games`, which isn't part of this repo.
-Touch the top edge for the bar, or press F10 to go between the game and the panes.
+In a game, touch the top edge for the bar, or press F10 to go between the game and the panes.
 
 ```
 cargo run --release --features pictures -- --check

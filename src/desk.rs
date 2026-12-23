@@ -15,6 +15,7 @@ use gpui::{
 use crate::look::*;
 use crate::play::{self, News, Order};
 use crate::screens::{Said, Screen, choose};
+use crate::settings::Settings;
 use crate::tree::{Aim, Along, Rect, Side, Tree, way_to_split};
 
 pub use home::Ready;
@@ -47,6 +48,8 @@ const BAR_AIR: f32 = RIM + 4.0;
 const BAR: f32 = 34.0;
 // How near the top the mouse brings the bar out.
 const TOUCH: f32 = RIM + 4.0;
+// On the outside the bar is as high as the plate above the content, which starts at the same height either way.
+const BAR_OUTSIDE: f32 = RIM + UNDER_BAR;
 const INSET: f32 = 8.0;
 
 // Panes and widgets are the window over again, smaller: a thin frame, and a bar of their own that floats inside and stays.
@@ -54,9 +57,9 @@ const FRAME_RIM: f32 = 4.0;
 const STRIP_AIR: f32 = 4.0;
 const STRIP: f32 = 30.0;
 
-// The inner area's round corners, and how wide a frame draws them.
+// The inner area's round corners, and how wide a frame draws them. It reaches well past the window's own corners.
 const ROUND: f32 = 8.4;
-const AROUND: f32 = 20.0;
+const AROUND: f32 = 100.0;
 
 struct Glide {
     from: Rect,
@@ -186,6 +189,10 @@ pub struct Desk {
     view_since: Instant,
     space: (f32, f32),
     bar: Bar,
+    pub settings: Settings,
+    // How far the bars have gone outside. Over a game the window's bar always floats.
+    outside: Fade,
+    strips_outside: Fade,
     mouse_was_here: bool,
     stage: Stage,
     game_is_open: bool,
@@ -212,6 +219,7 @@ impl Desk {
             }
         })
         .detach();
+        let settings = Settings::load();
         Desk {
             home: Home::new(ready, cx),
             said: Said::default(),
@@ -235,6 +243,9 @@ impl Desk {
                 held: false,
                 has_mouse: false,
             },
+            settings,
+            outside: Fade::still(settings.bars_outside, BAR_SLIDES),
+            strips_outside: Fade::still(settings.bars_outside, BAR_SLIDES),
             mouse_was_here: false,
             stage: Stage::Bombers,
             game_is_open: false,
@@ -506,6 +517,8 @@ impl Desk {
     // It hides over a game, never over Home or the panes.
     fn keep_bar(&mut self, cx: &mut Context<Self>) {
         let stays = !matches!(self.stage, Stage::Leaving(_) | Stage::Game);
+        self.outside.go(self.settings.bars_outside && stays);
+        self.strips_outside.go(self.settings.bars_outside);
         if self.bar.stays == stays {
             return;
         }
@@ -516,6 +529,17 @@ impl Desk {
             // It makes room at once, also when the mouse is still on the key that opened the game.
             self.put_bar_away(cx);
         }
+    }
+
+    pub fn change_look(&mut self, cx: &mut Context<Self>) {
+        self.settings.bars_outside = !self.settings.bars_outside;
+        self.settings.save();
+        cx.notify();
+    }
+
+    // How far the window's bar and the bars inside have gone outside, for the self-check.
+    pub fn bars_are_outside(&self) -> (f32, f32) {
+        (self.outside.now(), self.strips_outside.now())
     }
 
     pub fn bar_is_out(&self) -> bool {
@@ -668,13 +692,14 @@ impl Desk {
         let on_home = self.view == View::Home;
         let open = self.tree.as_ref().map_or(0, |_| self.placed().len());
         let playing = self.game_is_open;
-        surface(false)
+        div()
+            .relative()
             .flex()
             .items_center()
             .size_full()
             .occlude()
-            .shadow(shadow())
-            .px(px(2.0))
+            .child(floats(false, PLATE, 1.0 - self.outside.now()))
+            .px(px(mix(2.0, 2.0 + BAR_AIR, self.outside.now())))
             .gap(em(0.15))
             .child(
                 key("home")
@@ -711,6 +736,15 @@ impl Desk {
             )
             .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
             .when(on_home && self.stage == Stage::Bombers, |bar| bar.child(self.home_keys(cx)))
+            .when(self.stage == Stage::Bombers, |bar| {
+                let sign = if self.settings.bars_outside { "bars-out" } else { "bars-in" };
+                bar.child(
+                    key("look")
+                        .group("look")
+                        .child(icon(sign, 1.0, ink(BAR_INK_SOFT)).group_hover("look", |icon| icon.text_color(ink(BAR_INK))))
+                        .on_click(cx.listener(|desk, _, _, cx| desk.change_look(cx))),
+                )
+            })
             .child(words(clock(), 0.93).px(em(0.6)).font_weight(FontWeight::MEDIUM))
             .child(window_key("\u{E921}", WindowControlArea::Min, BAR_HOVER))
             .child(window_key("\u{E922}", WindowControlArea::Max, BAR_HOVER))
@@ -718,11 +752,13 @@ impl Desk {
     }
 
     fn widget(&self, id: u32, screen: Screen, at: Rect, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let face = div().size_full().pt(px(STRIP_AIR + STRIP)).children(screen.face(&self.said, at.h - (STRIP_AIR + STRIP) - FRAME_RIM * 2.0));
-        at_rect(frame(false), at)
+        let out = self.strips_outside.now();
+        let face = div().size_full().pt(px(under_strip(out))).children(screen.face(&self.said, at.h - (STRIP_AIR + STRIP) - FRAME_RIM * 2.0));
+        at_rect(frame(false, out), at)
             .shadow(shadow())
             .id(("widget", id))
-            .child(paper(screen.paper(), screen.ink()).child(face).child(strip(screen.icon(), screen.name(), false)))
+            .child(paper(screen.paper(), screen.ink()).child(face))
+            .child(over_paper(out).child(strip(screen.icon(), screen.name(), false, out)))
             .when(live, |widget| {
                 widget
                     .cursor_pointer()
@@ -758,7 +794,8 @@ impl Desk {
             Some(screen) => screen.full(id, w, h, &self.said, cx),
             None => choose::full(id, h, cx),
         };
-        at_rect(frame(in_use), at)
+        let out = self.strips_outside.now();
+        at_rect(frame(in_use, out), at)
             .id(("pane", id))
             .opacity((1.0 - gone) * (1.0 - tucked))
             .occlude()
@@ -773,13 +810,16 @@ impl Desk {
                             .top(em(0.4 * (1.0 - came)))
                             .opacity(came)
                             // What scrolls goes under the bar.
-                            .pt(px(STRIP_AIR + STRIP))
+                            .pt(px(under_strip(out)))
                             .overflow_y_scroll()
                             .track_scroll(&pane.scroll)
                             .child(content),
-                    )
+                    ),
+            )
+            .child(
+                over_paper(out)
                     .child(
-                        strip(sign, name, in_use)
+                        strip(sign, name, in_use, out)
                             .occlude()
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -799,10 +839,11 @@ impl Desk {
                             })
                             .child(pane_key("close", id, "x", CLOSE).on_click(cx.listener(move |desk, _, _, cx| desk.close(id, cx)))),
                     )
-                    .when(lifted > 0.0, |paper| {
-                        paper.child(div().absolute().inset_0().bg(rgba(0x0F0D13_00 | (0x60 as f32 * lifted) as u32)))
-                    }),
             )
+            .when(lifted > 0.0, |pane| {
+                let dark = rgba(0x0F0D13_00 | (0x60 as f32 * lifted) as u32);
+                pane.child(div().absolute().inset_0().rounded(px(FRAME_ROUND - 1.0)).bg(dark))
+            })
             .into_any_element()
     }
 
@@ -930,7 +971,7 @@ impl Desk {
     fn plate(&self) -> Div {
         div()
             .absolute()
-            .top(px(RIM - AROUND))
+            .top(px(mix(RIM, BAR_OUTSIDE, self.outside.now()) - AROUND))
             .left(px(RIM - AROUND))
             .right(px(RIM - AROUND))
             .bottom(px(RIM - AROUND))
@@ -942,6 +983,8 @@ impl Desk {
     fn is_moving(&self) -> bool {
         self.view_since.elapsed() < VIEW_FADES
             || self.bar.out.is_moving()
+            || self.outside.is_moving()
+            || self.strips_outside.is_moving()
             || self.expand_key.is_moving()
             || self.home.is_moving()
             || self.marker.is_moving()
@@ -980,7 +1023,9 @@ impl Render for Desk {
         }
         self.mouse_was_here = mouse_is_here;
         // Away, it lies past the window's edge, its shadow too.
-        let lies = BAR_AIR - (BAR_AIR + BAR + 36.0) * (1.0 - self.bar.out.now());
+        let outside = self.outside.now();
+        let lies = mix(BAR_AIR, 0.0, outside) - (BAR_AIR + BAR + SHADOW_REACHES) * (1.0 - self.bar.out.now());
+        let (side, rim) = (mix(BAR_AIR, 0.0, outside), mix(RIM, 0.0, outside));
         let desk = cx.entity().downgrade();
         if self.is_moving() {
             window.request_animation_frame();
@@ -1006,16 +1051,19 @@ impl Render for Desk {
                     .opacity(cover)
                     .when(cover > 0.0, |inner| inner.child(self.bombers(cx))),
             )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(lies))
-                    .left(px(BAR_AIR))
-                    .right(px(BAR_AIR))
-                    .h(px(BAR))
-                    .child(self.bar(cx)),
-            )
             .child(self.plate())
+            // Floating, it comes out from under the rim, and its shadow stays off it.
+            .child(
+                div().absolute().top(px(rim)).left(px(rim)).right(px(rim)).h(px(BAR_AIR + BAR + SHADOW_REACHES)).overflow_hidden().child(
+                    div()
+                        .absolute()
+                        .top(px(lies - rim))
+                        .left(px(side - rim))
+                        .right(px(side - rim))
+                        .h(px(mix(BAR, BAR_OUTSIDE, outside)))
+                        .child(self.bar(cx)),
+                ),
+            )
             .child(canvas(
                 |_, _, _| (),
                 move |_, _, window, _| {
@@ -1057,24 +1105,41 @@ fn at_rect<T: Styled>(what: T, at: Rect) -> T {
     what.absolute().left(px(at.x)).top(px(at.y)).w(px(at.w)).h(px(at.h))
 }
 
-fn frame(in_use: bool) -> Div {
-    surface(in_use).flex().flex_col().p(px(FRAME_RIM))
+// A pane's or a widget's frame. With its bar outside, the paper starts under the bar.
+fn frame(in_use: bool, outside: f32) -> Div {
+    surface(in_use).flex().flex_col().p(px(FRAME_RIM)).pt(px(FRAME_RIM + STRIP * outside))
 }
 
-// The bar of a pane or a widget, floating on its own background.
-fn strip(sign: &'static str, name: &'static str, in_use: bool) -> Div {
-    surface(in_use)
+// How far below the paper's top the content starts. The paper moves the other way, so the content stays put.
+fn under_strip(outside: f32) -> f32 {
+    STRIP_AIR + STRIP * (1.0 - outside)
+}
+
+// Where a pane's or a widget's bar lies. Its shadow doesn't leave the paper.
+fn over_paper(outside: f32) -> Div {
+    div()
         .absolute()
-        .top(px(STRIP_AIR))
-        .left(px(STRIP_AIR))
-        .right(px(STRIP_AIR))
+        .top(px(FRAME_RIM * (1.0 - outside)))
+        .left(px(FRAME_RIM))
+        .right(px(FRAME_RIM))
+        .bottom(px(FRAME_RIM))
+        .overflow_hidden()
+}
+
+fn strip(sign: &'static str, name: &'static str, in_use: bool, outside: f32) -> Div {
+    let air = px(STRIP_AIR * (1.0 - outside));
+    div()
+        .absolute()
+        .top(px(mix(STRIP_AIR, FRAME_RIM / 2.0, outside)))
+        .left(air)
+        .right(air)
         .h(px(STRIP))
-        .shadow(shadow())
         .flex()
         .items_center()
         .pl(em(0.6))
         .pr(px(2.0))
         .text_color(ink(FRAME_INK))
+        .when(outside < 1.0, |strip| strip.child(floats(in_use, if in_use { FRAME_IN_USE } else { FRAME }, 1.0 - outside)))
         .child(icon(sign, 0.99, ink(FRAME_INK)).mr(em(0.5)))
         .child(one_line(strong(name, 0.86)).flex_1())
 }

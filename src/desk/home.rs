@@ -210,16 +210,7 @@ impl Home {
     }
 
     fn save(&self) {
-        let write = || -> anyhow::Result<()> {
-            if let Some(folder) = self.ready.file.parent() {
-                std::fs::create_dir_all(folder)?;
-            }
-            // Written beside it first, so a crash halfway never leaves half a Home.
-            let beside = self.ready.file.with_extension("new");
-            std::fs::write(&beside, serde_json::to_vec_pretty(&self.ready.board)?)?;
-            Ok(std::fs::rename(beside, &self.ready.file)?)
-        };
-        if let Err(error) = write() {
+        if let Err(error) = crate::settings::write(&self.ready.file, &self.ready.board) {
             eprintln!("Home could not be saved: {error}");
         }
     }

@@ -5,6 +5,7 @@ mod field;
 mod look;
 mod play;
 mod screens;
+mod settings;
 mod studio;
 mod tree;
 
@@ -47,7 +48,9 @@ pub fn saves() -> PathBuf {
 fn open(cx: &mut App) {
     desk::bind(cx);
     if is_checking() {
-        let _ = std::fs::remove_file(saves().join("home.json"));
+        for file in ["home.json", "settings.json"] {
+            let _ = std::fs::remove_file(saves().join(file));
+        }
     }
     let studio = Studio::new(cx.svg_renderer(), saves().join("pictures"));
     cx.spawn(async move |cx| {

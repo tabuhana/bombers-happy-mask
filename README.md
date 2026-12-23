@@ -14,6 +14,8 @@ cargo run --release
 ```
 
 The controller key in the bar opens a three.js game from `../../../../game-vibes-kit/games`, which isn't part of this repo.
+The key beside the clock switches between two looks: bars that float inside, or bars on the outside.
+
 **Arrange** in the bar unlocks Home: move, resize and turn things, add pictures and widgets, change the wallpaper. Home and
 copies of its pictures are kept in `saves/`.
 
@@ -23,7 +25,7 @@ In a game, touch the top edge for the bar, or press F10 to go between the game a
 cargo run --release --features pictures -- --check
 ```
 
-tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, and each saves what it drew in `shots/`.
+tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, and each saves what it drew in `shots/`.
 
 ## Good to know
 

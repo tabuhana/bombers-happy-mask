@@ -1,4 +1,4 @@
-// `happy-mask.exe --check` tries the swap by itself, `--check-panes` the panes, `--check-home` Home, and then the window closes.
+// `happy-mask.exe --check` tries the swap by itself, `--check-panes` the panes, `--check-home` Home, `--check-looks` the two looks, and then the window closes.
 // The real mouse and keys are left alone.
 
 use std::path::Path;
@@ -26,6 +26,7 @@ pub fn run(desk: Entity<Desk>, window: &mut Window, cx: &mut App) {
             let done = match asked.as_str() {
                 "--check-panes" => check.panes().await,
                 "--check-home" => check.home().await,
+                "--check-looks" => check.looks().await,
                 _ => check.swap().await,
             };
             if let Err(error) = done {
@@ -123,6 +124,72 @@ impl Check<'_> {
         let (from, to) = (Desk::in_window(from), Desk::in_window(to));
         self.drag(from, to).await;
         self.release(to).await;
+    }
+
+    async fn looks(&mut self) -> anyhow::Result<()> {
+        std::fs::create_dir_all(shots())?;
+        self.wait(1200).await;
+        let outside = |desk: &Desk| desk.bars_are_outside() == (1.0, 1.0);
+        let floating = |desk: &Desk| desk.bars_are_outside() == (0.0, 0.0);
+        self.now("the bars float at first", floating)?;
+        let w = f32::from(self.cx.update(|window, _| window.viewport_size())?.width);
+        let key = (w - 170.0, 27.0);
+        play::order(Order::Mouse(Mouse::Press, key.0, key.1));
+        play::order(Order::Mouse(Mouse::Release, key.0, key.1));
+        self.wait(70).await;
+        self.picture("l1-on-its-way")?;
+        self.until("the key in the bar puts them outside", 1000, outside).await?;
+        self.picture("l2-home-outside")?;
+        self.tell("and that is kept", crate::settings::Settings::load().bars_outside);
+
+        for screen in [Screen::Moods, Screen::Food, Screen::Calendar] {
+            self.ask(|desk, cx| desk.open(screen, None, cx))?;
+            self.wait(560).await;
+        }
+        self.ask(|desk, cx| {
+            desk.scroll_last(40.0);
+            cx.notify();
+        })?;
+        self.wait(60).await;
+        self.picture("l3-panes-outside")?;
+        let before = self.ask(|desk, _| desk.arrangement())?;
+        self.ask(|desk, cx| desk.change_look(cx))?;
+        self.wait(520).await;
+        self.now("back to floating", floating)?;
+        self.picture("l4-panes-floating")?;
+        let after = self.ask(|desk, _| desk.arrangement())?;
+        self.tell("nothing in the panes moved, scrolling too", before == after);
+        self.ask(|desk, cx| desk.change_look(cx))?;
+        self.wait(520).await;
+
+        self.ask(|desk, cx| desk.swap(cx))?;
+        let mut seen = false;
+        for _ in 0..400 {
+            let (bar, _) = self.ask(|desk, _| desk.bars_are_outside())?;
+            if bar > 0.0 && bar < 1.0 {
+                self.wait(40).await;
+                self.picture("l5-into-a-game")?;
+                seen = true;
+                break;
+            }
+            self.wait(10).await;
+        }
+        self.tell("a game sends the outside bar away smoothly", seen);
+        self.until("the game opened", 8000, Desk::is_in_game).await?;
+        self.until("with its bar away", 1000, |desk| desk.bar_is_away() && desk.bars_are_outside().0 == 0.0).await?;
+        self.picture("l6-in-the-game")?;
+        self.touch_top().await?;
+        self.now("over a game the bar floats", |desk| desk.bars_are_outside().0 == 0.0)?;
+        self.picture("l7-over-the-game")?;
+        self.ask(|desk, cx| desk.back(true, cx))?;
+        self.wait(70).await;
+        self.picture("l8-out-of-the-game")?;
+        self.until("closing it puts the bar back outside", 1500, |desk| outside(desk) && desk.bar_is_out() && desk.is_home()).await?;
+        self.wait(60).await;
+        self.picture("l9-back")?;
+        let last = self.ask(|desk, _| desk.arrangement())?;
+        self.tell("with the panes as they were", before == last);
+        Ok(())
     }
 
     async fn home(&mut self) -> anyhow::Result<()> {

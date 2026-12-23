@@ -21,7 +21,7 @@ pub const ACCENT: u32 = 0xF2B36F;
 pub const CLOSE: u32 = 0xC8584F;
 
 // One surface for everything that floats: the bar, the widgets and the panes.
-const FRAME: u32 = 0x1B1920;
+pub const FRAME: u32 = 0x1B1920;
 pub const FRAME_IN_USE: u32 = 0x2A2630;
 pub const FRAME_INK: u32 = 0xF4F0F7;
 // Where a carried pane would land, and the grip on the line between two panes.
@@ -54,9 +54,33 @@ pub fn surface(in_use: bool) -> Div {
         .border_color(edge(in_use))
 }
 
+// How far below a thing its shadow can still be seen.
+pub const SHADOW_REACHES: f32 = 56.0;
+
 pub fn shadow() -> Vec<BoxShadow> {
+    faint_shadow(1.0)
+}
+
+// What makes a bar float: an edge and a shadow. They fade as it goes outside, onto a ground of the same colour, and
+// the bar itself never turns see-through on the way.
+pub fn floats(in_use: bool, on: u32, shows: f32) -> Div {
+    let (from, to) = (rgb(on), rgb(if in_use { FRAME_IN_USE } else { FRAME }));
+    let ground = Rgba { r: mix(from.r, to.r, shows), g: mix(from.g, to.g, shows), b: mix(from.b, to.b, shows), a: 1.0 };
+    let edge = edge(in_use);
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(px(FRAME_ROUND))
+        .bg(ground)
+        .border_1()
+        .border_color(Rgba { a: edge.a * shows, ..edge })
+        .shadow(faint_shadow(shows))
+}
+
+fn faint_shadow(shows: f32) -> Vec<BoxShadow> {
+    let colour = rgba(0x0C08164D);
     vec![BoxShadow {
-        color: rgba(0x0C08164D).into(),
+        color: Rgba { a: colour.a * shows, ..colour }.into(),
         offset: point(px(0.0), px(8.0)),
         blur_radius: px(24.0),
         spread_radius: px(0.0),
@@ -67,6 +91,10 @@ pub fn shadow() -> Vec<BoxShadow> {
 // The sketch's own curve for everything that moves.
 pub fn ease(along: f32) -> f32 {
     1.0 - (1.0 - along.clamp(0.0, 1.0)).powi(5)
+}
+
+pub fn mix(from: f32, to: f32, along: f32) -> f32 {
+    from + (to - from) * along
 }
 
 pub fn row() -> Div {
@@ -109,7 +137,7 @@ macro_rules! pictures {
 pictures!(
     "note", "food", "rain", "cloud", "sun", "partly", "snow", "smile", "x", "pad", "min", "folder", "pin", "tick",
     "plus", "split", "expand", "shrink", "bomb", "spark", "book", "calendar", "undo", "redo", "front", "back", "copy", "trash", "tape", "board",
-    "picture", "art-poster", "art-lake", "art-flowers", "art-sticker", "wall-dusk", "wall-sea", "wall-meadow", "wall-paper", "wall-plum",
+    "picture", "bars-in", "bars-out", "art-poster", "art-lake", "art-flowers", "art-sticker", "wall-dusk", "wall-sea", "wall-meadow", "wall-paper", "wall-plum",
 );
 
 pub fn picture(name: &str) -> Option<&'static [u8]> {

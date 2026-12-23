@@ -4,10 +4,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui::{ClipboardEntry, Entity, ExternalPaths, KeyDownEvent, Modifiers, PathBuilder, PathPromptOptions, RenderImage, SharedString, fill, size};
+use gpui::{ClipboardEntry, Entity, KeyDownEvent, Modifiers, PathBuilder, PathPromptOptions, RenderImage, SharedString, fill, size};
 
 use super::*;
 use crate::board::{Board, Extent, Guide, Look, Page, Place, Source, Spot, Thing, What, line_up, refit, turn_to};
+use crate::drops::Given;
 use crate::field::Field;
 use crate::studio::{ART, Card, Drawn, FRAMES, Studio, WALLPAPERS};
 
@@ -20,16 +21,26 @@ const NOTE_STAYS: Duration = Duration::from_millis(3600);
 const SLACK: f32 = 4.0;
 const HANDLE: f32 = 11.0;
 const HANDLE_TOUCH: f32 = 11.0;
-const SHELF: f32 = 252.0;
-const TOOLS: f32 = 38.0;
+// The rail on the left, its keys, and the shelf that comes out of it.
+const RAIL: f32 = 66.0;
+const RAIL_KEY: f32 = 56.0;
+const RAIL_AIR: f32 = 5.0;
+const SHELF: f32 = 244.0;
+const TILE: f32 = 108.0;
+const TOOLS: f32 = 42.0;
 const TOOLS_AIR: f32 = 12.0;
+// How far apart several new pictures land.
+const APART: f32 = 26.0;
 const LONGEST_WORDS: usize = 60;
 const UNDOS: usize = 100;
 // The widest a picture is drawn while it is being turned, so it keeps up with the hand.
 const WIDEST_TURNING: u32 = 420;
 const DOTS_APART: f32 = 28.0;
 const DOT: u32 = 0xFFFFFF38;
-const QUIET: u32 = 0x26222C;
+const QUIET: u32 = 0x302A38;
+const CARD: u32 = 0xFCFBF7;
+const CARD_PHOTO: u32 = 0xE6DFD6;
+const CARD_INK: u32 = 0x8D8478;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -37,6 +48,9 @@ enum Tab {
     Pictures,
     Wallpaper,
 }
+
+const TABS: [(Tab, &str, &str); 3] =
+    [(Tab::Widgets, "widgets", "Widgets"), (Tab::Pictures, "picture", "Pictures"), (Tab::Wallpaper, "wall", "Wallpaper")];
 
 // What the mouse holds on the board.
 pub(super) enum Grip {
@@ -79,6 +93,13 @@ pub(super) struct Home {
     picked: Vec<u32>,
     shelf: Fade,
     tab: Tab,
+    tab_was: Tab,
+    tab_since: Instant,
+    // Rail and shelf are out of the way while something is in the hand.
+    tucked: Fade,
+    // Pictures from outside, held over the board: where, and how many.
+    carried: ((f32, f32), usize),
+    landing: Fade,
     tools: Fade,
     // What the tools were last for, while they leave.
     tools_for: Option<u32>,
@@ -94,11 +115,6 @@ pub(super) struct Home {
     above: Entity<Field>,
     below: Entity<Field>,
     note: Option<(SharedString, Instant)>,
-}
-
-enum Given {
-    Path(PathBuf),
-    Bytes(Vec<u8>),
 }
 
 fn load(file: &Path) -> Board {
@@ -165,6 +181,11 @@ impl Home {
             picked: Vec::new(),
             shelf: Fade::still(false, SLIDES),
             tab: Tab::Widgets,
+            tab_was: Tab::Widgets,
+            tab_since: Instant::now() - SLIDES,
+            tucked: Fade::still(false, SLIDES),
+            carried: ((0.0, 0.0), 0),
+            landing: Fade::still(false, COMES),
             tools: Fade::still(false, SLIDES),
             tools_for: None,
             tools_on_top: false,
@@ -191,14 +212,21 @@ impl Home {
     }
 
     pub fn is_moving(&self) -> bool {
+        self.is_settling() || self.note.is_some()
+    }
+
+    // Everything but the note, which goes by itself.
+    fn is_settling(&self) -> bool {
         self.arranging.is_moving()
             || self.shelf.is_moving()
+            || self.tab_since.elapsed() < SLIDES
+            || self.tucked.is_moving()
+            || self.landing.is_moving()
             || self.tools.is_moving()
             || !self.glides.is_empty()
             || !self.came.is_empty()
             || !self.leaving.is_empty()
             || self.wall_was.is_some()
-            || self.note.is_some()
     }
 
     fn tidy(&mut self) {
@@ -490,6 +518,7 @@ impl Desk {
                 let by = (to.0 - pressed.0, to.1 - pressed.1);
                 *moves |= by.0.hypot(by.1) >= SLACK;
                 if *moves {
+                    self.home.tucked.go(true);
                     let moved = |by: (f32, f32)| {
                         were.iter().map(move |(id, spot)| (*id, Spot { x: spot.x + by.0, y: spot.y + by.1, ..*spot }))
                     };
@@ -510,12 +539,14 @@ impl Desk {
                 }
             }
             Grip::Corner { id, corner, was, off } => {
+                self.home.tucked.go(true);
                 if let Some(thing) = self.board().thing_mut(*id) {
                     let (keeps, least) = (thing.keeps_shape(), thing.least());
                     thing.put(was.pulled(*corner, (to.0 - off.0, to.1 - off.1), keeps, least), page);
                 }
             }
             Grip::Turner { id, off, .. } => {
+                self.home.tucked.go(true);
                 if let Some(thing) = self.board().thing_mut(*id) {
                     let spot = thing.spot(page);
                     let turn = turn_to((spot.x, spot.y), to, true) + *off;
@@ -538,7 +569,9 @@ impl Desk {
             }
             Grip::Fresh { what, pressed } => {
                 if (to.0 - pressed.0).hypot(to.1 - pressed.1) >= SLACK {
-                    self.home.shelf.go(false);
+                    self.home.tucked.go(true);
+                    // The tools were for something else.
+                    self.home.tools.go(false);
                     self.home.was = Some(self.home.ready.board.clone());
                     let id = self.board().put_new(what.clone(), to, page);
                     self.home.came.insert(id, Instant::now());
@@ -553,6 +586,7 @@ impl Desk {
     }
 
     pub(super) fn drop_page(&mut self, grip: Grip, cx: &mut Context<Self>) {
+        self.home.tucked.go(false);
         self.home.guides.clear();
         if let Grip::Fresh { what, .. } = &grip {
             self.press_shelf(what.clone(), cx);
@@ -572,6 +606,7 @@ impl Desk {
     pub(super) fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.hand, Some(Hand::Board(_))) {
             self.hand = None;
+            self.home.tucked.go(false);
             self.home.guides.clear();
             if let Some(was) = self.home.was.take() {
                 let now = std::mem::replace(self.board(), was);
@@ -669,7 +704,7 @@ impl Desk {
     // ---- adding ----
 
     fn press_shelf(&mut self, what: What, cx: &mut Context<Self>) {
-        let shelf = if self.home.shelf.on { SHELF + INSET } else { 0.0 };
+        let shelf = if self.home.shelf.on { RAIL + SHELF + INSET } else { 0.0 };
         if !matches!(what, What::Picture(_)) && self.home.ready.board.has(&what) {
             self.change(cx, |board, _| board.things.retain(|thing| thing.what != what));
             return;
@@ -705,8 +740,34 @@ impl Desk {
         self.take_in(given, None, false, cx);
     }
 
-    pub fn drop_files(&mut self, paths: Vec<PathBuf>, at: (f32, f32), cx: &mut Context<Self>) {
-        self.take_in(paths.into_iter().map(Given::Path).collect(), Some(at), false, cx);
+    // What Windows says about pictures dragged over the window.
+    pub(super) fn hear_carried(&mut self, carried: Carried, cx: &mut Context<Self>) {
+        let on_page = |(x, y): (f32, f32)| (x - RIM, y - RIM - UNDER_BAR);
+        match carried {
+            Carried::Over { at, many } => {
+                self.home.carried = (on_page(at), many);
+                self.home.landing.go(true);
+                self.home.tucked.go(true);
+            }
+            Carried::Gone if !self.home.landing.on => return,
+            Carried::Gone => {
+                self.home.landing.go(false);
+                self.home.tucked.go(false);
+            }
+            Carried::Dropped { at, given } => {
+                self.home.tucked.go(false);
+                if given.is_empty() {
+                    self.home.landing.go(false);
+                    self.say("That picture couldn’t be taken from there");
+                }
+                self.take_in(given, Some(on_page(at)), false, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn say(&mut self, what: &'static str) {
+        self.home.note = Some((what.into(), Instant::now()));
     }
 
     fn take_in(&mut self, given: Vec<Given>, at: Option<(f32, f32)>, for_wall: bool, cx: &mut Context<Self>) {
@@ -724,10 +785,12 @@ impl Desk {
             });
             let kept = kept.await;
             let _ = desk.update(cx, |desk, cx| {
+                // The empty card stayed where it was dropped until now.
+                desk.home.landing.go(false);
                 let failed = kept.iter().filter(|kept| kept.is_err()).count();
                 let pictures: Vec<(Source, f32)> = kept.into_iter().flatten().collect();
                 if failed > 0 {
-                    desk.home.note = Some(("That file isn’t a picture that can be opened here".into(), Instant::now()));
+                    desk.say("That isn’t a picture that can be opened here");
                 }
                 if for_wall {
                     if let Some((source, _)) = pictures.into_iter().next() {
@@ -738,7 +801,7 @@ impl Desk {
                     desk.change(cx, |board, page| {
                         let (x, y) = at.unwrap_or((page.w / 2.0, page.h / 2.0));
                         for (nth, (source, shape)) in pictures.into_iter().enumerate() {
-                            let off = nth as f32 * 26.0;
+                            let off = nth as f32 * APART;
                             fresh.push(board.put_new(What::Picture(Look::framed(source, shape)), (x + off, y + off), page));
                         }
                     });
@@ -826,7 +889,7 @@ impl Desk {
             turn: spot.turn,
         };
         let home = &self.home;
-        let arranging = home.arranging.now();
+        let (arranging, landing) = (home.arranging.now(), home.landing.now());
         let live = shown >= 1.0 && !home.arranging.on;
         let mut things = Vec::new();
         for thing in &home.ready.board.things {
@@ -837,12 +900,6 @@ impl Desk {
         for (thing, since) in &home.leaving {
             things.push(self.draw_thing(thing, seen(thing.spot(page)), 1.0 - ease(share(*since, COMES)), false, cx));
         }
-        let take_files = |area: Stateful<Div>, cx: &mut Context<Self>| {
-            area.on_drop(cx.listener(|desk, paths: &ExternalPaths, window, cx| {
-                let at = desk.on_page(window.mouse_position());
-                desk.drop_files(paths.paths().to_vec(), at, cx);
-            }))
-        };
         let board = div()
             .id("board")
             .absolute()
@@ -850,7 +907,7 @@ impl Desk {
             .left_0()
             .right_0()
             .bottom_0()
-            .when(arranging > 0.0, |board| board.child(dots(arranging)))
+            .when(arranging.max(landing) > 0.0, |board| board.child(dots(arranging.max(landing))))
             .children(things)
             .when(home.arranging.on, |board| {
                 let cursor = match &self.hand {
@@ -864,12 +921,34 @@ impl Desk {
                     .occlude()
                     .cursor(cursor)
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::press_page));
-                board.child(take_files(over, cx)).children(self.draw_marks())
+                board.child(over).children(self.draw_marks())
             })
+            .children((landing > 0.0).then(|| self.draw_carried(landing)).into_iter().flatten())
             .children((arranging > 0.0).then(|| self.draw_shelf(cx)))
             .children((home.tools.now() > 0.0).then(|| self.draw_tools(cx)).flatten())
             .children(home.note.as_ref().map(|(text, since)| note(text, *since, home.tools.now())));
-        div().absolute().size_full().opacity(shown).child(take_files(board, cx)).into_any_element()
+        div().absolute().size_full().opacity(shown).child(board).into_any_element()
+    }
+
+    // An empty card for every picture on its way in, right where it will be.
+    fn draw_carried(&self, shows: f32) -> Vec<AnyElement> {
+        let (at, many) = self.home.carried;
+        let look = Look::framed(Source::art("art-lake"), 1.25);
+        let ((w, h), (side, above, _), (across, down)) = (look.size(), look.edges(), look.photo());
+        let size = 0.9 + 0.1 * shows;
+        let card = |nth: usize| {
+            let off = nth as f32 * APART;
+            let place = Rect { x: at.0 + off - w * size / 2.0, y: at.1 + off - h * size / 2.0, w: w * size, h: h * size };
+            let photo = Rect { x: side * size, y: above * size, w: across * size, h: down * size };
+            at_rect(div(), place)
+                .rounded(px(3.0))
+                .bg(rgb(CARD))
+                .shadow(shadow())
+                .opacity(shows)
+                .child(at_rect(row(), photo).justify_center().bg(rgb(CARD_PHOTO)).child(icon("picture", 2.6, ink(CARD_INK))))
+                .into_any_element()
+        };
+        (0..many.min(4)).map(card).collect()
     }
 
     fn draw_thing(&self, thing: &Thing, spot: Spot, come: f32, live: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -884,14 +963,9 @@ impl Desk {
                     .id(("icon", thing.id))
                     .opacity(come)
                     .shadow(shadow())
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(em(0.5 * part))
+                    .p(px(FRAME_RIM * part))
                     .text_color(ink(FRAME_INK))
-                    .child(icon(screen.icon(), 1.7 * part, ink(FRAME_INK)))
-                    .child(words(screen.short_name(), 0.8 * part))
+                    .child(token(screen, 1.7 * part, 0.8 * part))
                     .when(live, |tile| {
                         tile.cursor_pointer()
                             .hover(|tile| tile.border_color(edge(true)).bg(rgb(FRAME_IN_USE)))
@@ -988,40 +1062,67 @@ impl Desk {
 
     fn draw_shelf(&self, cx: &mut Context<Self>) -> AnyElement {
         let (page, home) = (self.page(), &self.home);
+        let comes = home.arranging.now() * (1.0 - home.tucked.now());
         let out = home.shelf.now();
-        if out <= 0.0 {
-            return div().into_any_element();
-        }
-        let tabs = [(Tab::Widgets, "Widgets"), (Tab::Pictures, "Pictures"), (Tab::Wallpaper, "Wallpaper")].map(|(tab, name)| {
-            row()
+        let step = RAIL_KEY + BETWEEN;
+        let slid = mix(home.tab_was as usize as f32, home.tab as usize as f32, ease(share(home.tab_since, SLIDES)));
+        let keys = TABS.map(|(tab, sign, name)| {
+            column()
                 .id(name)
-                .flex_1()
+                .items_center()
                 .justify_center()
-                .h(px(28.0))
-                .rounded(px(5.0))
-                .when(tab == home.tab, |key| key.bg(rgb(BAR_ON)))
-                .when(tab != home.tab, |key| key.text_color(ink(BAR_INK_SOFT)).hover(|key| key.bg(rgb(BAR_HOVER))))
-                .child(strong(name, 0.84))
-                .on_click(cx.listener(move |desk, _, _, cx| {
-                    desk.home.tab = tab;
-                    cx.notify();
-                }))
+                .gap(em(0.35))
+                .size(px(RAIL_KEY))
+                .rounded(px(KEY_ROUND + 1.0))
+                .when(!home.shelf.on || tab != home.tab, |key| key.hover(|key| key.bg(rgb(BAR_HOVER))))
+                .child(icon(sign, 1.5, ink(FRAME_INK)))
+                .child(words(name, 0.74))
+                .on_click(cx.listener(move |desk, _, _, cx| desk.press_rail(tab, cx)))
         });
         let inner = match home.tab {
             Tab::Widgets => self.shelf_widgets(cx),
             Tab::Pictures => self.shelf_pictures(cx),
             Tab::Wallpaper => self.shelf_wallpapers(cx),
         };
-        let at = Rect { x: INSET - (SHELF + INSET + 40.0) * (1.0 - out), y: INSET, w: SHELF, h: page.h - INSET * 2.0 };
+        // One piece: the shelf grows out of the rail, whose keys stay where they are.
+        let (w, short) = (RAIL + SHELF * out, step * 3.0 - BETWEEN + RAIL_AIR * 2.0 + 2.0);
+        let at = Rect { x: INSET - (w + INSET + 40.0) * (1.0 - comes), y: INSET, w, h: mix(short, page.h - INSET * 2.0, out) };
         at_rect(surface(false), at)
             .occlude()
             .shadow(shadow())
-            .flex()
-            .flex_col()
             .text_color(ink(FRAME_INK))
-            .child(row().flex_none().p(px(5.0)).gap(px(2.0)).children(tabs))
-            .child(div().id("shelf").flex_1().min_h_0().overflow_y_scroll().p(em(0.7)).child(inner))
+            .child(
+                div().absolute().inset_0().overflow_hidden().when(out > 0.0, |inside| {
+                    let plate = Rect { x: RAIL_AIR, y: RAIL_AIR + step * slid, w: RAIL_KEY, h: RAIL_KEY };
+                    inside.child(at_rect(div(), plate).rounded(px(KEY_ROUND + 1.0)).bg(rgb(BAR_ON)).opacity(out)).child(
+                        div()
+                            .id("shelf")
+                            .absolute()
+                            .left(px(RAIL))
+                            .top_0()
+                            .bottom_0()
+                            .w(px(SHELF - 2.0))
+                            .opacity(out)
+                            .overflow_y_scroll()
+                            .pl(px(4.0))
+                            .pr(px(10.0))
+                            .py(px(RAIL_AIR + 3.0))
+                            .child(inner),
+                    )
+                }),
+            )
+            .child(column().absolute().left(px(RAIL_AIR)).top(px(RAIL_AIR)).gap(px(BETWEEN)).children(keys))
             .into_any_element()
+    }
+
+    fn press_rail(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let home = &mut self.home;
+        let closes = home.shelf.on && home.tab == tab;
+        // Coming out, the plate is already there.
+        home.tab_was = if home.shelf.on { home.tab } else { tab };
+        (home.tab, home.tab_since) = (tab, Instant::now());
+        home.shelf.go(!closes);
+        cx.notify();
     }
 
     // A press on the shelf adds it. A drag carries it out.
@@ -1034,29 +1135,21 @@ impl Desk {
     }
 
     fn shelf_widgets(&self, cx: &mut Context<Self>) -> Div {
-        let mut pill = |name: &'static str, nth: usize, what: What| {
+        let mut choice = |id: &'static str, nth: usize, screen: Screen, what: What, (w, h): (f32, f32)| {
             let on = self.home.ready.board.has(&what);
-            row()
-                .id((name, nth))
-                .justify_center()
-                .h(px(24.0))
-                .px(em(0.6))
-                .rounded(px(5.0))
-                .bg(rgb(if on { ACCENT } else { QUIET }))
-                .when(on, |pill| pill.text_color(ink(PLATE)))
-                .when(!on, |pill| pill.hover(|pill| pill.bg(rgb(BAR_ON))))
-                .child(strong(name, 0.78))
+            tile((id, nth), h)
+                .w(px(w))
+                .p(px(3.0))
+                .when(on, |tile| tile.border_color(rgb(ACCENT)))
+                .child(token(screen, 1.45, 0.76))
                 .on_mouse_down(MouseButton::Left, Self::fresh(what, cx))
         };
-        column().gap(em(0.35)).children(Screen::ALL.iter().enumerate().map(|(nth, screen)| {
-            row()
-                .h(px(32.0))
-                .gap(em(0.35))
-                .child(icon(screen.icon(), 1.0, ink(BAR_INK_SOFT)).mr(em(0.15)))
-                .child(one_line(words(screen.short_name(), 0.9)).flex_1())
-                .when(screen.has_widget(), |line| line.child(pill("Widget", nth, What::Widget(*screen))))
-                .child(pill("Icon", nth, What::Icon(*screen)))
-        }))
+        let grid = |choices: Vec<Stateful<Div>>| div().flex().flex_wrap().gap(px(8.0)).children(choices);
+        let widgets = Screen::ALL.into_iter().filter(|screen| screen.has_widget()).enumerate();
+        let widgets = widgets.map(|(nth, screen)| choice("widget", nth, screen, What::Widget(screen), (TILE, 78.0))).collect();
+        let icons = Screen::ALL.into_iter().enumerate();
+        let icons = icons.map(|(nth, screen)| choice("icon", nth, screen, What::Icon(screen), (69.0, 69.0))).collect();
+        column().gap(px(8.0)).child(strong("Widgets", 0.9)).child(grid(widgets)).child(strong("Icons", 0.9).mt(px(6.0))).child(grid(icons))
     }
 
     fn shelf_pictures(&self, cx: &mut Context<Self>) -> Div {
@@ -1064,14 +1157,14 @@ impl Desk {
             .id("own picture")
             .justify_center()
             .gap(em(0.5))
-            .h(px(36.0))
-            .mb(em(0.7))
-            .rounded(px(FRAME_ROUND))
+            .h(px(38.0))
+            .mb(px(8.0))
+            .rounded(px(KEY_ROUND + 1.0))
             .bg(rgb(ACCENT))
             .hover(|key| key.bg(rgb(0xF7C48C)))
             .text_color(ink(PLATE))
             .child(icon("picture", 1.05, ink(PLATE)))
-            .child(strong("Add your picture", 0.9))
+            .child(strong("Choose a picture", 0.9))
             .on_click(cx.listener(|desk, _, _, cx| desk.choose_picture(false, cx)));
         let art = self.home.ready.art.iter().enumerate().map(|(nth, (look, thumb))| {
             tile(("art", nth), 112.0)
@@ -1090,7 +1183,7 @@ impl Desk {
             walls.push(
                 tile(("wall", nth), 66.0)
                     .when(source == chosen, |tile| tile.border_color(rgb(ACCENT)))
-                    .child(img(thumb.clone()).size_full().rounded(px(5.0)).object_fit(ObjectFit::Cover))
+                    .child(img(thumb.clone()).size_full().rounded(px(KEY_ROUND - 1.0)).object_fit(ObjectFit::Cover))
                     .on_click(cx.listener(move |desk, _, _, cx| {
                         let wanted = wanted.clone();
                         desk.change(cx, |board, _| board.wallpaper = wanted);
@@ -1172,13 +1265,14 @@ impl Desk {
         Some(
             div()
                 .absolute()
-                .left_0()
+                // In the middle of what the shelf leaves.
+                .left(px((RAIL + SHELF + INSET) * home.shelf.now() * (1.0 - home.tucked.now())))
                 .right_0()
                 .map(|line| if home.tools_on_top { line.top(px(off)) } else { line.bottom(px(off)) })
                 .flex()
                 .justify_center()
                 .opacity(shows)
-                .child(surface(false).occlude().shadow(shadow()).flex().items_center().h(px(TOOLS)).px(px(6.0)).gap(px(3.0)).children(keys))
+                .child(surface(false).occlude().shadow(shadow()).flex().items_center().h(px(TOOLS)).px(px(RAIL_AIR)).gap(px(3.0)).children(keys))
                 .into_any_element(),
         )
     }
@@ -1186,40 +1280,31 @@ impl Desk {
     // What the window's bar has for Home.
     pub(super) fn home_keys(&self, cx: &mut Context<Self>) -> Div {
         let home = &self.home;
-        let keys = row().gap(em(0.15));
+        let keys = row().gap(px(BETWEEN));
         if !home.arranging.on {
             return keys.child(
                 key("arrange")
-                    .gap(em(0.45))
-                    .text_color(ink(BAR_INK_SOFT))
-                    .hover(|key| key.text_color(ink(BAR_INK)))
-                    .child(icon("board", 1.0, ink(BAR_INK_SOFT)))
-                    .child(strong("Arrange", 0.88))
+                    .gap(em(0.5))
+                    .px(em(0.75))
+                    .child(icon("arrange", 1.15, ink(BAR_INK)))
+                    .child(strong("Arrange", 0.9))
                     .on_click(cx.listener(|desk, _, _, cx| desk.arrange_home(true, cx))),
             );
         }
-        let step = |sign: &'static str, can: bool| key(sign).child(icon(sign, 1.0, ink(BAR_INK)).opacity(if can { 1.0 } else { 0.35 }));
+        let step = |sign: &'static str, can: bool| {
+            key(sign).w(px(PLACE)).child(icon(sign, 1.2, ink(BAR_INK)).opacity(if can { 1.0 } else { 0.35 }))
+        };
         keys.opacity(home.arranging.now())
             .child(step("undo", !home.before.is_empty()).on_click(cx.listener(|desk, _, _, cx| desk.step_back(false, cx))))
             .child(step("redo", !home.after.is_empty()).on_click(cx.listener(|desk, _, _, cx| desk.step_back(true, cx))))
             .child(
-                key("add")
-                    .gap(em(0.4))
-                    .when(home.shelf.on, |key| key.bg(rgb(BAR_ON)))
-                    .child(icon("plus", 1.0, ink(BAR_INK)))
-                    .child(strong("Add", 0.88))
-                    .on_click(cx.listener(|desk, _, _, cx| {
-                        let out = desk.home.shelf.on;
-                        desk.home.shelf.go(!out);
-                        cx.notify();
-                    })),
-            )
-            .child(
                 key("done")
+                    .px(em(0.95))
+                    .mx(px(3.0))
                     .bg(rgb(ACCENT))
                     .hover(|key| key.bg(rgb(0xF7C48C)))
                     .text_color(ink(PLATE))
-                    .child(strong("Done", 0.88))
+                    .child(strong("Done", 0.9))
                     .on_click(cx.listener(|desk, _, _, cx| desk.arrange_home(false, cx))),
             )
     }
@@ -1240,8 +1325,16 @@ impl Desk {
         self.home.picked.clone()
     }
 
+    pub fn is_carrying(&self) -> bool {
+        self.home.landing.on
+    }
+
+    pub fn shelf_is_out(&self) -> bool {
+        self.home.shelf.on && !self.home.tucked.on
+    }
+
     pub fn is_drawn(&self) -> bool {
-        self.home.drawing.is_empty() && !self.home.is_moving()
+        self.home.drawing.is_empty() && !self.home.is_settling()
     }
 
     pub fn is_saved(&self) -> bool {
@@ -1254,9 +1347,9 @@ impl Desk {
     }
 
     pub fn show_shelf(&mut self, nth: usize, cx: &mut Context<Self>) {
-        self.home.shelf.go(true);
-        self.home.tab = [Tab::Widgets, Tab::Pictures, Tab::Wallpaper][nth];
-        cx.notify();
+        if !self.home.shelf.on || self.home.tab != TABS[nth].0 {
+            self.press_rail(TABS[nth].0, cx);
+        }
     }
 
     pub fn take_wallpaper(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -1286,11 +1379,29 @@ fn tool(sign: &'static str) -> Stateful<Div> {
     row()
         .id(sign)
         .justify_center()
-        .size(px(26.0))
+        .size(px(TOOLS - RAIL_AIR * 2.0 - 2.0))
         .flex_none()
-        .rounded(px(5.0))
+        .rounded(px(KEY_ROUND))
         .hover(|key| key.bg(rgb(BAR_ON)))
-        .child(icon(sign, 1.0, ink(FRAME_INK)))
+        .child(icon(sign, 1.15, ink(FRAME_INK)))
+}
+
+// What stands for a screen: its icon on a piece of its own paper, and its name.
+fn token(screen: Screen, sign: f32, name: f32) -> Div {
+    column()
+        .size_full()
+        .items_center()
+        .child(
+            row()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .justify_center()
+                .rounded(px(PAPER_ROUND))
+                .bg(screen.paper())
+                .child(icon(screen.icon(), sign, ink(screen.ink()))),
+        )
+        .child(one_line(words(screen.short_name(), name)).flex_none().max_w_full().pt(em(0.12 * name)))
 }
 
 fn tile(id: (&'static str, usize), high: f32) -> Stateful<Div> {
@@ -1298,9 +1409,9 @@ fn tile(id: (&'static str, usize), high: f32) -> Stateful<Div> {
         .id(id)
         .items_center()
         .justify_center()
-        .w(px(111.0))
+        .w(px(TILE))
         .h(px(high))
-        .rounded(px(FRAME_ROUND))
+        .rounded(px(FRAME_ROUND - 2.0))
         .border(px(2.0))
         .border_color(rgba(0))
         .bg(rgb(QUIET))

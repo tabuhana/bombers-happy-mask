@@ -51,6 +51,7 @@ pub enum Order {
 // What the self-check does with its pretend mouse.
 #[derive(Clone, Copy)]
 pub enum Mouse {
+    Move,
     Press,
     Drag,
     Release,
@@ -555,9 +556,22 @@ fn move_mouse(does: Mouse, x: f32, y: f32) {
             send(WM_MOUSEMOVE, 0);
             send(WM_LBUTTONDOWN, 1);
         }
+        Mouse::Move => send(WM_MOUSEMOVE, 0),
         Mouse::Drag => send(WM_MOUSEMOVE, 1),
         Mouse::Release => send(WM_LBUTTONUP, 0),
     }
+}
+
+// What Windows would do with a press where the mouse was last: true drags the window, false is a press on what is there.
+pub fn drags_window(x: f32, y: f32) -> Option<bool> {
+    let parent = inside(|inside| inside.parent)?;
+    let scale = unsafe { GetDpiForWindow(parent) } as f32 / 96.0;
+    let mut at = POINT { x: (x * scale) as i32, y: (y * scale) as i32 };
+    let hit = unsafe {
+        let _ = ClientToScreen(parent, &mut at);
+        SendMessageW(parent, WM_NCHITTEST, None, Some(LPARAM((at.x as u16 as isize) | ((at.y as u16 as isize) << 16))))
+    };
+    Some(hit.0 == HTCAPTION as isize)
 }
 
 // Whose the mouse is at a point of the window: Bombers' own, or the game's.

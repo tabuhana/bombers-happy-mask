@@ -10,8 +10,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use anyhow::Context;
 use gpui::{DevicePixels, RenderImage, SvgRenderer, SvgSize, size};
 use image::imageops::{FilterType, resize};
-use image::{DynamicImage, Frame, ImageDecoder, ImageReader, RgbaImage};
+use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
 use tiny_skia::{ColorU8, FilterQuality, IntSize, Pixmap, PixmapPaint, PremultipliedColorU8, Transform};
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICImagingFactory, WICConvertBitmapSource, WICDecodeMetadataCacheOnDemand,
+};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
+use windows::Win32::UI::Shell::SHCreateMemStream;
 
 use crate::board::{Look, Source};
 use crate::look::picture;
@@ -36,6 +41,7 @@ pub const WALLPAPERS: [&str; 5] = ["wall-dusk", "wall-sea", "wall-meadow", "wall
 const AIR: f32 = 14.0;
 const LARGEST_PHOTO: u32 = 1600;
 const LARGEST_WALLPAPER: u32 = 2560;
+const MOST_PIXELS: u64 = 200_000_000;
 const THUMB: u32 = 260;
 // The shadow is soft, so a small one stretched looks the same.
 const SHADE_SHRUNK: f32 = 4.0;
@@ -83,6 +89,30 @@ fn decode(bytes: &[u8]) -> anyhow::Result<DynamicImage> {
     let mut picture = DynamicImage::from_decoder(decoder)?;
     picture.apply_orientation(up);
     Ok(picture)
+}
+
+// Windows opens kinds that `image` can't, like the AVIF of many websites and the HEIC of an iPhone.
+fn by_windows(bytes: &[u8]) -> anyhow::Result<DynamicImage> {
+    let read = || unsafe {
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = SHCreateMemStream(Some(bytes)).context("no room for the picture")?;
+        let decoder = factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        let frame = WICConvertBitmapSource(&GUID_WICPixelFormat32bppRGBA, &decoder.GetFrame(0)?)?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h)?;
+        anyhow::ensure!(w > 0 && h > 0 && w as u64 * h as u64 <= MOST_PIXELS, "a picture of {w} by {h}");
+        let mut pixels = RgbaImage::new(w, h);
+        frame.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
+        Ok(DynamicImage::ImageRgba8(pixels))
+    };
+    unsafe {
+        let began = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let picture = read();
+        if began.is_ok() {
+            CoUninitialize();
+        }
+        picture
+    }
 }
 
 // GPUI takes blue first.
@@ -133,8 +163,16 @@ impl Studio {
 
     // Takes a copy of the user's picture, so it is still there when the original moves. Gives its shape too.
     pub fn keep(&self, bytes: &[u8]) -> anyhow::Result<(Source, f32)> {
-        let kind = image::guess_format(bytes)?;
-        let picture = decode(bytes)?;
+        let known = image::guess_format(bytes).ok().and_then(|kind| Some((kind, decode(bytes).ok()?)));
+        let mut again = Vec::new();
+        let (kind, picture, bytes) = match known {
+            Some((kind, picture)) => (kind, picture, bytes),
+            None => {
+                let picture = by_windows(bytes)?;
+                picture.write_to(&mut Cursor::new(&mut again), ImageFormat::Png)?;
+                (ImageFormat::Png, picture, &again[..])
+            }
+        };
         let shape = picture.width() as f32 / picture.height().max(1) as f32;
         let mut hash = DefaultHasher::new();
         bytes.hash(&mut hash);

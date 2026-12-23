@@ -1,6 +1,7 @@
 mod board;
 mod check;
 mod desk;
+mod drops;
 mod field;
 mod look;
 mod play;
@@ -80,7 +81,8 @@ fn open_window(ready: Ready, cx: &mut App) -> anyhow::Result<()> {
         let hwnd = handle_of(window).expect("the window has a handle");
         let (tell, news) = unbounded();
         play::start(hwnd, RIM, games, saves(), checking, tell).expect("the web view's window opens");
-        let desk = cx.new(|cx| Desk::new(ready, news, cx));
+        let carried = drops::start(hwnd).expect("the window takes drops");
+        let desk = cx.new(|cx| Desk::new(ready, news, carried, cx));
         desk.read(cx).focus.clone().focus(window, cx);
         if checking {
             check::run(desk.clone(), window, cx);

@@ -15,21 +15,23 @@ pub const WINDOWS_ICONS: &str = "Segoe Fluent Icons";
 pub const PLATE: u32 = 0x19171C;
 pub const BAR_INK: u32 = 0xE9E4EE;
 pub const BAR_INK_SOFT: u32 = 0xA39DAB;
-pub const BAR_HOVER: u32 = 0x2A2630;
-pub const BAR_ON: u32 = 0x322C3A;
+pub const BAR_HOVER: u32 = 0x332D3C;
+pub const BAR_ON: u32 = 0x423A4D;
 pub const ACCENT: u32 = 0xF2B36F;
 pub const CLOSE: u32 = 0xC8584F;
 
 // One surface for everything that floats: the bar, the widgets and the panes.
-pub const FRAME: u32 = 0x1B1920;
-pub const FRAME_IN_USE: u32 = 0x2A2630;
+pub const FRAME: u32 = 0x231F29;
+pub const FRAME_IN_USE: u32 = 0x332D3C;
 pub const FRAME_INK: u32 = 0xF4F0F7;
 // Where a carried pane would land, and the grip on the line between two panes.
 pub const MARKER: u32 = 0xF2B36F4D;
 pub const GRIP: u32 = 0xFFF0E4D9;
-pub const FRAME_ROUND: f32 = 8.0;
-pub const PAPER_ROUND: f32 = 4.0;
-const FRAME_EDGE: u32 = 0xFFF4EC38;
+pub const FRAME_ROUND: f32 = 12.0;
+pub const PAPER_ROUND: f32 = 8.0;
+// The bars inside, and every key.
+pub const KEY_ROUND: f32 = 7.0;
+const FRAME_EDGE: u32 = 0xFFF4EC29;
 const FRAME_EDGE_IN_USE: u32 = 0xFFE2C46B;
 
 const UNIT: f32 = 14.0;
@@ -58,31 +60,31 @@ pub fn surface(in_use: bool) -> Div {
 pub const SHADOW_REACHES: f32 = 56.0;
 
 pub fn shadow() -> Vec<BoxShadow> {
-    faint_shadow(1.0)
+    faint_shadow(1.0, false)
 }
 
 // What makes a bar float: an edge and a shadow. They fade as it goes outside, onto a ground of the same colour, and
-// the bar itself never turns see-through on the way.
-pub fn floats(in_use: bool, on: u32, shows: f32) -> Div {
+// the bar itself never turns see-through on the way. A bar inside is small, and floats lower.
+pub fn floats(in_use: bool, on: u32, shows: f32, small: bool) -> Div {
     let (from, to) = (rgb(on), rgb(if in_use { FRAME_IN_USE } else { FRAME }));
     let ground = Rgba { r: mix(from.r, to.r, shows), g: mix(from.g, to.g, shows), b: mix(from.b, to.b, shows), a: 1.0 };
     let edge = edge(in_use);
     div()
         .absolute()
         .inset_0()
-        .rounded(px(FRAME_ROUND))
+        .rounded(px(if small { KEY_ROUND } else { FRAME_ROUND }))
         .bg(ground)
         .border_1()
         .border_color(Rgba { a: edge.a * shows, ..edge })
-        .shadow(faint_shadow(shows))
+        .shadow(faint_shadow(shows, small))
 }
 
-fn faint_shadow(shows: f32) -> Vec<BoxShadow> {
-    let colour = rgba(0x0C08164D);
+fn faint_shadow(shows: f32, small: bool) -> Vec<BoxShadow> {
+    let (colour, falls, blurs) = if small { (rgba(0x0C081633), 2.0, 7.0) } else { (rgba(0x0C08164D), 8.0, 24.0) };
     vec![BoxShadow {
         color: Rgba { a: colour.a * shows, ..colour }.into(),
-        offset: point(px(0.0), px(8.0)),
-        blur_radius: px(24.0),
+        offset: point(px(0.0), px(falls)),
+        blur_radius: px(blurs),
         spread_radius: px(0.0),
         inset: false,
     }]
@@ -135,9 +137,9 @@ macro_rules! pictures {
 }
 
 pictures!(
-    "note", "food", "rain", "cloud", "sun", "partly", "snow", "smile", "x", "pad", "min", "folder", "pin", "tick",
-    "plus", "split", "expand", "shrink", "bomb", "spark", "book", "calendar", "undo", "redo", "front", "back", "copy", "trash", "tape", "board",
-    "picture", "bars-in", "bars-out", "art-poster", "art-lake", "art-flowers", "art-sticker", "wall-dusk", "wall-sea", "wall-meadow", "wall-paper", "wall-plum",
+    "note", "food", "rain", "cloud", "sun", "partly", "snow", "smile", "x", "pad", "folder", "pin", "tick",
+    "plus", "split", "expand", "shrink", "bomb", "spark", "book", "calendar", "undo", "redo", "front", "back", "copy", "trash", "tape", "arrange",
+    "panes", "widgets", "wall", "picture", "bars-in", "bars-out", "art-poster", "art-lake", "art-flowers", "art-sticker", "wall-dusk", "wall-sea", "wall-meadow", "wall-paper", "wall-plum",
 );
 
 pub fn picture(name: &str) -> Option<&'static [u8]> {

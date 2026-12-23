@@ -8,6 +8,8 @@ use gpui::{App, AsyncWindowContext, Entity, Keystroke, Window};
 
 use crate::board::{Source, Spot, What};
 use crate::desk::Desk;
+#[cfg(feature = "pictures")]
+use crate::drops::by_hand::{self, Step};
 use crate::play::{self, Mouse, Order};
 use crate::screens::Screen;
 use crate::tree::Rect;
@@ -133,7 +135,7 @@ impl Check<'_> {
         let floating = |desk: &Desk| desk.bars_are_outside() == (0.0, 0.0);
         self.now("the bars float at first", floating)?;
         let w = f32::from(self.cx.update(|window, _| window.viewport_size())?.width);
-        let key = (w - 170.0, 27.0);
+        let key = (w - 159.0, 30.0);
         play::order(Order::Mouse(Mouse::Press, key.0, key.1));
         play::order(Order::Mouse(Mouse::Release, key.0, key.1));
         self.wait(70).await;
@@ -161,6 +163,22 @@ impl Check<'_> {
         self.tell("nothing in the panes moved, scrolling too", before == after);
         self.ask(|desk, cx| desk.change_look(cx))?;
         self.wait(520).await;
+
+        self.click((30.0, 25.0)).await;
+        self.now("the bomb key goes to Home", Desk::is_at_home)?;
+        self.click((74.0, 25.0)).await;
+        self.now("the panes' key goes back to them", |desk| !desk.is_at_home())?;
+        let mut right = true;
+        for (x, drags) in [(28.0, false), (74.0, false), (120.0, false), (w - 155.0, false), (300.0, true), (w / 2.0, true)] {
+            play::order(Order::Mouse(Mouse::Move, x, 25.0));
+            self.wait(60).await;
+            let does = self.cx.update(|_, _| ()).map(|()| play::drags_window(x, 25.0))?;
+            if does != Some(drags) {
+                eprintln!("[test] at {x} the bar gives {does:?}");
+                right = false;
+            }
+        }
+        self.tell("the bar drags the window, its keys don't", right);
 
         self.ask(|desk, cx| desk.swap(cx))?;
         let mut seen = false;
@@ -210,7 +228,8 @@ impl Check<'_> {
         self.wait(400).await;
         self.drag_on_home((poster.x, poster.y), (poster.x + 80.0, poster.y + 90.0)).await;
         let (id, _, moved) = self.thing(is_art("art-poster"))?;
-        self.tell("a picture goes where it is dragged", near((moved.x, moved.y), (poster.x + 80.0, poster.y + 90.0), 9.0));
+        let by = (moved.x - poster.x, moved.y - poster.y);
+        self.tell(&format!("a picture goes where it is dragged, by {by:.1?}"), near((moved.x, moved.y), (poster.x + 80.0, poster.y + 90.0), 9.0));
         let picked = self.ask(|desk, _| desk.picked())?;
         self.tell("and is picked", picked == [id]);
         self.picture("h1-moved")?;
@@ -245,11 +264,56 @@ impl Check<'_> {
         test_photo().save(&file)?;
         let broken = shots().join("../target/check-saves/not-a-photo.png");
         std::fs::write(&broken, "hello")?;
-        self.ask(|desk, cx| desk.drop_files(vec![file, broken], (620.0, 300.0), cx))?;
-        let count = first.len() + 1;
-        self.until("a dropped photo is on Home", 3000, |desk| desk.things().len() == count).await?;
-        self.wait(300).await;
-        self.picture("h3-photo-and-a-note")?;
+        #[cfg(feature = "pictures")]
+        {
+            let window = self.cx.update(|window, _| crate::handle_of(window))??;
+            let carried = by_hand::file(&file)?;
+            let at = Desk::in_window((620.0, 300.0));
+            let takes = by_hand::go(Step::Enter, &carried, window, (200.0, 300.0))? && by_hand::go(Step::Over, &carried, window, at)?;
+            self.tell("a file from a folder can be dropped on Home", takes);
+            self.wait(400).await;
+            self.picture("h3a-carried-over")?;
+            by_hand::go(Step::Leave, &carried, window, at)?;
+            self.wait(400).await;
+            self.now("carried away again, nothing came of it", |desk| desk.things().len() == first.len() && !desk.is_carrying())?;
+            for step in [Step::Enter, Step::Over, Step::Drop] {
+                by_hand::go(step, &carried, window, at)?;
+            }
+            let count = first.len() + 1;
+            self.until("a dropped photo is on Home", 3000, |desk| desk.things().len() == count).await?;
+            let (.., landed) = self.thing(|what| matches!(what, What::Picture(look) if matches!(look.source, Source::File(_))))?;
+            self.tell("right where it was dropped", near((landed.x, landed.y), (620.0, 300.0), 1.5));
+            let carried = by_hand::file(&broken)?;
+            for step in [Step::Enter, Step::Drop] {
+                by_hand::go(step, &carried, window, at)?;
+            }
+            self.wait(500).await;
+            self.now("a file that isn't a picture is left out", |desk| desk.things().len() == count)?;
+            self.picture("h3-photo-and-a-note")?;
+
+            // As a browser gives it: bytes, no file. The second is of a kind only Windows opens.
+            let png = std::fs::read(&file)?;
+            for (name, bytes) in [("a picture from a web page", png), ("one of a kind only Windows opens", test_tiff())] {
+                let before = self.ask(|desk, _| desk.things().len())?;
+                let carried = by_hand::bytes(&bytes)?;
+                let at = Desk::in_window((400.0, 420.0));
+                for step in [Step::Enter, Step::Over, Step::Drop] {
+                    by_hand::go(step, &carried, window, at)?;
+                }
+                self.until(&format!("{name} can be dropped too"), 3000, |desk| desk.things().len() == before + 1).await?;
+                self.until("and is drawn", 1500, Desk::is_drawn).await?;
+                self.keys("delete")?;
+                self.wait(400).await;
+            }
+            self.ask(|desk, cx| desk.open(Screen::Food, None, cx))?;
+            self.wait(560).await;
+            let refused = !by_hand::go(Step::Enter, &carried, window, at)? && !by_hand::go(Step::Drop, &carried, window, at)?;
+            self.tell("over an open pane it is refused", refused);
+            let food = self.where_is(Screen::Food)?;
+            self.click((food.x + food.w - 23.0, food.y + 24.0)).await;
+            self.ask(|desk, cx| desk.arrange_home(true, cx))?;
+            self.wait(500).await;
+        }
         let is_own = |what: &What| matches!(what, What::Picture(look) if matches!(look.source, Source::File(_)));
         let look = |what: What| if let What::Picture(look) = what { Some(look) } else { None };
         let (_, what, photo) = self.thing(is_own)?;
@@ -273,15 +337,20 @@ impl Check<'_> {
         self.picture("h5-words-above")?;
 
         for (nth, name) in ["h6-shelf-widgets", "h7-shelf-pictures", "h8-shelf-wallpaper"].into_iter().enumerate() {
-            self.ask(|desk, cx| desk.show_shelf(nth, cx))?;
-            self.wait(450).await;
+            self.click(Desk::in_window((41.0, 41.0 + 58.0 * nth as f32))).await;
             self.picture(name)?;
         }
+        self.click(Desk::in_window((41.0, 41.0 + 58.0 * 2.0))).await;
+        self.now("the rail's keys open the shelf, and close it", |desk| !desk.shelf_is_out())?;
+        self.picture("h8b-the-rail")?;
         self.ask(|desk, cx| desk.take_wallpaper("wall-sea", cx))?;
         self.wait(1100).await;
         self.ask(|desk, cx| desk.show_shelf(0, cx))?;
         self.wait(400).await;
-        self.drag_on_home((172.0, 107.0), (930.0, 420.0)).await;
+        self.drag(Desk::in_window((132.0, 82.0)), Desk::in_window((930.0, 420.0))).await;
+        self.picture("h8c-carried-off-the-shelf")?;
+        self.release(Desk::in_window((930.0, 420.0))).await;
+        self.now("the shelf is back after that", Desk::shelf_is_out)?;
         let calendar = self.thing(|what| *what == What::Widget(Screen::Calendar));
         self.tell("a widget is carried off the shelf", calendar.is_ok_and(|(.., at)| near((at.x, at.y), (930.0, 420.0), 9.0)));
         self.picture("h9-new-wallpaper-and-widget")?;
@@ -290,10 +359,11 @@ impl Check<'_> {
         let picked = self.ask(|desk, _| desk.picked())?.len();
         self.tell(&format!("a net picks several ({picked})"), picked >= 3);
         self.picture("h10-several")?;
+        let before = self.ask(|desk, _| desk.things())?.len();
         self.keys("delete")?;
         self.wait(400).await;
         let left = self.ask(|desk, _| desk.things())?.len();
-        self.tell("delete takes them off", left == first.len() + 2 - picked);
+        self.tell("delete takes them off", left == before - picked);
 
         self.now("Home is saved as it is", Desk::is_saved)?;
         let steps = self.ask(|desk, cx| desk.undo_all(cx))?;
@@ -395,7 +465,7 @@ impl Check<'_> {
         self.click(key(gifts, 1.0)).await;
         let size = self.cx.update(|window, _| window.viewport_size())?;
         let big = self.where_is(Screen::Gifts)?;
-        self.tell("expand fills the space", near(big.w, f32::from(size.width) - 28.0) && near(big.h, f32::from(size.height) - 66.0));
+        self.tell("expand fills the space", near(big.w, f32::from(size.width) - 28.0) && near(big.h, f32::from(size.height) - 72.0));
         self.picture("p5-expanded")?;
         self.click(key(big, 1.0)).await;
         let back = self.where_is(Screen::Gifts)?;
@@ -542,7 +612,7 @@ impl Check<'_> {
         let (w, h) = (f32::from(size.width), f32::from(size.height));
         let rim = [(w / 2.0, 3.0), (3.0, h / 2.0), (w / 2.0, h - 3.0)];
         self.tell("the rim is Bombers'", rim.iter().all(|(x, y)| play::is_ours_at(*x, *y) == Some(true)));
-        let rest = [(20.0, 27.0), (60.0, 27.0), (w - 30.0, 27.0), (w / 2.0, h / 2.0), (12.0, 60.0), (w - 12.0, h - 12.0)];
+        let rest = [(20.0, 30.0), (60.0, 30.0), (w - 30.0, 30.0), (w / 2.0, h / 2.0), (12.0, 60.0), (w - 12.0, h - 12.0)];
         self.tell(
             if bar_has_it { "with the mouse on the bar, the game doesn't get it" } else { "without the bar, the mouse is the game's" },
             rest.iter().all(|(x, y)| play::is_ours_at(*x, *y) == Some(bar_has_it)),
@@ -563,6 +633,35 @@ fn test_photo() -> image::RgbImage {
             () => [236, 178 + (y / 14) as u8, 140],
         })
     })
+}
+
+// A small one of a kind the `image` crate isn't built to open.
+#[cfg(feature = "pictures")]
+fn test_tiff() -> Vec<u8> {
+    let (w, h) = (60u32, 40u32);
+    let mut file = b"II*\0\x08\0\0\0".to_vec();
+    let start = 8 + 2 + 9 * 12 + 4;
+    let entries: [(u16, u16, u32, u32); 9] = [
+        (256, 4, 1, w),
+        (257, 4, 1, h),
+        (258, 3, 1, 8),
+        (259, 3, 1, 1),
+        (262, 3, 1, 1),
+        (273, 4, 1, start),
+        (277, 3, 1, 1),
+        (278, 4, 1, h),
+        (279, 4, 1, w * h),
+    ];
+    file.extend((entries.len() as u16).to_le_bytes());
+    for (tag, kind, many, value) in entries {
+        file.extend(tag.to_le_bytes());
+        file.extend(kind.to_le_bytes());
+        file.extend(many.to_le_bytes());
+        file.extend(value.to_le_bytes());
+    }
+    file.extend([0; 4]);
+    file.extend((0..w * h).map(|nth| (nth % w * 4) as u8));
+    file
 }
 
 fn shots() -> &'static Path {

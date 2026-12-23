@@ -1,0 +1,118 @@
+// The colours, sizes and small pieces every part of the window shares. Sizes are in the sketch's own unit.
+
+use std::borrow::Cow;
+
+use gpui::{
+    AssetSource, BoxShadow, Div, FontWeight, Hsla, IntoElement, ParentElement, Pixels, Rgba, SharedString, Styled, Svg, div, point, px,
+    relative, rgb, rgba, svg,
+};
+
+pub const SANS: &str = "Segoe UI Variable Text";
+pub const DISPLAY: &str = "Segoe UI Variable Display";
+pub const SERIF: &str = "Palatino Linotype";
+pub const WINDOWS_ICONS: &str = "Segoe Fluent Icons";
+
+pub const PLATE: u32 = 0x19171C;
+pub const BAR_INK: u32 = 0xE9E4EE;
+pub const BAR_INK_SOFT: u32 = 0xA39DAB;
+pub const BAR_HOVER: u32 = 0x2A2630;
+pub const BAR_ON: u32 = 0x322C3A;
+pub const ACCENT: u32 = 0xF2B36F;
+pub const CLOSE: u32 = 0xC8584F;
+
+// One surface for everything that floats: the bar, the widgets and the panes.
+const FRAME: u32 = 0x1B1920;
+pub const FRAME_IN_USE: u32 = 0x2A2630;
+pub const FRAME_INK: u32 = 0xF4F0F7;
+pub const FRAME_ROUND: f32 = 8.0;
+pub const PAPER_ROUND: f32 = 4.0;
+const FRAME_EDGE: u32 = 0xFFF4EC38;
+const FRAME_EDGE_IN_USE: u32 = 0xFFE2C46B;
+
+const UNIT: f32 = 14.0;
+
+pub fn em(n: f32) -> Pixels {
+    px(UNIT * n)
+}
+
+pub fn ink(colour: u32) -> Hsla {
+    rgb(colour).into()
+}
+
+pub fn edge(in_use: bool) -> Rgba {
+    rgba(if in_use { FRAME_EDGE_IN_USE } else { FRAME_EDGE })
+}
+
+pub fn surface(in_use: bool) -> Div {
+    div()
+        .rounded(px(FRAME_ROUND))
+        .bg(rgb(if in_use { FRAME_IN_USE } else { FRAME }))
+        .border_1()
+        .border_color(edge(in_use))
+}
+
+pub fn shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: rgba(0x0C08164D).into(),
+        offset: point(px(0.0), px(8.0)),
+        blur_radius: px(24.0),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
+}
+
+// The sketch's own curve for everything that moves.
+pub fn ease(along: f32) -> f32 {
+    1.0 - (1.0 - along.clamp(0.0, 1.0)).powi(5)
+}
+
+pub fn row() -> Div {
+    div().flex().items_center()
+}
+
+pub fn column() -> Div {
+    div().flex().flex_col()
+}
+
+pub fn icon(name: &'static str, size: f32, colour: impl Into<Hsla>) -> Svg {
+    svg().path(name).size(em(size)).flex_none().text_color(colour)
+}
+
+pub fn words(text: impl Into<SharedString>, size: f32) -> Div {
+    div().text_size(em(size)).line_height(relative(1.2)).child(text.into())
+}
+
+pub fn strong(text: impl Into<SharedString>, size: f32) -> Div {
+    words(text, size).font_weight(FontWeight::SEMIBOLD)
+}
+
+pub fn dot(size: f32, colour: u32) -> impl IntoElement {
+    div().size(em(size)).flex_none().rounded_full().bg(rgb(colour))
+}
+
+pub struct Assets;
+
+macro_rules! pictures {
+    ($($name:literal),* $(,)?) => {
+        const PICTURES: &[(&str, &[u8])] = &[$(($name, include_bytes!(concat!("../art/", $name, ".svg")))),*];
+    };
+}
+
+pictures!(
+    "note", "food", "rain", "cloud", "sun", "partly", "snow", "smile", "x", "pad", "min", "folder", "pin", "tick",
+    "plus", "bomb", "spark", "art-poster", "art-polaroid", "art-flowers", "art-sticker", "art-wallpaper",
+);
+
+pub fn picture(name: &str) -> Option<&'static [u8]> {
+    PICTURES.iter().find(|(known, _)| *known == name).map(|(_, bytes)| *bytes)
+}
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        Ok(picture(path).map(Cow::Borrowed))
+    }
+
+    fn list(&self, _path: &str) -> anyhow::Result<Vec<SharedString>> {
+        Ok(Vec::new())
+    }
+}

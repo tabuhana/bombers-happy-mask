@@ -1,0 +1,4 @@
+# GPUI 0.3.0 needs core::mem::DropGuard, stable since Rust 1.100.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#1D2552"/>
+            <stop offset="0.42" stop-color="#5E4A88"/>
+            <stop offset="0.72" stop-color="#D9857A"/>
+            <stop offset="1" stop-color="#F5C694"/>
+          </linearGradient>
+          <radialGradient id="halo" cx="0.5" cy="0.5" r="0.5">
+            <stop offset="0" stop-color="#FFE3B0"/>
+            <stop offset="0.45" stop-color="#FBC98F" stop-opacity="0.55"/>
+            <stop offset="1" stop-color="#F0A07F" stop-opacity="0"/>
+          </radialGradient>
+          <filter id="grain" x="0" y="0" width="100%" height="100%">
+            <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" stitchTiles="stitch"/>
+            <feColorMatrix values="0 0 0 0 1  0 0 0 0 0.95  0 0 0 0 0.9  0 0 0 0.10 0"/>
+          </filter>
+        </defs>
+        <rect width="1600" height="900" fill="url(#sky)"/>
+        <circle cx="1060" cy="560" r="300" fill="url(#halo)"/>
+        <circle cx="1060" cy="560" r="96" fill="#FFE2B2"/>
+        <path d="M0 610 C180 560 320 585 470 545 C640 500 760 560 900 540 C1060 515 1200 470 1360 505 C1470 528 1540 520 1600 500 L1600 900 L0 900Z" fill="#8E5E8A"/>
+        <path d="M0 680 C150 640 300 650 430 625 C600 590 720 650 880 640 C1040 630 1160 585 1320 610 C1450 630 1530 615 1600 600 L1600 900 L0 900Z" fill="#5F4377"/>
+        <path d="M0 760 C200 720 340 735 520 712 C700 690 820 745 1000 735 C1180 726 1300 690 1460 705 C1530 712 1570 708 1600 702 L1600 900 L0 900Z" fill="#3D2E5C"/>
+        <path d="M0 840 C220 812 420 826 640 808 C860 792 1040 830 1260 820 C1420 812 1520 800 1600 796 L1600 900 L0 900Z" fill="#251D3D"/>
+        <rect width="1600" height="900" filter="url(#grain)"/>
+      </svg>

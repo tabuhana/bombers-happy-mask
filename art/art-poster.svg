@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 300"><rect width="200" height="300" rx="3" fill="#F4EADB"/>
+    <circle cx="100" cy="118" r="66" fill="#E4644D"/><rect x="0" y="160" width="200" height="22" fill="#2F7E7A"/><rect x="0" y="190" width="200" height="10" fill="#2F7E7A"/>
+    <path d="M34 160 Q100 96 166 160Z" fill="#F4EADB" opacity="1"/><path d="M34 160 Q100 110 166 160" fill="none" stroke="#2B2522" stroke-width="2"/>
+    <text x="100" y="238" text-anchor="middle" font-family="Georgia, serif" font-size="30" font-style="italic" fill="#2B2522">slow</text>
+    <text x="100" y="268" text-anchor="middle" font-family="Georgia, serif" font-size="22" letter-spacing="3" fill="#2B2522">MORNINGS</text>
+    <text x="100" y="288" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="8" letter-spacing="2" fill="#7A6A5C">VOL. 3</text></svg>

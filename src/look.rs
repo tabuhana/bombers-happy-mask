@@ -24,6 +24,9 @@ pub const CLOSE: u32 = 0xC8584F;
 const FRAME: u32 = 0x1B1920;
 pub const FRAME_IN_USE: u32 = 0x2A2630;
 pub const FRAME_INK: u32 = 0xF4F0F7;
+// Where a carried pane would land, and the grip on the line between two panes.
+pub const MARKER: u32 = 0xF2B36F4D;
+pub const GRIP: u32 = 0xFFF0E4D9;
 pub const FRAME_ROUND: f32 = 8.0;
 pub const PAPER_ROUND: f32 = 4.0;
 const FRAME_EDGE: u32 = 0xFFF4EC38;
@@ -100,7 +103,7 @@ macro_rules! pictures {
 
 pictures!(
     "note", "food", "rain", "cloud", "sun", "partly", "snow", "smile", "x", "pad", "min", "folder", "pin", "tick",
-    "plus", "bomb", "spark", "art-poster", "art-polaroid", "art-flowers", "art-sticker", "art-wallpaper",
+    "plus", "split", "expand", "shrink", "bomb", "spark", "art-poster", "art-polaroid", "art-flowers", "art-sticker", "art-wallpaper",
 );
 
 pub fn picture(name: &str) -> Option<&'static [u8]> {

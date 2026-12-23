@@ -6,24 +6,28 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
-    AnyElement, App, Context, DispatchPhase, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, ObjectFit,
-    MouseMoveEvent, ParentElement, Render, ScrollHandle, Stateful, StatefulInteractiveElement, Styled, StyledImage, Task,
-    Window, WindowBackgroundAppearance, WindowControlArea, actions, canvas, div, img, point, prelude::FluentBuilder, px, rgb,
+    AnyElement, App, Background, Context, CursorStyle, DispatchPhase, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, ObjectFit,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollHandle, Stateful, StatefulInteractiveElement, Styled, StyledImage, Task,
+    Window, WindowBackgroundAppearance, WindowControlArea, actions, canvas, div, img, point, prelude::FluentBuilder, px, rgb, rgba,
 };
 
 use crate::art::{Art, Piece};
 use crate::look::*;
 use crate::play::{self, News, Order};
-use crate::screens::{Said, Screen};
-use crate::tree::{Along, Rect, Tree, way_to_split};
+use crate::screens::{Said, Screen, choose};
+use crate::tree::{Aim, Along, Rect, Side, Tree, way_to_split};
 
-actions!(bombers, [Swap]);
+actions!(bombers, [Swap, LetGo]);
 
 const GAME: &str = "apex-burn";
 const GAME_NAME: &str = "Apex Burn";
 
 const PANE_MOVES: Duration = Duration::from_millis(460);
 const PANE_FADES: Duration = Duration::from_millis(300);
+const MARKER_MOVES: Duration = Duration::from_millis(220);
+const NUDGE: Duration = Duration::from_millis(320);
+// How far the mouse goes before a press on a pane's bar is a drag.
+const LIFTS_AFTER: f32 = 6.0;
 const VIEW_FADES: Duration = Duration::from_millis(420);
 const GAME_FADES: Duration = Duration::from_millis(380);
 // A game that hasn't drawn by then is shown as it is, with the way back over it.
@@ -53,33 +57,62 @@ struct Glide {
     from: Rect,
     to: Rect,
     began: Instant,
+    takes: Duration,
 }
 
 impl Glide {
     fn still(at: Rect) -> Glide {
-        Glide { from: at, to: at, began: Instant::now() }
+        Glide { from: at, to: at, began: Instant::now(), takes: PANE_MOVES }
     }
 
     fn now(&self) -> Rect {
-        self.from.toward(self.to, ease(share(self.began, PANE_MOVES)))
+        self.from.toward(self.to, ease(share(self.began, self.takes)))
     }
 
     fn go(&mut self, to: Rect) {
         if self.to != to {
-            *self = Glide { from: self.now(), to, began: Instant::now() };
+            *self = Glide { from: self.now(), to, began: Instant::now(), takes: self.takes };
         }
     }
 
     fn is_moving(&self) -> bool {
-        self.from != self.to && self.began.elapsed() < PANE_MOVES
+        self.from != self.to && self.began.elapsed() < self.takes
+    }
+}
+
+// Something between there and not there. Turning back halfway carries on from where it was.
+struct Fade {
+    on: bool,
+    from: f32,
+    since: Instant,
+    takes: Duration,
+}
+
+impl Fade {
+    fn still(on: bool, takes: Duration) -> Fade {
+        let long_ago = Instant::now().checked_sub(takes).unwrap_or_else(Instant::now);
+        Fade { on, from: if on { 1.0 } else { 0.0 }, since: long_ago, takes }
+    }
+
+    fn now(&self) -> f32 {
+        let to = if self.on { 1.0 } else { 0.0 };
+        self.from + (to - self.from) * ease(share(self.since, self.takes))
+    }
+
+    fn go(&mut self, on: bool) {
+        if self.on != on {
+            (self.from, self.since, self.on) = (self.now(), Instant::now(), on);
+        }
+    }
+
+    fn is_moving(&self) -> bool {
+        self.since.elapsed() < self.takes
     }
 }
 
 // The window's bar, which comes out from under the rim and goes back there.
 struct Bar {
-    out: bool,
-    from: f32,
-    since: Instant,
+    out: Fade,
     // Puts it away once the mouse has been gone long enough.
     lingers: Option<Task<()>>,
     // Home keeps it out.
@@ -89,21 +122,11 @@ struct Bar {
     has_mouse: bool,
 }
 
-impl Bar {
-    fn now(&self) -> f32 {
-        let to = if self.out { 1.0 } else { 0.0 };
-        self.from + (to - self.from) * ease(share(self.since, BAR_SLIDES))
-    }
-
-    fn go(&mut self, out: bool) {
-        if self.out != out {
-            (self.from, self.since, self.out) = (self.now(), Instant::now(), out);
-        }
-    }
-
-    fn is_moving(&self) -> bool {
-        self.since.elapsed() < BAR_SLIDES
-    }
+// What the pressed mouse is holding.
+enum Hand {
+    Pane { id: u32, pressed: (f32, f32), at: (f32, f32), lifted: Option<Instant>, aim: Option<Aim> },
+    // The line before that pane, and how far from its middle it was taken.
+    Line { after: u32, off: f32 },
 }
 
 fn share(began: Instant, of: Duration) -> f32 {
@@ -112,7 +135,12 @@ fn share(began: Instant, of: Duration) -> f32 {
 
 struct Pane {
     id: u32,
-    screen: Screen,
+    // Nothing yet, while the user picks what to open here.
+    screen: Option<Screen>,
+    filled: Instant,
+    nudged: Option<Instant>,
+    // Put behind the one that is expanded.
+    tucked: Fade,
     scroll: ScrollHandle,
     glide: Glide,
     closed: Option<Instant>,
@@ -140,6 +168,10 @@ pub struct Desk {
     tree: Option<Tree>,
     panes: Vec<Pane>,
     in_use: Option<u32>,
+    expanded: Option<u32>,
+    hand: Option<Hand>,
+    marker: Glide,
+    marker_shows: Fade,
     made: u32,
     view: View,
     view_since: Instant,
@@ -178,14 +210,16 @@ impl Desk {
             tree: None,
             panes: Vec::new(),
             in_use: None,
+            expanded: None,
+            hand: None,
+            marker: Glide { takes: MARKER_MOVES, ..Glide::still(Rect::default()) },
+            marker_shows: Fade::still(false, MARKER_MOVES),
             made: 0,
             view: View::Home,
             view_since: Instant::now() - VIEW_FADES,
             space: (0.0, 0.0),
             bar: Bar {
-                out: true,
-                from: 1.0,
-                since: Instant::now(),
+                out: Fade::still(true, BAR_SLIDES),
                 lingers: None,
                 stays: true,
                 held: false,
@@ -203,11 +237,7 @@ impl Desk {
     }
 
     fn placed(&self) -> Vec<(u32, Rect)> {
-        let mut out = Vec::new();
-        if let Some(tree) = &self.tree {
-            tree.place(self.all(), &mut out);
-        }
-        out
+        self.tree.as_ref().map(|tree| tree.place(self.all()).0).unwrap_or_default()
     }
 
     fn pane(&mut self, id: u32) -> Option<&mut Pane> {
@@ -215,8 +245,11 @@ impl Desk {
     }
 
     fn arrange(&mut self, at_once: bool) {
+        let (all, expanded) = (self.all(), self.expanded);
         for (id, rect) in self.placed() {
             if let Some(pane) = self.pane(id) {
+                let rect = if expanded == Some(id) { all } else { rect };
+                pane.tucked.go(expanded.is_some_and(|expanded| expanded != id));
                 if at_once { pane.glide = Glide::still(rect) } else { pane.glide.go(rect) }
             }
         }
@@ -232,7 +265,7 @@ impl Desk {
     }
 
     // The pane in use splits, or the roomiest one that can.
-    fn host(&self) -> Option<(u32, Along)> {
+    fn host(&self) -> Option<(u32, Side)> {
         let mut placed = self.placed();
         placed.sort_by(|(_, a), (_, b)| (b.w * b.h).total_cmp(&(a.w * a.h)));
         placed.sort_by_key(|(id, _)| Some(*id) != self.in_use);
@@ -240,45 +273,141 @@ impl Desk {
     }
 
     pub fn open(&mut self, screen: Screen, from: Option<Rect>, cx: &mut Context<Self>) {
-        let id = self.made + 1;
-        match &mut self.tree {
-            None => self.tree = Some(Tree::Pane(id)),
-            Some(_) => match self.host() {
-                Some((host, along)) => {
-                    if let Some(tree) = &mut self.tree {
-                        tree.split(host, along, id);
-                    }
-                }
-                None => {
-                    let full = self.in_use.and_then(|id| self.pane(id));
-                    if let Some(pane) = full {
-                        pane.screen = screen;
-                        pane.scroll = ScrollHandle::new();
-                    }
-                    self.look_at(View::Panes);
-                    cx.notify();
-                    return;
-                }
-            },
+        self.expanded = None;
+        let host = self.host();
+        if self.tree.is_none() || host.is_some() {
+            self.add(Some(screen), host, from);
+        } else if let Some(id) = self.in_use {
+            self.choose(id, screen, cx);
         }
-        self.made = id;
+        self.arrange(false);
+        self.look_at(View::Panes);
+        cx.notify();
+    }
+
+    fn add(&mut self, screen: Option<Screen>, host: Option<(u32, Side)>, from: Option<Rect>) {
+        self.made += 1;
+        let id = self.made;
+        match (&mut self.tree, host) {
+            (Some(tree), Some((host, side))) => tree.split(host, side, id),
+            _ => self.tree = Some(Tree::Pane(id)),
+        }
         self.in_use = Some(id);
         let to = self.placed().into_iter().find(|(placed, _)| *placed == id).map(|(_, rect)| rect).unwrap_or_default();
+        let now = Instant::now();
         self.panes.push(Pane {
             id,
             screen,
+            filled: now,
+            nudged: None,
+            tucked: Fade::still(false, PANE_FADES),
             scroll: ScrollHandle::new(),
             glide: Glide::still(from.unwrap_or_else(|| to.shrunk(0.95))),
             closed: None,
         });
+    }
+
+    pub fn choose(&mut self, id: u32, screen: Screen, cx: &mut Context<Self>) {
+        if let Some(pane) = self.pane(id) {
+            pane.screen = Some(screen);
+            pane.filled = Instant::now();
+            pane.scroll = ScrollHandle::new();
+        }
+        self.in_use = Some(id);
+        cx.notify();
+    }
+
+    fn split(&mut self, id: u32, cx: &mut Context<Self>) {
+        let way = self.placed().into_iter().find(|(placed, _)| *placed == id).and_then(|(_, rect)| way_to_split(rect));
+        if let Some(side) = way {
+            self.expanded = None;
+            self.add(None, Some((id, side)), None);
+            self.arrange(false);
+        } else if let Some(pane) = self.pane(id) {
+            pane.nudged = Some(Instant::now());
+        }
+        cx.notify();
+    }
+
+    fn expand(&mut self, id: u32, cx: &mut Context<Self>) {
+        self.expanded = if self.expanded == Some(id) { None } else { Some(id) };
+        self.in_use = Some(id);
+        self.raise(id);
         self.arrange(false);
-        self.look_at(View::Panes);
+        cx.notify();
+    }
+
+    // Draws it over the others on its way.
+    fn raise(&mut self, id: u32) {
+        self.panes.sort_by_key(|pane| pane.id == id);
+    }
+
+    // ---- a pane or a line in the hand ----
+
+    fn take_pane(&mut self, id: u32, at: (f32, f32), cx: &mut Context<Self>) {
+        self.use_pane(id, cx);
+        if self.expanded.is_none() && self.placed().len() > 1 {
+            self.hand = Some(Hand::Pane { id, pressed: at, at, lifted: None, aim: None });
+        }
+    }
+
+    fn take_line(&mut self, after: u32, at: (f32, f32)) {
+        let line = self.tree.as_ref().and_then(|tree| tree.place(self.all()).1.into_iter().find(|line| line.after == after));
+        if let Some(line) = line {
+            let along = if line.along == Along::Row { at.0 } else { at.1 };
+            self.hand = Some(Hand::Line { after, off: along - line.middle() });
+        }
+    }
+
+    fn drag(&mut self, to: (f32, f32), cx: &mut Context<Self>) {
+        let all = self.all();
+        let Some(tree) = &mut self.tree else { return };
+        match &mut self.hand {
+            None => return,
+            Some(Hand::Line { after, off }) => {
+                let Some(line) = tree.place(all).1.into_iter().find(|line| line.after == *after) else { return };
+                let along = if line.along == Along::Row { to.0 } else { to.1 };
+                tree.set_share(*after, line.share_at(along - *off));
+                self.arrange(true);
+            }
+            Some(Hand::Pane { id, pressed, at, lifted, aim }) => {
+                *at = to;
+                if lifted.is_none() && (to.0 - pressed.0).hypot(to.1 - pressed.1) < LIFTS_AFTER {
+                    return;
+                }
+                lifted.get_or_insert_with(Instant::now);
+                let landing = tree.aim(all, *id, to.0, to.1);
+                *aim = landing.map(|(aim, _)| aim);
+                if let Some((_, part)) = landing {
+                    if self.marker_shows.now() > 0.0 {
+                        self.marker.go(part);
+                    } else {
+                        self.marker = Glide { takes: MARKER_MOVES, ..Glide::still(part) };
+                    }
+                }
+                self.marker_shows.go(landing.is_some());
+            }
+        }
+        cx.notify();
+    }
+
+    fn drop_it(&mut self, lands: bool, cx: &mut Context<Self>) {
+        let Some(hand) = self.hand.take() else { return };
+        self.marker_shows.go(false);
+        if let (Hand::Pane { id, aim: Some(aim), .. }, Some(tree), true) = (hand, &mut self.tree, lands) {
+            *tree = tree.moved(id, aim);
+            self.raise(id);
+            self.arrange(false);
+        }
         cx.notify();
     }
 
     fn close(&mut self, id: u32, cx: &mut Context<Self>) {
         let Some(pane) = self.pane(id) else { return };
         pane.closed = Some(Instant::now());
+        if self.expanded == Some(id) {
+            self.expanded = None;
+        }
         if let Some(tree) = self.tree.take() {
             let (left, next) = tree.without(id);
             self.tree = left;
@@ -292,7 +421,7 @@ impl Desk {
     }
 
     // What is open where, for the self-check to compare.
-    pub fn arrangement(&self) -> Vec<(Screen, Rect, f32)> {
+    pub fn arrangement(&self) -> Vec<(Option<Screen>, Rect, f32)> {
         let screen = |id| self.panes.iter().find(|pane| pane.id == id);
         self.placed()
             .into_iter()
@@ -301,7 +430,7 @@ impl Desk {
     }
 
     pub fn scroll_last(&mut self, by: f32) {
-        if let Some(pane) = self.panes.last() {
+        if let Some(pane) = self.panes.iter().max_by_key(|pane| pane.id) {
             pane.scroll.set_offset(point(px(0.0), px(-by)));
         }
     }
@@ -309,7 +438,7 @@ impl Desk {
     // ---- the bar ----
 
     pub fn mouse_at(&mut self, y: f32, cx: &mut Context<Self>) {
-        let on = y < if self.bar.out { BAR_AIR + BAR } else { TOUCH };
+        let on = y < if self.bar.out.on { BAR_AIR + BAR } else { TOUCH };
         self.give_bar_mouse(on);
         if !on {
             self.linger(cx);
@@ -320,8 +449,8 @@ impl Desk {
 
     fn bring_bar(&mut self, cx: &mut Context<Self>) {
         self.bar.lingers = None;
-        if !self.bar.out {
-            self.bar.go(true);
+        if !self.bar.out.on {
+            self.bar.out.go(true);
             cx.notify();
         }
     }
@@ -331,18 +460,20 @@ impl Desk {
             self.give_bar_mouse(false);
             return;
         }
-        if !self.bar.out || self.bar.held || self.bar.lingers.is_some() {
+        if !self.bar.out.on || self.bar.held || self.bar.lingers.is_some() {
             return;
         }
         self.bar.lingers = Some(cx.spawn(async move |desk, cx| {
             cx.background_executor().timer(BAR_STAYS).await;
-            let _ = desk.update(cx, |desk, cx| {
-                desk.bar.lingers = None;
-                desk.give_bar_mouse(false);
-                desk.bar.go(false);
-                cx.notify();
-            });
+            let _ = desk.update(cx, |desk, cx| desk.put_bar_away(cx));
         }));
+    }
+
+    fn put_bar_away(&mut self, cx: &mut Context<Self>) {
+        self.bar.lingers = None;
+        self.give_bar_mouse(false);
+        self.bar.out.go(false);
+        cx.notify();
     }
 
     fn give_bar_mouse(&mut self, on: bool) {
@@ -361,24 +492,30 @@ impl Desk {
         self.bar.stays = stays;
         if stays {
             self.bring_bar(cx);
-        } else if !self.bar.has_mouse {
-            self.linger(cx);
+        } else if !self.bar.has_mouse && !self.bar.held {
+            // Something opened, so it makes room at once.
+            self.put_bar_away(cx);
         }
     }
 
     pub fn bar_is_out(&self) -> bool {
-        self.bar.out && !self.bar.is_moving()
+        self.bar.out.on && !self.bar.out.is_moving()
     }
 
     pub fn bar_is_away(&self) -> bool {
-        !self.bar.out && !self.bar.is_moving()
+        !self.bar.out.on && !self.bar.out.is_moving()
     }
 
-    // The pane opened last and where it is in the window, for the self-check.
-    pub fn last_pane(&self) -> Option<(u32, Rect)> {
-        let pane = self.panes.iter().rev().find(|pane| pane.closed.is_none())?;
-        let at = pane.glide.to;
-        Some((pane.id, Rect { x: at.x + RIM, y: at.y + RIM, ..at }))
+    // Where the panes are in the window, oldest first, for the self-check.
+    pub fn panes(&self) -> Vec<(u32, Option<Screen>, Rect)> {
+        let mut panes: Vec<_> = self
+            .panes
+            .iter()
+            .filter(|pane| pane.closed.is_none())
+            .map(|pane| (pane.id, pane.screen, Rect { x: pane.glide.to.x + RIM, y: pane.glide.to.y + RIM, ..pane.glide.to }))
+            .collect();
+        panes.sort_by_key(|(id, ..)| *id);
+        panes
     }
 
     // ---- the swap ----
@@ -594,7 +731,7 @@ impl Desk {
         at_rect(frame(false), at)
             .shadow(shadow())
             .id(screen.name())
-            .child(paper(screen).child(div().size_full().pt(px(STRIP_AIR + STRIP)).child(screen.face(&self.said))).child(strip(screen, false)))
+            .child(paper(screen.paper(), screen.ink()).child(div().size_full().pt(px(STRIP_AIR + STRIP)).child(screen.face(&self.said))).child(strip(screen.icon(), screen.name(), false)))
             .when(live, |widget| {
                 widget
                     .cursor_pointer()
@@ -606,44 +743,165 @@ impl Desk {
     fn draw_pane(&self, pane: &Pane, cx: &mut Context<Self>) -> AnyElement {
         let id = pane.id;
         let in_use = self.in_use == Some(id);
+        let is_expanded = self.expanded == Some(id);
         let gone = pane.closed.map_or(0.0, |since| ease(share(since, PANE_FADES)));
-        let at = pane.glide.now().shrunk(1.0 - 0.06 * gone);
+        let tucked = pane.tucked.now();
+        let lifted = match self.hand {
+            Some(Hand::Pane { id: carried, lifted: Some(since), .. }) if carried == id => ease(share(since, PANE_FADES)),
+            _ => 0.0,
+        };
+        let mut at = pane.glide.now().shrunk(1.0 - 0.06 * gone - 0.04 * tucked - 0.015 * lifted);
+        if let Some(since) = pane.nudged {
+            let along = share(since, NUDGE);
+            at.x -= 5.0 * (along * std::f32::consts::TAU).sin() * (1.0 - along * 0.3);
+        }
         // Laid out for where the pane is going, so nothing jumps about on the way.
         let (w, h) = (pane.glide.to.w - 2.0 - FRAME_RIM * 2.0, pane.glide.to.h - 2.0 - FRAME_RIM * 2.0 - STRIP_AIR - STRIP);
-        let screen = pane.screen;
-        // Its bar covers the pane, so it has to hear the press itself.
-        let press = cx.listener(move |desk, _, _, cx| desk.use_pane(id, cx));
+        let came = ease(share(pane.filled, PANE_FADES));
+        let (sign, name, ground, writes) = match pane.screen {
+            Some(screen) => (screen.icon(), screen.name(), screen.paper(), screen.ink()),
+            None => ("plus", "Open here", rgb(choose::PAPER).into(), choose::INK),
+        };
+        let content = match pane.screen {
+            Some(screen) => screen.full(id, w, h, &self.said, cx),
+            None => choose::full(id, h, cx),
+        };
         at_rect(frame(in_use), at)
             .id(("pane", id))
-            .opacity(1.0 - gone)
+            .opacity((1.0 - gone) * (1.0 - tucked))
             .occlude()
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |desk, _, _, cx| desk.use_pane(id, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |desk, _, _, cx| desk.use_pane(id, cx)))
             .child(
-                paper(screen)
+                paper(ground, writes)
                     .child(
                         div()
                             .id(("screen", id))
                             .size_full()
+                            .relative()
+                            .top(em(0.4 * (1.0 - came)))
+                            .opacity(came)
                             // What scrolls goes under the bar.
                             .pt(px(STRIP_AIR + STRIP))
                             .overflow_y_scroll()
                             .track_scroll(&pane.scroll)
-                            .child(screen.full(id, w, h, &self.said, cx)),
+                            .child(content),
                     )
                     .child(
-                        strip(screen, in_use).occlude().on_mouse_down(gpui::MouseButton::Left, press).child(
-                            row()
-                                .id(("close", id))
-                                .justify_center()
-                                .size(px(24.0))
-                                .rounded(px(5.0))
-                                .hover(|key| key.bg(rgb(CLOSE)))
-                                .child(icon("x", 0.98, ink(FRAME_INK)))
-                                .on_click(cx.listener(move |desk, _, _, cx| desk.close(id, cx))),
-                        ),
-                    ),
+                        strip(sign, name, in_use)
+                            .occlude()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |desk, press: &MouseDownEvent, _, cx| {
+                                    desk.take_pane(id, inside(press.position), cx);
+                                }),
+                            )
+                            .child(pane_key("split", id, "split", BAR_ON).on_click(cx.listener(move |desk, _, _, cx| desk.split(id, cx))))
+                            .child(
+                                pane_key("expand", id, if is_expanded { "shrink" } else { "expand" }, BAR_ON)
+                                    .on_click(cx.listener(move |desk, _, _, cx| desk.expand(id, cx))),
+                            )
+                            .child(pane_key("close", id, "x", CLOSE).on_click(cx.listener(move |desk, _, _, cx| desk.close(id, cx)))),
+                    )
+                    .when(lifted > 0.0, |paper| {
+                        paper.child(div().absolute().inset_0().bg(rgba(0x0F0D13_00 | (0x60 as f32 * lifted) as u32)))
+                    }),
             )
             .into_any_element()
+    }
+
+    fn draw_lines(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if self.expanded.is_some() {
+            return Vec::new();
+        }
+        let lines = self.tree.as_ref().map(|tree| tree.place(self.all()).1).unwrap_or_default();
+        let draw = |line: crate::tree::Line| {
+            let held = matches!(self.hand, Some(Hand::Line { after, .. }) if after == line.after);
+            let row = line.along == Along::Row;
+            let (thick, long) = if held { (4.5, 45.0) } else { (3.6, 36.0) };
+            at_rect(div(), if row { line.at.grown(3.0, 0.0) } else { line.at.grown(0.0, 3.0) })
+                .id(("line", line.after))
+                .group("line")
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor(if row { CursorStyle::ResizeLeftRight } else { CursorStyle::ResizeUpDown })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |desk, press: &MouseDownEvent, _, cx| {
+                        desk.take_line(line.after, inside(press.position));
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .w(px(if row { thick } else { long }))
+                        .h(px(if row { long } else { thick }))
+                        .rounded_full()
+                        .when(held, |grip| grip.bg(rgba(GRIP)))
+                        .group_hover("line", |grip| grip.bg(rgba(GRIP))),
+                )
+                .into_any_element()
+        };
+        lines.into_iter().map(draw).collect()
+    }
+
+    // Over the panes while one is carried: where it would land, and its name under the mouse.
+    fn draw_hand(&self) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        let shows = self.marker_shows.now();
+        if shows > 0.0 {
+            out.push(
+                at_rect(div(), self.marker.now())
+                    .rounded(px(FRAME_ROUND))
+                    .border_2()
+                    .border_color(rgb(ACCENT))
+                    .bg(rgba(MARKER))
+                    .opacity(shows)
+                    .into_any_element(),
+            );
+        }
+        let cursor = match &self.hand {
+            Some(Hand::Line { after, .. }) => {
+                let row = self.tree.as_ref().is_some_and(|tree| {
+                    tree.place(self.all()).1.iter().any(|line| line.after == *after && line.along == Along::Row)
+                });
+                if row { CursorStyle::ResizeLeftRight } else { CursorStyle::ResizeUpDown }
+            }
+            Some(Hand::Pane { id, at, lifted: Some(since), .. }) => {
+                let screen = self.panes.iter().find(|pane| pane.id == *id).and_then(|pane| pane.screen);
+                let (sign, name) = screen.map_or(("plus", "Open here"), |screen| (screen.icon(), screen.name()));
+                // A box as wide as any name, so the pill's middle stays under the mouse.
+                out.push(
+                    div()
+                        .absolute()
+                        .left(px(at.0 - 150.0))
+                        .top(px(at.1 - 17.0))
+                        .w(px(300.0))
+                        .flex()
+                        .justify_center()
+                        .opacity(ease(share(*since, MARKER_MOVES)))
+                        .child(
+                            surface(true)
+                                .shadow(shadow())
+                                .flex()
+                                .items_center()
+                                .h(px(34.0))
+                                .px(em(0.9))
+                                .gap(em(0.5))
+                                .text_color(ink(FRAME_INK))
+                                .child(icon(sign, 0.95, ink(FRAME_INK)))
+                                .child(strong(name, 0.86)),
+                        )
+                        .into_any_element(),
+                );
+                CursorStyle::ClosedHand
+            }
+            _ => return out,
+        };
+        // Nothing under the mouse lights up on the way.
+        out.push(div().id("hand").absolute().inset_0().occlude().cursor(cursor).into_any_element());
+        out
     }
 
     fn use_pane(&mut self, id: u32, cx: &mut Context<Self>) {
@@ -657,8 +915,12 @@ impl Desk {
     fn bombers(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let turned = ease(share(self.view_since, VIEW_FADES));
         let home = if self.view == View::Home { turned } else { 1.0 - turned };
-        let panes: Vec<AnyElement> =
-            if home < 1.0 { self.panes.iter().map(|pane| self.draw_pane(pane, cx)).collect() } else { Vec::new() };
+        let mut panes: Vec<AnyElement> = Vec::new();
+        if home < 1.0 {
+            panes.extend(self.panes.iter().filter(|pane| pane.tucked.now() < 1.0).map(|pane| self.draw_pane(pane, cx)));
+            panes.extend(self.draw_lines(cx));
+            panes.extend(self.draw_hand());
+        }
         div()
             .absolute()
             .size_full()
@@ -682,9 +944,18 @@ impl Desk {
 
     fn is_moving(&self) -> bool {
         self.view_since.elapsed() < VIEW_FADES
-            || self.bar.is_moving()
+            || self.bar.out.is_moving()
+            || self.marker.is_moving()
+            || self.marker_shows.is_moving()
+            || matches!(self.hand, Some(Hand::Pane { lifted: Some(since), .. }) if since.elapsed() < PANE_FADES)
             || matches!(self.stage, Stage::Leaving(_) | Stage::Returning { .. })
-            || self.panes.iter().any(|pane| pane.closed.is_some() || pane.glide.is_moving())
+            || self.panes.iter().any(|pane| {
+                pane.closed.is_some()
+                    || pane.glide.is_moving()
+                    || pane.tucked.is_moving()
+                    || pane.filled.elapsed() < PANE_FADES
+                    || pane.nudged.is_some_and(|since| since.elapsed() < NUDGE)
+            })
     }
 }
 
@@ -706,7 +977,7 @@ impl Render for Desk {
         }
         self.mouse_was_here = mouse_is_here;
         // Away, it lies past the window's edge, its shadow too.
-        let lies = BAR_AIR - (BAR_AIR + BAR + 36.0) * (1.0 - self.bar.now());
+        let lies = BAR_AIR - (BAR_AIR + BAR + 36.0) * (1.0 - self.bar.out.now());
         let desk = cx.entity().downgrade();
         if self.is_moving() {
             window.request_animation_frame();
@@ -716,6 +987,7 @@ impl Render for Desk {
             .relative()
             .track_focus(&self.focus)
             .on_action(cx.listener(|desk, _: &Swap, _, cx| desk.swap(cx)))
+            .on_action(cx.listener(|desk, _: &LetGo, _, cx| desk.drop_it(false, cx)))
             .font_family(SANS)
             .text_size(em(1.0))
             .text_color(ink(BAR_INK))
@@ -743,18 +1015,37 @@ impl Render for Desk {
             .child(canvas(
                 |_, _, _| (),
                 move |_, _, window, _| {
+                    let lets_go = desk.clone();
                     window.on_mouse_event(move |mouse: &MouseMoveEvent, phase, _, cx| {
-                        if phase == DispatchPhase::Capture && mouse.pressed_button.is_none() {
-                            let _ = desk.update(cx, |desk, cx| {
-                                // It can be gone again before the next frame.
-                                desk.mouse_was_here = true;
-                                desk.mouse_at(f32::from(mouse.position.y), cx);
-                            });
+                        if phase != DispatchPhase::Capture {
+                            return;
+                        }
+                        let _ = desk.update(cx, |desk, cx| {
+                            // It can be gone again before the next frame.
+                            desk.mouse_was_here = true;
+                            match mouse.pressed_button {
+                                Some(MouseButton::Left) => desk.drag(inside(mouse.position), cx),
+                                Some(_) => {}
+                                None => {
+                                    desk.drop_it(false, cx);
+                                    desk.mouse_at(f32::from(mouse.position.y), cx);
+                                }
+                            }
+                        });
+                    });
+                    window.on_mouse_event(move |up: &MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture && up.button == MouseButton::Left {
+                            let _ = lets_go.update(cx, |desk, cx| desk.drop_it(true, cx));
                         }
                     });
                 },
             ))
     }
+}
+
+// A point of the window, counted from the inner area.
+fn inside(at: gpui::Point<gpui::Pixels>) -> (f32, f32) {
+    (f32::from(at.x) - RIM, f32::from(at.y) - RIM)
 }
 
 fn at_rect<T: Styled>(what: T, at: Rect) -> T {
@@ -766,7 +1057,7 @@ fn frame(in_use: bool) -> Div {
 }
 
 // The bar of a pane or a widget, floating on its own background.
-fn strip(screen: Screen, in_use: bool) -> Div {
+fn strip(sign: &'static str, name: &'static str, in_use: bool) -> Div {
     surface(in_use)
         .absolute()
         .top(px(STRIP_AIR))
@@ -778,21 +1069,33 @@ fn strip(screen: Screen, in_use: bool) -> Div {
         .items_center()
         .pl(em(0.6))
         .pr(px(2.0))
-        .gap(em(0.5))
         .text_color(ink(FRAME_INK))
-        .child(icon(screen.icon(), 0.99, ink(FRAME_INK)))
-        .child(strong(screen.name(), 0.86).flex_1().min_w_0().truncate())
+        .child(icon(sign, 0.99, ink(FRAME_INK)).mr(em(0.5)))
+        .child(strong(name, 0.86).flex_1().min_w_0().truncate())
 }
 
-fn paper(screen: Screen) -> Div {
+fn pane_key(name: &'static str, id: u32, sign: &'static str, hover: u32) -> Stateful<Div> {
+    row()
+        .id((name, id))
+        .justify_center()
+        .size(px(24.0))
+        .flex_none()
+        .rounded(px(5.0))
+        .hover(move |key| key.bg(rgb(hover)))
+        // A press here doesn't take the pane in the hand.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(icon(sign, 0.92, ink(FRAME_INK)))
+}
+
+fn paper(ground: Background, writes: u32) -> Div {
     div()
         .relative()
         .flex_1()
         .min_h_0()
         .rounded(px(PAPER_ROUND))
         .overflow_hidden()
-        .bg(screen.paper())
-        .text_color(ink(screen.ink()))
+        .bg(ground)
+        .text_color(ink(writes))
 }
 
 fn key(id: &'static str) -> Stateful<Div> {
@@ -819,5 +1122,5 @@ fn clock() -> String {
 }
 
 pub fn bind(cx: &mut App) {
-    cx.bind_keys([gpui::KeyBinding::new("f10", Swap, None)]);
+    cx.bind_keys([gpui::KeyBinding::new("f10", Swap, None), gpui::KeyBinding::new("escape", LetGo, None)]);
 }

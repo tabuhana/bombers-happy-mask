@@ -20,7 +20,7 @@ Touch the top edge for the bar, or press F10 to go between the game and the pane
 cargo run --release --features pictures -- --check
 ```
 
-tries it all by itself and saves what it drew in `shots/`.
+tries the swap by itself, `--check-panes` tries the panes, and both save what they drew in `shots/`.
 
 ## Good to know
 

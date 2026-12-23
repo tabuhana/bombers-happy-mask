@@ -46,7 +46,7 @@ fn open_window(art: Art, cx: &mut App) -> anyhow::Result<()> {
     let games = std::path::absolute(games())?;
     anyhow::ensure!(games.is_dir(), "no games in {}", games.display());
     // The self-check stays quiet and leaves the keyboard where it is.
-    let checking = std::env::args().any(|word| word == "--check");
+    let checking = std::env::args().any(|word| word.starts_with("--check"));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1230.), px(737.)), cx))),
         titlebar: Some(TitlebarOptions {

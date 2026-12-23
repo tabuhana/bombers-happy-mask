@@ -44,8 +44,16 @@ pub enum Order {
     Run(&'static str),
     PressBack,
     TouchTop,
-    Touch { x: f32, y: f32, press: bool },
+    Mouse(Mouse, f32, f32),
     Picture(PathBuf),
+}
+
+// What the self-check does with its pretend mouse.
+#[derive(Clone, Copy)]
+pub enum Mouse {
+    Press,
+    Drag,
+    Release,
 }
 
 #[derive(Debug, PartialEq)]
@@ -305,7 +313,7 @@ fn follow(order: Order) -> webview2_com::Result<()> {
         }
         Order::PressBack => press_back(),
         Order::TouchTop => touch_top(),
-        Order::Touch { x, y, press } => touch(x, y, press),
+        Order::Mouse(does, x, y) => move_mouse(does, x, y),
         Order::Picture(file) => {
             if let Some(view) = view()? {
                 let stream = unsafe {
@@ -534,16 +542,22 @@ fn touch_top() {
     }
 }
 
-// The same anywhere inside the window, with a press of the left button or without.
-fn touch(x: f32, y: f32, press: bool) {
+// The same for the left button, anywhere inside the window.
+fn move_mouse(does: Mouse, x: f32, y: f32) {
     let Some(parent) = inside(|inside| inside.parent) else { return };
     let scale = unsafe { GetDpiForWindow(parent) } as f32 / 96.0;
     let at = LPARAM(((x * scale) as u16 as isize) | (((y * scale) as u16 as isize) << 16));
-    let presses: &[(u32, usize)] = if press { &[(WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] } else { &[] };
-    for (message, keys) in [(WM_MOUSEMOVE, 0)].iter().chain(presses) {
-        let _ = unsafe { PostMessageW(Some(parent), *message, WPARAM(*keys), at) };
+    let send = |message, held| {
+        let _ = unsafe { PostMessageW(Some(parent), message, WPARAM(held), at) };
+    };
+    match does {
+        Mouse::Press => {
+            send(WM_MOUSEMOVE, 0);
+            send(WM_LBUTTONDOWN, 1);
+        }
+        Mouse::Drag => send(WM_MOUSEMOVE, 1),
+        Mouse::Release => send(WM_LBUTTONUP, 0),
     }
-    let _ = unsafe { PostMessageW(Some(parent), WM_NCMOUSELEAVE, WPARAM(0), LPARAM(0)) };
 }
 
 // Whose the mouse is at a point of the window: Bombers' own, or the game's.

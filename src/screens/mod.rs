@@ -1,5 +1,6 @@
 // The screens a pane can hold, each with a small face for Home. What they say is made up, from the sketch.
 
+pub mod choose;
 mod food;
 mod moods;
 mod notes;
@@ -32,6 +33,8 @@ impl Default for Said {
 }
 
 impl Screen {
+    pub const ALL: [Screen; 5] = [Screen::Gifts, Screen::Piranesi, Screen::Food, Screen::Weather, Screen::Moods];
+
     pub fn name(self) -> &'static str {
         match self {
             Screen::Gifts => "Gift ideas",

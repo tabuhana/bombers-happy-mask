@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui::{App, AsyncWindowContext, Entity, Keystroke, Window};
 
-use crate::board::{Source, Spot, What};
+use crate::board::{Cut, Look, Print, Side, Source, Spot, Style, What};
 use crate::desk::Desk;
 #[cfg(feature = "pictures")]
 use crate::drops::by_hand::{self, Step};
@@ -264,6 +264,8 @@ impl Check<'_> {
         test_photo().save(&file)?;
         let broken = shots().join("../target/check-saves/not-a-photo.png");
         std::fs::write(&broken, "hello")?;
+        let is_own = |what: &What| matches!(what, What::Picture(look) if matches!(look.source, Source::File(_)));
+        let look = |what: What| if let What::Picture(look) = what { Some(look) } else { None };
         #[cfg(feature = "pictures")]
         {
             let window = self.cx.update(|window, _| crate::handle_of(window))??;
@@ -293,7 +295,13 @@ impl Check<'_> {
 
             // As a browser gives it: bytes, no file. The second is of a kind only Windows opens.
             let png = std::fs::read(&file)?;
-            for (name, bytes) in [("a picture from a web page", png), ("one of a kind only Windows opens", test_tiff())] {
+            let drawing = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="48" fill="#7FB7A3"/>
+                <path d="M50 74 L28 50 a13 13 0 0 1 22-12 a13 13 0 0 1 22 12z" fill="#FFF6E4"/></svg>"##;
+            for (name, bytes, is_bare) in [
+                ("a picture from a web page", png, false),
+                ("one of a kind only Windows opens", test_tiff(), false),
+                ("a sticker someone drew (SVG)", drawing.to_vec(), true),
+            ] {
                 let before = self.ask(|desk, _| desk.things().len())?;
                 let carried = by_hand::bytes(&bytes)?;
                 let at = Desk::in_window((400.0, 420.0));
@@ -302,9 +310,27 @@ impl Check<'_> {
                 }
                 self.until(&format!("{name} can be dropped too"), 3000, |desk| desk.things().len() == before + 1).await?;
                 self.until("and is drawn", 1500, Desk::is_drawn).await?;
+                let (_, what, _) = self.thing(is_own)?;
+                self.tell(if is_bare { "with no frame" } else { "with a frame" }, look(what).is_some_and(|look| look.style.frame.is_none() == is_bare));
+                if is_bare {
+                    self.picture("h3b-a-sticker")?;
+                }
                 self.keys("delete")?;
                 self.wait(400).await;
             }
+            let mine = Style { frame: Some(4), border: 5.0, cut: Cut::Soft, tape: None };
+            let wanted = mine.clone();
+            self.ask(|desk, cx| desk.comes_in(wanted, cx))?;
+            for step in [Step::Enter, Step::Over, Step::Drop] {
+                by_hand::go(step, &by_hand::file(&file)?, window, Desk::in_window((400.0, 420.0)))?;
+            }
+            self.wait(700).await;
+            let (_, what, _) = self.thing(is_own)?;
+            self.tell("new pictures come in the way that is chosen", look(what).is_some_and(|look| look.style == mine));
+            self.picture("h3c-comes-in-my-way")?;
+            self.keys("delete")?;
+            self.wait(400).await;
+
             self.ask(|desk, cx| desk.open(Screen::Food, None, cx))?;
             self.wait(560).await;
             let refused = !by_hand::go(Step::Enter, &carried, window, at)? && !by_hand::go(Step::Drop, &carried, window, at)?;
@@ -314,10 +340,8 @@ impl Check<'_> {
             self.ask(|desk, cx| desk.arrange_home(true, cx))?;
             self.wait(500).await;
         }
-        let is_own = |what: &What| matches!(what, What::Picture(look) if matches!(look.source, Source::File(_)));
-        let look = |what: What| if let What::Picture(look) = what { Some(look) } else { None };
         let (_, what, photo) = self.thing(is_own)?;
-        self.tell("in a frame", look(what).is_some_and(|look| look.frame == Some(0) && (look.shape - 1.5).abs() < 0.01));
+        self.tell("in a frame", look(what).is_some_and(|look| look.style.frame == Some(0) && (look.shape - 1.5).abs() < 0.01));
         let at = Desk::in_window((photo.x, photo.y));
         play::order(Order::Mouse(Mouse::Press, at.0, at.1));
         play::order(Order::Mouse(Mouse::Release, at.0, at.1));
@@ -331,10 +355,88 @@ impl Check<'_> {
         self.tell(&format!("a double press writes under it: {below:?}"), below.as_deref() == Some("our cabin"));
         self.tell("only the frame grew", (lipped.w - photo.w).abs() < 0.5 && lipped.h > photo.h + 20.0);
         self.picture("h4-words-below")?;
-        self.ask(|desk, cx| desk.write("July & <August>", "our cabin", cx))?;
-        self.wait(300).await;
-        self.until("words above too", 1500, Desk::is_drawn).await?;
+        self.keys("enter")?;
+        self.now("enter ends it", |desk| !desk.is_writing())?;
+        self.click(Desk::in_window(lipped.point(0.0, -1.0))).await;
+        self.keys("j u l y space & space < a >")?;
+        self.wait(500).await;
+        self.keys("shift-left shift-left shift-left")?;
+        self.wait(100).await;
         self.picture("h5-words-above")?;
+        self.keys("escape")?;
+        let own = |check: &mut Self| -> anyhow::Result<(Look, Spot)> {
+            let (_, what, spot) = check.thing(is_own)?;
+            Ok((look(what).ok_or_else(|| anyhow::anyhow!("not a picture"))?, spot))
+        };
+        let (now, spot) = own(self)?;
+        self.tell(&format!("the key on an edge writes there: {:?}", now.above), now.above == "july & <a>");
+        self.click(Desk::in_window(now.from_card(spot, (now.size().0 / 2.0, now.line(Side::Below))))).await;
+        self.now("a press on words opens them", Desk::is_writing)?;
+        self.keys("end s")?;
+        self.click(Desk::in_window((spot.x, spot.y))).await;
+        let (now, _) = own(self)?;
+        self.tell(&format!("and they can be changed: {:?}", now.below), now.below == "our cabins");
+
+        let photo_wide = |look: &Look, spot: Spot| look.photo().0 * spot.w / look.size().0;
+        let was = own(self)?;
+        let tools = self.ask(|desk, _| (desk.slider(0, 12.0 / 44.0), desk.slider(0, 3.0 / 44.0), desk.tools_line()))?;
+        self.drag((tools.0, tools.2), (tools.1, tools.2)).await;
+        self.release((tools.1, tools.2)).await;
+        let now = own(self)?;
+        let same = (photo_wide(&was.0, was.1) - photo_wide(&now.0, now.1)).abs() < 0.5;
+        self.tell(&format!("the border slides from {} to {}, the photo stays", was.0.style.border, now.0.style.border), now.0.style.border == 3.0 && same);
+        self.until("it is drawn", 1500, Desk::is_drawn).await?;
+        self.picture("h5a-a-thin-border")?;
+
+        let tape = now.0.tape_on(now.1).unwrap_or_default();
+        let corner = now.1.point(-0.8, -0.86);
+        self.drag_on_home((tape.x, tape.y), corner).await;
+        let now = own(self)?;
+        let tape = now.0.tape_on(now.1).unwrap_or_default();
+        self.tell("tape goes where it is dragged", near((tape.x, tape.y), corner, 2.0));
+        let (from, to) = (tape.point(1.0, 0.0), (corner.0 + 60.0, corner.1 - 52.0));
+        self.drag_on_home(from, to).await;
+        let now = own(self)?;
+        let tape = now.0.tape_on(now.1).unwrap_or_default();
+        self.tell("its end can be pulled, long and round", near(tape.point(1.0, 0.0), to, 2.0));
+        self.ask(|desk, cx| {
+            desk.dress(cx, |style| {
+                if let Some(tape) = &mut style.tape {
+                    (tape.colour, tape.print) = (0xF2A7B5, Print::Dots);
+                }
+            });
+        })?;
+        self.wait(120).await;
+        self.until("in another colour, with dots", 1500, Desk::is_drawn).await?;
+        self.picture("h5b-my-tape")?;
+        let own_tape = file.clone();
+        self.ask(|desk, cx| desk.tape_with(own_tape, cx))?;
+        self.wait(500).await;
+        let (now, _) = own(self)?;
+        self.tell("a picture can be the tape", now.style.tape.is_some_and(|tape| matches!(tape.print, Print::Own(_))));
+        self.until("it is drawn", 1500, Desk::is_drawn).await?;
+        self.picture("h5c-a-picture-as-tape")?;
+        self.keys("delete")?;
+        let (now, _) = own(self)?;
+        self.tell("delete takes the tape, not the picture", now.style.tape.is_none());
+        for (cut, border, name) in [(Cut::Soft, 8.0, "h5d-soft"), (Cut::Round, 16.0, "h5e-round")] {
+            self.ask(|desk, cx| desk.dress(cx, |style| (style.cut, style.border, style.frame) = (cut, border, Some(6))))?;
+            self.wait(120).await;
+            self.until("another shape", 1500, Desk::is_drawn).await?;
+            self.picture(name)?;
+        }
+
+        let (_, what, lake) = self.thing(is_art("art-lake"))?;
+        let Some(words) = look(what) else { anyhow::bail!("not a picture") };
+        self.click(Desk::in_window((lake.x, lake.y))).await;
+        self.click(Desk::in_window(words.from_card(lake, (words.size().0 / 2.0, words.line(Side::Below))))).await;
+        self.keys("end shift-left shift-left shift-left shift-left shift-left shift-left j u l y left left")?;
+        self.wait(500).await;
+        self.picture("h5f-typing-on-a-turned-one")?;
+        self.keys("escape")?;
+        let (_, what, _) = self.thing(is_art("art-lake"))?;
+        let below = look(what).map(|look| look.below);
+        self.tell(&format!("a turned one is written on too: {below:?}"), below.as_deref() == Some("lake day, july"));
 
         for (nth, name) in ["h6-shelf-widgets", "h7-shelf-pictures", "h8-shelf-wallpaper"].into_iter().enumerate() {
             self.click(Desk::in_window((41.0, 41.0 + 58.0 * nth as f32))).await;

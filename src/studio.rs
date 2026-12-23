@@ -8,17 +8,20 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::Context;
-use gpui::{DevicePixels, RenderImage, SvgRenderer, SvgSize, size};
-use image::imageops::{FilterType, resize};
-use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
-use tiny_skia::{ColorU8, FilterQuality, IntSize, Pixmap, PixmapPaint, PremultipliedColorU8, Transform};
+use gpui::{DevicePixels, RenderImage, SvgRenderer, SvgSize, SvgTextFont, size};
+use image::imageops::{FilterType, crop_imm, resize};
+use image::{DynamicImage, Frame, GenericImageView, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
+use tiny_skia::{
+    ColorU8, FillRule, FilterQuality, IntSize, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, PremultipliedColorU8, Rect,
+    SpreadMode, Transform,
+};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICImagingFactory, WICConvertBitmapSource, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 
-use crate::board::{Look, Source};
+use crate::board::{Cut, Look, Print, Side, Source, Tape};
 use crate::look::picture;
 
 // Paper and ink.
@@ -32,13 +35,15 @@ pub const FRAMES: [(u32, u32); 7] = [
     (0xF3DE9B, 0x54431A),
 ];
 
+pub const TAPES: [u32; 8] = [0xE8D49A, 0xF2A7B5, 0xF0B183, 0xB7D3A0, 0xA9C9E8, 0xCDB4E3, 0xFBFAF6, 0x3B3640];
+
 // The pictures that come with Happy Mask, with their shapes.
 pub const ART: [(&str, f32); 4] =
     [("art-poster", 2.0 / 3.0), ("art-flowers", 8.0 / 15.0), ("art-lake", 1.0), ("art-sticker", 1.0)];
 pub const WALLPAPERS: [&str; 5] = ["wall-dusk", "wall-sea", "wall-meadow", "wall-paper", "wall-plum"];
 
-// Room round the card for the tape and for smooth edges, in the card's own unit.
-const AIR: f32 = 14.0;
+const HAND: &str = "Segoe Print";
+pub const WRITE_HERE: &str = "Write here";
 const LARGEST_PHOTO: u32 = 1600;
 const LARGEST_WALLPAPER: u32 = 2560;
 const MOST_PIXELS: u64 = 200_000_000;
@@ -60,6 +65,14 @@ pub struct Card {
     shade: Pixmap,
     wide: f32,
     soft: f32,
+}
+
+// The user's own picture, kept.
+pub struct Kept {
+    pub source: Source,
+    pub shape: f32,
+    // Cut out already: there is nothing in its corners, so a frame would only show through it.
+    pub is_cut_out: bool,
 }
 
 // A picture ready to show, and its size as a share of the card's width.
@@ -115,6 +128,11 @@ fn by_windows(bytes: &[u8]) -> anyhow::Result<DynamicImage> {
     }
 }
 
+fn is_drawing(bytes: &[u8]) -> bool {
+    let start = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+    start.trim_start_matches('\u{FEFF}').trim_start().starts_with('<') && start.contains("<svg")
+}
+
 // GPUI takes blue first.
 fn to_show(mut pixels: RgbaImage) -> Arc<RenderImage> {
     for pixel in pixels.pixels_mut() {
@@ -145,6 +163,7 @@ impl Studio {
             Source::Art(name) => {
                 self.drawing(picture(name).with_context(|| format!("no art called {name}"))?, largest, largest)
             }
+            Source::File(name) if name.ends_with(".svg") => self.drawing(&std::fs::read(self.folder.join(name))?, largest, largest),
             Source::File(name) => Ok(shrunk(decode(&std::fs::read(self.folder.join(name))?)?, largest).into_rgba8()),
         }
     }
@@ -161,28 +180,33 @@ impl Studio {
         Ok(photo)
     }
 
-    // Takes a copy of the user's picture, so it is still there when the original moves. Gives its shape too.
-    pub fn keep(&self, bytes: &[u8]) -> anyhow::Result<(Source, f32)> {
+    // Takes a copy of the user's picture, so it is still there when the original moves.
+    pub fn keep(&self, bytes: &[u8]) -> anyhow::Result<Kept> {
         let known = image::guess_format(bytes).ok().and_then(|kind| Some((kind, decode(bytes).ok()?)));
         let mut again = Vec::new();
-        let (kind, picture, bytes) = match known {
-            Some((kind, picture)) => (kind, picture, bytes),
+        let ending = |kind: ImageFormat| kind.extensions_str().first().copied().unwrap_or("img");
+        let (ending, picture, bytes) = match known {
+            Some((kind, picture)) => (ending(kind), picture, bytes),
+            None if is_drawing(bytes) => ("svg", DynamicImage::ImageRgba8(self.drawing(bytes, THUMB, THUMB)?), bytes),
             None => {
                 let picture = by_windows(bytes)?;
                 picture.write_to(&mut Cursor::new(&mut again), ImageFormat::Png)?;
-                (ImageFormat::Png, picture, &again[..])
+                (ending(ImageFormat::Png), picture, &again[..])
             }
         };
-        let shape = picture.width() as f32 / picture.height().max(1) as f32;
+        let (w, h) = picture.dimensions();
+        anyhow::ensure!(w > 0 && h > 0, "a picture of {w} by {h}");
+        let shape = w as f32 / h as f32;
+        let is_cut_out = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)].into_iter().all(|(x, y)| picture.get_pixel(x, y).0[3] < 16);
         let mut hash = DefaultHasher::new();
         bytes.hash(&mut hash);
-        let name = format!("{:016x}.{}", hash.finish(), kind.extensions_str().first().unwrap_or(&"img"));
+        let name = format!("{:016x}.{}", hash.finish(), ending);
         std::fs::create_dir_all(&self.folder)?;
         let kept = self.folder.join(&name);
         if !kept.exists() {
             std::fs::write(kept, bytes)?;
         }
-        Ok((Source::File(name), shape.clamp(0.2, 5.0)))
+        Ok(Kept { source: Source::File(name), shape: shape.clamp(0.2, 5.0), is_cut_out })
     }
 
     pub fn wallpaper(&self, source: &Source) -> anyhow::Result<Arc<RenderImage>> {
@@ -193,52 +217,116 @@ impl Studio {
         Ok(to_show(self.read(source, THUMB)?))
     }
 
+    // How wide words are on a card, in its own unit.
+    pub fn measure(&self, words: &str, size: f32) -> f32 {
+        let font = SvgTextFont { family: HAND, size, weight: "normal", style: "normal" };
+        self.renderer.measure_text_width(words, &font).unwrap_or_default()
+    }
+
     // The card lying straight, that many pixels wide.
     pub fn card(&self, look: &Look, wide: u32) -> anyhow::Result<Card> {
-        let (w, h) = look.size();
+        let ((w, h), air) = (look.size(), look.air());
         let scale = wide as f32 / w;
-        let canvas = |units: f32| ((units + AIR * 2.0) * scale).round().max(1.0) as u32;
+        let canvas = |units: f32| ((units + air * 2.0) * scale).round().max(1.0) as u32;
         let (cw, ch) = (canvas(w), canvas(h));
         let mut face = Pixmap::new(cw, ch).context("a card without a size")?;
-        let page = |inner: String| {
-            format!(
+        let lay = |face: &mut Pixmap, inner: String| -> anyhow::Result<()> {
+            let svg = format!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}">{inner}</svg>"#,
-                -AIR,
-                -AIR,
-                w + AIR * 2.0,
-                h + AIR * 2.0
-            )
-        };
-        let mut lay = |svg: String| -> anyhow::Result<()> {
-            let mut layer = self.drawing(page(svg).as_bytes(), cw, ch)?;
+                -air,
+                -air,
+                w + air * 2.0,
+                h + air * 2.0
+            );
+            let mut layer = self.drawing(svg.as_bytes(), cw, ch)?;
             premultiply(&mut layer);
             let fits = Transform::from_scale(cw as f32 / layer.width() as f32, ch as f32 / layer.height() as f32);
-            draw(&mut face, &pixmap(layer)?, fits);
+            draw(face, &pixmap(layer)?, fits);
             Ok(())
         };
-        let (side, above, below) = look.edges();
+        let (side, above, _) = look.edges();
         let (pw, ph) = look.photo();
-        if let Some((paper, ink)) = look.frame.and_then(|frame| FRAMES.get(frame)) {
-            let words = |text: &str, y: f32| written(text, w / 2.0, y, pw, *ink);
-            lay(format!(
-                r##"<rect width="{w}" height="{h}" rx="3" fill="#{paper:06x}"/>{}{}"##,
-                words(&look.above, above / 2.0 + 1.0),
-                words(&look.below, h - below / 2.0),
-            ))?;
+        // How round the corners are: the paper's, then the photo's.
+        let (paper_round, photo_round) = match look.style.cut {
+            Cut::Square => (3.0, 0.0),
+            Cut::Soft => (12.0 + side * 0.6, 12.0),
+            Cut::Round => (w / 2.0, pw / 2.0),
+        };
+        if let Some((paper, ink)) = look.style.frame.and_then(|frame| FRAMES.get(frame)) {
+            let words = |side: Side| match look.words(side) {
+                _ if !look.takes_words() => String::new(),
+                "" if look.writing == Some(side) => written(WRITE_HERE, w / 2.0, look.line(side), pw, *ink, 0.45),
+                "" => String::new(),
+                text => written(text, w / 2.0, look.line(side), pw, *ink, 1.0),
+            };
+            let (above, below) = (words(Side::Above), words(Side::Below));
+            lay(&mut face, format!(r##"<rect width="{w}" height="{h}" rx="{paper_round}" fill="#{paper:06x}"/>{above}{below}"##))?;
         }
         let (fw, fh) = ((pw * scale).round().max(1.0) as u32, (ph * scale).round().max(1.0) as u32);
-        let photo = resize(&*self.photo(&look.source)?, fw, fh, FilterType::Triangle);
-        let at = |units: f32| ((units + AIR) * scale).round();
-        draw(&mut face, &pixmap(photo)?, Transform::from_translate(at(side), at(above)));
-        if look.tape {
-            let mut layer = self.drawing(page(tape(w / 2.0)).as_bytes(), cw, ch)?;
-            premultiply(&mut layer);
-            let fits = Transform::from_scale(cw as f32 / layer.width() as f32, ch as f32 / layer.height() as f32);
-            draw(&mut face, &pixmap(layer)?, fits);
+        let photo = self.photo(&look.source)?;
+        let photo = if look.style.cut == Cut::Round {
+            let (across, down) = photo.dimensions();
+            let least = across.min(down).max(1);
+            resize(&*crop_imm(&*photo, (across - least) / 2, (down - least) / 2, least, least), fw, fh, FilterType::Triangle)
+        } else {
+            resize(&*photo, fw, fh, FilterType::Triangle)
+        };
+        let at = |units: f32| ((units + air) * scale).round();
+        let place = Rect::from_xywh(at(side), at(above), fw as f32, fh as f32).context("a photo without a size")?;
+        let photo = pixmap(photo)?;
+        fill(&mut face, &rounded(place, photo_round * scale), &photo, Transform::from_translate(place.x(), place.y()), Transform::identity());
+        if let Some(tape) = &look.style.tape {
+            let (x, y) = ((tape.x + 1.0) * w / 2.0, (tape.y + 1.0) * h / 2.0);
+            if let Print::Own(source) = &tape.print {
+                let own = self.photo(source)?;
+                let high = (tape.h * scale).round().max(1.0) as u32;
+                let across = (high as f32 * own.width() as f32 / own.height().max(1) as f32).round().max(1.0) as u32;
+                let own = pixmap(resize(&*own, across, high, FilterType::Triangle))?;
+                let (long, high) = (tape.w * scale, high as f32);
+                let strip = rounded(Rect::from_xywh(0.0, 0.0, long, high).context("tape without a size")?, 0.0);
+                let onto = Transform::from_translate((x + air) * scale, (y + air) * scale)
+                    .pre_rotate(tape.turn)
+                    .pre_translate(-long / 2.0, -high / 2.0);
+                fill(&mut face, &strip, &own, Transform::identity(), onto);
+            } else {
+                lay(&mut face, drawn_tape(tape, x, y))?;
+            }
         }
         let soft = (w.min(h) * 0.04 * scale).max(1.0);
         Ok(Card { shade: shade(&face, soft)?, face, wide: wide as f32, soft })
     }
+}
+
+// A shape filled with a picture, which goes on past its edges.
+fn fill(onto: &mut Pixmap, shape: &Path, with: &Pixmap, lies: Transform, at: Transform) {
+    let paint = Paint {
+        shader: Pattern::new(with.as_ref(), SpreadMode::Repeat, FilterQuality::Bilinear, 1.0, lies),
+        anti_alias: true,
+        ..Paint::default()
+    };
+    onto.fill_path(shape, &paint, FillRule::Winding, at, None);
+}
+
+fn rounded(at: Rect, round: f32) -> Path {
+    let round = round.min(at.width() / 2.0).min(at.height() / 2.0);
+    if round <= 0.0 {
+        return PathBuilder::from_rect(at);
+    }
+    // Where a curve has to pull to come close to a quarter of a circle.
+    let pull = round * 0.4477;
+    let (l, t, r, b) = (at.left(), at.top(), at.right(), at.bottom());
+    let mut line = PathBuilder::new();
+    line.move_to(l + round, t);
+    line.line_to(r - round, t);
+    line.cubic_to(r - pull, t, r, t + pull, r, t + round);
+    line.line_to(r, b - round);
+    line.cubic_to(r, b - pull, r - pull, b, r - round, b);
+    line.line_to(l + round, b);
+    line.cubic_to(l + pull, b, l, b - pull, l, b - round);
+    line.line_to(l, t + round);
+    line.cubic_to(l, t + pull, l + pull, t, l + round, t);
+    line.close();
+    line.finish().unwrap_or_else(|| PathBuilder::from_rect(at))
 }
 
 fn pixmap(premultiplied: RgbaImage) -> anyhow::Result<Pixmap> {
@@ -251,23 +339,45 @@ fn draw(onto: &mut Pixmap, what: &Pixmap, at: Transform) {
     onto.draw_pixmap(0, 0, what.as_ref(), &paint, at, None);
 }
 
-fn written(text: &str, x: f32, y: f32, room: f32, ink: u32) -> String {
-    if text.is_empty() {
-        return String::new();
-    }
-    let size = (room / (text.chars().count() as f32 * 0.62)).clamp(5.0, 15.0);
+// How big the letters are, so the words fit on their edge.
+pub fn letters(text: &str, room: f32) -> f32 {
+    (room / (text.chars().count().max(1) as f32 * 0.62)).clamp(5.0, 15.0)
+}
+
+fn written(text: &str, x: f32, y: f32, room: f32, ink: u32, strong: f32) -> String {
+    let size = letters(text, room);
     let text = text.replace('&', "&amp;").replace('<', "&lt;");
     format!(
-        r##"<text x="{x}" y="{}" text-anchor="middle" font-family="Segoe Print" font-size="{size}" fill="#{ink:06x}">{text}</text>"##,
+        r##"<text xml:space="preserve" x="{x}" y="{}" text-anchor="middle" font-family="{HAND}" font-size="{size}" fill="#{ink:06x}" fill-opacity="{strong}">{text}</text>"##,
         y + size * 0.32
     )
 }
 
-fn tape(middle: f32) -> String {
-    let stripes: String = (0..8).map(|at| format!("M{} -8 v20 ", middle - 28.0 + at as f32 * 8.0)).collect();
+// What is printed on a tape of that colour.
+pub fn print_on(colour: u32) -> u32 {
+    let part = |by: u32| (colour >> by & 0xFF) as f32;
+    let is_dark = part(16) + part(8) + part(0) < 300.0;
+    let toned = |by: u32| (if is_dark { part(by) + 38.0 } else { part(by) * 0.89 }) as u32;
+    toned(16) << 16 | toned(8) << 8 | toned(0)
+}
+
+fn drawn_tape(tape: &Tape, x: f32, y: f32) -> String {
+    let (colour, on_it) = (tape.colour, print_on(tape.colour));
+    let (w, h) = (tape.w, tape.h);
+    let print = match tape.print {
+        Print::Stripes => format!(r#"<rect x="2.5" width="3" height="{h}"/>"#),
+        Print::Dots => r#"<circle cx="2" cy="2" r="1.5"/><circle cx="6" cy="6" r="1.5"/>"#.into(),
+        Print::Checks => r#"<rect width="4" height="4"/><rect x="4" y="4" width="4" height="4"/>"#.into(),
+        Print::Plain | Print::Own(_) => String::new(),
+    };
+    let high = if tape.print == Print::Stripes { h } else { 8.0 };
     format!(
-        r##"<g transform="rotate(-6 {middle} 2)"><rect x="{}" y="-8" width="68" height="20" fill="#E8D49A"/><path d="{stripes}" stroke="#DCC27F" stroke-width="3"/></g>"##,
-        middle - 34.0
+        r##"<defs><pattern id="p" width="8" height="{high}" patternUnits="userSpaceOnUse" fill="#{on_it:06x}">{print}</pattern></defs>
+        <g transform="translate({x} {y}) rotate({}) translate({} {})"><rect width="{w}" height="{h}" fill="#{colour:06x}"/>{}</g>"##,
+        tape.turn,
+        -w / 2.0,
+        -h / 2.0,
+        if print.is_empty() { String::new() } else { format!(r##"<rect width="{w}" height="{h}" fill="url(#p)"/>"##) }
     )
 }
 

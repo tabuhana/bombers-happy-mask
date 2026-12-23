@@ -8,11 +8,17 @@ use crate::screens::Screen;
 const DRAWN_W: f32 = 1218.0;
 const DRAWN_H: f32 = 687.0;
 
-// A framed picture in its own unit, where the photo is as big as this square, whatever its shape.
+// A picture in its own unit, where the photo is as big as this square, whatever its shape.
 const PHOTO: f32 = 176.0;
-const EDGE: f32 = 12.0;
-// The edge with words on it.
-const LIP: f32 = 44.0;
+pub const WIDEST_BORDER: f32 = 44.0;
+// What an edge with words on it has on top of its border.
+const WORDS: f32 = 32.0;
+// Room round the card for smooth edges, and more where the tape hangs over.
+const AIR: f32 = 4.0;
+pub const TAPE_WIDTHS: (f32, f32) = (8.0, 44.0);
+const TAPE_LENGTHS: (f32, f32) = (24.0, 320.0);
+// How far off the middle the tape can be, in halves of the card. Past its edge a little, it still holds on.
+const OFF_CARD: f32 = 1.25;
 
 pub const LEAST_WIDGET: (f32, f32) = (192.0, 142.0);
 const LEAST_OTHER: f32 = 44.0;
@@ -71,43 +77,205 @@ impl Source {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Cut {
+    #[default]
+    Square,
+    Soft,
+    Round,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Print {
+    #[default]
+    Stripes,
+    Plain,
+    Dots,
+    Checks,
+    // A picture of the user's own, over and over along the tape.
+    Own(Source),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tape {
+    // Its middle, in half widths and half heights of the card, so it stays where it is stuck when the frame changes.
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub turn: f32,
+    pub colour: u32,
+    pub print: Print,
+}
+
+impl Default for Tape {
+    fn default() -> Tape {
+        Tape { x: 0.0, y: -0.98, w: 68.0, h: 20.0, turn: -6.0, colour: 0xE8D49A, print: Print::Stripes }
+    }
+}
+
+// How a picture is dressed. Something missing from a saved one is as it is here.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Style {
+    // Which frame, or none.
+    pub frame: Option<usize>,
+    pub border: f32,
+    pub cut: Cut,
+    #[serde(deserialize_with = "tape")]
+    pub tape: Option<Tape>,
+}
+
+impl Default for Style {
+    fn default() -> Style {
+        Style { frame: Some(0), border: 12.0, cut: Cut::Square, tape: Some(Tape::default()) }
+    }
+}
+
+// The first boards only kept whether there was tape.
+fn tape<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Tape>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Was(bool),
+        Is(Option<Tape>),
+    }
+    Ok(match Saved::deserialize(from)? {
+        Saved::Was(on) => on.then(Tape::default),
+        Saved::Is(tape) => tape,
+    })
+}
+
+impl Style {
+    pub fn bare() -> Style {
+        Style { frame: None, tape: None, ..Style::default() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Side {
+    Above,
+    Below,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Look {
     pub source: Source,
     // The photo's width over its height.
     pub shape: f32,
-    // Which frame, or none.
-    pub frame: Option<usize>,
     pub above: String,
     pub below: String,
-    pub tape: bool,
+    #[serde(flatten)]
+    pub style: Style,
+    // The edge that is being written on. It is thick before there are words.
+    #[serde(skip)]
+    pub writing: Option<Side>,
 }
 
 impl Look {
-    pub fn bare(source: Source, shape: f32) -> Look {
-        Look { source, shape, frame: None, above: String::new(), below: String::new(), tape: false }
+    pub fn new(source: Source, shape: f32, style: Style) -> Look {
+        Look { source, shape, above: String::new(), below: String::new(), style, writing: None }
     }
 
-    pub fn framed(source: Source, shape: f32) -> Look {
-        Look { frame: Some(0), tape: true, ..Look::bare(source, shape) }
-    }
-
+    // As big as it shows. A round one is cut from the middle.
     pub fn photo(&self) -> (f32, f32) {
-        (PHOTO * self.shape.sqrt(), PHOTO / self.shape.sqrt())
+        let shape = if self.style.cut == Cut::Round { 1.0 } else { self.shape };
+        (PHOTO * shape.sqrt(), PHOTO / shape.sqrt())
+    }
+
+    pub fn takes_words(&self) -> bool {
+        self.style.frame.is_some() && self.style.cut != Cut::Round
+    }
+
+    pub fn words(&self, side: Side) -> &str {
+        match side {
+            Side::Above => &self.above,
+            Side::Below => &self.below,
+        }
+    }
+
+    pub fn set_words(&mut self, side: Side, words: String) {
+        match side {
+            Side::Above => self.above = words,
+            Side::Below => self.below = words,
+        }
     }
 
     // How wide the frame is on the sides, above and below.
     pub fn edges(&self) -> (f32, f32, f32) {
-        if self.frame.is_none() {
+        if self.style.frame.is_none() {
             return (0.0, 0.0, 0.0);
         }
-        let edge = |words: &str| if words.is_empty() { EDGE } else { LIP };
-        (EDGE, edge(&self.above), edge(&self.below))
+        let border = self.style.border;
+        let edge = |side| {
+            let thick = self.takes_words() && (self.writing == Some(side) || !self.words(side).is_empty());
+            border + if thick { WORDS } else { 0.0 }
+        };
+        (border, edge(Side::Above), edge(Side::Below))
     }
 
     pub fn size(&self) -> (f32, f32) {
         let ((w, h), (side, above, below)) = (self.photo(), self.edges());
         (w + side * 2.0, h + above + below)
+    }
+
+    // The middle of the words on that edge, counted from the top of the card.
+    pub fn line(&self, side: Side) -> f32 {
+        let (_, above, below) = self.edges();
+        match side {
+            Side::Above => above / 2.0 + 1.0,
+            Side::Below => self.size().1 - below / 2.0,
+        }
+    }
+
+    // A point of the page in the card's own unit, counted from its top left corner.
+    pub fn on_card(&self, spot: Spot, at: (f32, f32)) -> (f32, f32) {
+        let ((w, h), (x, y)) = (self.size(), spot.within(at));
+        (x * w / spot.w + w / 2.0, y * h / spot.h + h / 2.0)
+    }
+
+    pub fn from_card(&self, spot: Spot, (x, y): (f32, f32)) -> (f32, f32) {
+        let (w, h) = self.size();
+        spot.point(x * 2.0 / w - 1.0, y * 2.0 / h - 1.0)
+    }
+
+    // The edge at that point of the page, if it can be written on.
+    pub fn edge_at(&self, spot: Spot, at: (f32, f32)) -> Option<Side> {
+        let ((x, y), (w, h), (_, above, below)) = (self.on_card(spot, at), self.size(), self.edges());
+        if !self.takes_words() || !(0.0..=w).contains(&x) {
+            None
+        } else if (0.0..above).contains(&y) {
+            Some(Side::Above)
+        } else {
+            (y > h - below && y <= h).then_some(Side::Below)
+        }
+    }
+
+    // Where the tape is, on a card that is there.
+    pub fn tape_on(&self, spot: Spot) -> Option<Spot> {
+        let (tape, by) = (self.style.tape.as_ref()?, spot.w / self.size().0);
+        let (x, y) = spot.point(tape.x, tape.y);
+        Some(Spot { x, y, w: tape.w * by, h: tape.h * by, turn: spot.turn + tape.turn })
+    }
+
+    pub fn put_tape(&mut self, spot: Spot, to: Spot) {
+        let by = spot.w / self.size().0;
+        let (x, y) = spot.within((to.x, to.y));
+        if let Some(tape) = &mut self.style.tape {
+            tape.x = (x * 2.0 / spot.w).clamp(-OFF_CARD, OFF_CARD);
+            tape.y = (y * 2.0 / spot.h).clamp(-OFF_CARD, OFF_CARD);
+            tape.w = (to.w / by).clamp(TAPE_LENGTHS.0, TAPE_LENGTHS.1);
+            tape.turn = (to.turn - spot.turn + 540.0).rem_euclid(360.0) - 180.0;
+        }
+    }
+
+    pub fn air(&self) -> f32 {
+        let (w, h) = self.size();
+        let over = self.tape_on(Spot { w, h, ..Spot::default() }).map_or(0.0, |tape| {
+            let Extent { left, top, right, bottom } = tape.extent();
+            (right.max(-left) - w / 2.0).max(bottom.max(-top) - h / 2.0)
+        });
+        over.max(0.0) + AIR
     }
 }
 
@@ -184,9 +352,22 @@ impl Spot {
         self.point(0.0, if below { out } else { -out })
     }
 
+    // A point as it lies from the middle, when this lies straight.
+    pub fn within(self, at: (f32, f32)) -> (f32, f32) {
+        turned((at.0 - self.x, at.1 - self.y), -self.turn)
+    }
+
     pub fn has(self, x: f32, y: f32) -> bool {
-        let (x, y) = turned((x - self.x, y - self.y), -self.turn);
+        let (x, y) = self.within((x, y));
         x.abs() <= self.w / 2.0 && y.abs() <= self.h / 2.0
+    }
+
+    // One end pulled to the mouse, along and round. The other end stays where it is.
+    pub fn end_pulled(self, end: f32, to: (f32, f32)) -> Spot {
+        let stays = self.point(-end, 0.0);
+        let (dx, dy) = ((to.0 - stays.0) * end, (to.1 - stays.1) * end);
+        let (long, turn) = (dx.hypot(dy).max(1.0), dy.atan2(dx).to_degrees());
+        Spot { x: (stays.0 + to.0) / 2.0, y: (stays.1 + to.1) / 2.0, w: long, turn, ..self }
     }
 
     pub fn extent(self) -> Extent {
@@ -326,15 +507,18 @@ pub struct Board {
     // Drawn in this order, the last one on top.
     pub things: Vec<Thing>,
     pub wallpaper: Source,
+    // How new pictures are dressed.
+    #[serde(default)]
+    pub comes_in: Style,
     made: u32,
 }
 
 impl Board {
     // Home as it is the first time.
     pub fn first() -> Board {
-        let mut board = Board { things: Vec::new(), wallpaper: Source::art("wall-dusk"), made: 0 };
-        let art = |name: &str, shape| What::Picture(Look::bare(Source::art(name), shape));
-        let lake = Look { below: "lake day, august".into(), ..Look::framed(Source::art("art-lake"), 1.0) };
+        let mut board = Board { things: Vec::new(), wallpaper: Source::art("wall-dusk"), comes_in: Style::default(), made: 0 };
+        let art = |name: &str, shape| What::Picture(Look::new(Source::art(name), shape, Style::bare()));
+        let lake = Look { below: "lake day, august".into(), ..Look::new(Source::art("art-lake"), 1.0, Style::default()) };
         for (what, x, y, w, h, turn) in [
             (What::Widget(Screen::Weather), 0.16, 0.215, 0.25, 0.31, 0.0),
             (art("art-poster", 2.0 / 3.0), 0.3825, 0.26, 0.155, 0.0, -2.2),
@@ -453,7 +637,7 @@ mod tests {
     #[test]
     fn words_thicken_one_edge_and_the_photo_stays() {
         let mut board = Board::first();
-        let id = board.put_new(What::Picture(Look::framed(Source::art("art-lake"), 1.0)), (600.0, 300.0), PAGE);
+        let id = board.put_new(What::Picture(Look::new(Source::art("art-lake"), 1.0, Style::default())), (600.0, 300.0), PAGE);
         let thing = board.thing_mut(id).unwrap();
         thing.at.turn = 25.0;
         let photo = |thing: &Thing| {
@@ -474,6 +658,55 @@ mod tests {
         let board = Board::first();
         let saved = serde_json::to_string(&board).unwrap();
         assert_eq!(serde_json::from_str::<Board>(&saved).unwrap(), board);
+    }
+
+    #[test]
+    fn a_board_from_before_the_styles_still_opens() {
+        let old = r#"{ "things": [{ "id": 17, "what": { "Picture": { "source": { "File": "a.png" }, "shape": 1.1456212, "frame": 1,
+            "above": "", "below": "hello", "tape": true } }, "at": { "x": 0.8, "y": 0.3, "w": 0.2, "h": 0.0, "turn": 13.4 } },
+            { "id": 9, "what": { "Picture": { "source": { "Art": "art-flowers" }, "shape": 0.5, "frame": null, "above": "",
+            "below": "", "tape": false } }, "at": { "x": 0.5, "y": 0.5, "w": 0.1, "h": 0.0, "turn": 0.0 } }],
+            "wallpaper": { "Art": "wall-sea" }, "made": 17 }"#;
+        let board: Board = serde_json::from_str(old).unwrap();
+        let style = |nth: usize| if let What::Picture(look) = &board.things[nth].what { look.style.clone() } else { unreachable!() };
+        assert_eq!(style(0), Style { frame: Some(1), ..Style::default() });
+        assert_eq!(style(1), Style::bare());
+        assert_eq!(board.comes_in, Style::default());
+    }
+
+    #[test]
+    fn the_border_changes_round_the_photo() {
+        let mut look = Look::new(Source::art("art-lake"), 1.5, Style::default());
+        let (w, h) = look.size();
+        look.style.border = 2.0;
+        assert!(near(look.size(), (w - 20.0, h - 20.0)));
+        look.style.cut = Cut::Round;
+        look.below = "not on a round one".into();
+        assert!(near(look.size(), (PHOTO + 4.0, PHOTO + 4.0)));
+    }
+
+    #[test]
+    fn tape_stays_where_it_is_put() {
+        let mut look = Look::new(Source::art("art-lake"), 1.0, Style::default());
+        let spot = Spot { x: 300.0, y: 200.0, w: look.size().0 * 1.5, h: look.size().1 * 1.5, turn: 20.0 };
+        let was = look.tape_on(spot).unwrap();
+        let to = Spot { x: was.x + 40.0, y: was.y + 60.0, ..was };
+        look.put_tape(spot, to);
+        assert!(near((look.tape_on(spot).unwrap().x, look.tape_on(spot).unwrap().y), (to.x, to.y)));
+        let stays = to.point(-1.0, 0.0);
+        look.put_tape(spot, to.end_pulled(1.0, (to.x + 70.0, to.y + 30.0)));
+        let now = look.tape_on(spot).unwrap();
+        assert!(near(now.point(-1.0, 0.0), stays) && near(now.point(1.0, 0.0), (to.x + 70.0, to.y + 30.0)));
+    }
+
+    #[test]
+    fn a_turned_edge_is_written_on_where_it_shows() {
+        let look = Look { below: "hello".into(), ..Look::new(Source::art("art-lake"), 1.0, Style::default()) };
+        let spot = Spot { x: 300.0, y: 200.0, w: look.size().0, h: look.size().1, turn: 90.0 };
+        let line = look.from_card(spot, (30.0, look.line(Side::Below)));
+        assert_eq!(look.edge_at(spot, line), Some(Side::Below));
+        assert!(near(look.on_card(spot, line), (30.0, look.line(Side::Below))));
+        assert_eq!(look.edge_at(spot, (300.0, 200.0)), None);
     }
 
     #[test]

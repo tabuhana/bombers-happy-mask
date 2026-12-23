@@ -16,9 +16,10 @@ cargo run --release
 The controller key in the bar opens a three.js game from `../../../../game-vibes-kit/games`, which isn't part of this repo.
 The key beside the window's own three switches between two looks: bars that float inside, or bars on the outside.
 
-Drop a picture on Home from a folder or a web page, or paste one, and it comes out in a frame. **Arrange** in the bar unlocks
-Home: move, resize and turn things, and take widgets, pictures and wallpapers from the rail on the left. Home and copies of its
-pictures are kept in `saves/`.
+Drop a picture on Home from a folder or a web page, or paste one, and it comes out in a frame. A sticker of your own works too: an
+SVG or a PNG that is see-through at its corners comes in without a frame. **Arrange** in the bar unlocks Home: move, resize and turn
+things, write on a picture's edge, change its frame and its tape, and take widgets, pictures and wallpapers from the rail on the left.
+How new pictures come in is set there too, under Pictures. Home and copies of its pictures are kept in `saves/`.
 
 In a game, touch the top edge for the bar, or press F10 to go between the game and the panes.
 
@@ -30,10 +31,10 @@ tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries 
 
 ## Good to know
 
-Most icons in `art/` are changed versions of [Lucide](https://lucide.dev) icons (ISC, some from Feather, MIT). Their licence is
+Most icons in `art/` are [Lucide](https://lucide.dev) icons, the same ones today's Bombers uses (ISC, some from Feather, MIT). Their licence is
 `art/LICENSE-lucide.txt`.
 
-The line to type in, `src/field.rs`, follows GPUI's own `examples/input.rs` (Apache-2.0).
+What takes the keys for words on a picture, `src/field.rs`, follows GPUI's own `examples/input.rs` (Apache-2.0).
 
 `vendor/gpui_renderer_d3d11` is GPUI's own Windows renderer (Apache-2.0) with one word changed, in
 `src/directx_renderer.rs`: it draws over the web view instead of under it. The change has to be made again at each GPUI update.

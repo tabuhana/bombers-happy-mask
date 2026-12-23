@@ -810,13 +810,7 @@ impl Desk {
             .child(
                 place("home", Stands::Home)
                     .w(px(PLACE))
-                    .child(
-                        div()
-                            .relative()
-                            .size(em(1.45))
-                            .child(icon("bomb", 1.45, ink(BAR_INK)).absolute().top_0().left_0())
-                            .child(icon("spark", 1.45, ink(ACCENT)).absolute().top_0().left_0()),
-                    )
+                    .child(icon("bomb", 1.25, ink(BAR_INK)))
                     .on_click(cx.listener(|desk, _, _, cx| desk.press_mark(cx))),
             )
             .when(panes > 0.0, |keys| {
@@ -828,7 +822,7 @@ impl Desk {
                         .overflow_hidden()
                         .opacity(panes)
                         .gap(em(0.4))
-                        .child(icon("panes", 1.25, ink(BAR_INK)))
+                        .child(icon("panes", 1.15, ink(BAR_INK)))
                         .child(strong(many.max(1).to_string(), 0.86))
                         .on_click(cx.listener(|desk, _, _, cx| desk.press_panes(cx))),
                 )
@@ -838,7 +832,7 @@ impl Desk {
                     .relative()
                     .ml(px(BETWEEN))
                     .w(px(PLACE))
-                    .child(icon("pad", 1.35, ink(BAR_INK)))
+                    .child(icon("pad", 1.25, ink(BAR_INK)))
                     // One is going on.
                     .when(self.game_is_open, |key| key.child(row().absolute().left_0().right_0().bottom(px(2.0)).justify_center().child(dot(0.26, ACCENT))))
                     .on_click(cx.listener(|desk, _, _, cx| desk.swap(cx))),
@@ -1132,7 +1126,7 @@ impl Render for Desk {
             .relative()
             .track_focus(&self.focus)
             .on_action(cx.listener(|desk, _: &Swap, _, cx| desk.swap(cx)))
-            .on_action(cx.listener(|desk, _: &LetGo, window, cx| desk.let_go(window, cx)))
+            .on_action(cx.listener(|desk, _: &LetGo, _, cx| desk.let_go(cx)))
             .on_key_down(cx.listener(Self::press_key))
             .font_family(SANS)
             .text_size(em(1.0))
@@ -1176,9 +1170,6 @@ impl Render for Desk {
                                 Some(MouseButton::Left) => desk.drag(inside(mouse.position), mouse.modifiers, cx),
                                 Some(_) => {}
                                 None => {
-                                    if desk.hand.is_some() {
-                                        eprintln!("[test] let go by a mouse with no key down, at {:?}", inside(mouse.position));
-                                    }
                                     desk.drop_it(false, cx);
                                     desk.mouse_at(f32::from(mouse.position.y), cx);
                                     desk.hover_page(inside(mouse.position), cx);

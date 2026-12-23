@@ -89,6 +89,11 @@ pub fn strong(text: impl Into<SharedString>, size: f32) -> Div {
     words(text, size).font_weight(FontWeight::SEMIBOLD)
 }
 
+// One line, cut short with dots when it doesn't fit. It is tall enough for the tails of its letters.
+pub fn one_line(text: Div) -> Div {
+    text.min_w_0().truncate().line_height(relative(1.5))
+}
+
 pub fn dot(size: f32, colour: u32) -> impl IntoElement {
     div().size(em(size)).flex_none().rounded_full().bg(rgb(colour))
 }
@@ -103,7 +108,8 @@ macro_rules! pictures {
 
 pictures!(
     "note", "food", "rain", "cloud", "sun", "partly", "snow", "smile", "x", "pad", "min", "folder", "pin", "tick",
-    "plus", "split", "expand", "shrink", "bomb", "spark", "art-poster", "art-polaroid", "art-flowers", "art-sticker", "art-wallpaper",
+    "plus", "split", "expand", "shrink", "bomb", "spark", "book", "calendar", "undo", "redo", "front", "back", "copy", "trash", "tape", "board",
+    "picture", "art-poster", "art-lake", "art-flowers", "art-sticker", "wall-dusk", "wall-sea", "wall-meadow", "wall-paper", "wall-plum",
 );
 
 pub fn picture(name: &str) -> Option<&'static [u8]> {

@@ -1,6 +1,6 @@
 use gpui::{AnyElement, Div, IntoElement, ParentElement, Styled, div, prelude::FluentBuilder, relative, rgb};
 
-use crate::look::{DISPLAY, column, em, ink, row, strong, words};
+use crate::look::{DISPLAY, column, em, ink, one_line, row, strong, words};
 
 const SOFT: u32 = 0x6B7660;
 const EDGE: u32 = 0xE2E7D8;
@@ -81,7 +81,8 @@ pub fn full(w: f32) -> AnyElement {
         .into_any_element()
 }
 
-pub fn face() -> AnyElement {
+pub fn face(h: f32) -> AnyElement {
+    let fit = ((h - 38.0) / 34.0).max(1.0) as usize;
     let (_, _, meals) = WEEK[TODAY];
     column()
         .size_full()
@@ -89,16 +90,16 @@ pub fn face() -> AnyElement {
         .py(em(0.85))
         .gap(em(0.45))
         .child(strong("Today, Wednesday", 0.95).mb(em(0.2)))
-        .children(MEALS.iter().zip(meals).map(|(name, what)| {
+        .children(MEALS.iter().zip(meals).take(fit).map(|(name, what)| {
             row()
                 .px(em(0.55))
-                .py(em(0.42))
+                .py(em(0.3))
                 .rounded(em(0.48))
                 .border_1()
                 .border_color(rgb(EDGE))
                 .bg(rgb(0xFFFFFF))
                 .child(words(*name, 0.86).w(em(4.5)).flex_none().text_color(ink(SOFT)))
-                .child(words(what, 0.86).min_w_0().truncate())
+                .child(one_line(words(what, 0.86)))
         }))
         .into_any_element()
 }

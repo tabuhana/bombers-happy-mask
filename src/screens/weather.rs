@@ -107,7 +107,7 @@ pub fn full(w: f32, h: f32) -> AnyElement {
         .into_any_element()
 }
 
-pub fn face() -> AnyElement {
+pub fn face(h: f32) -> AnyElement {
     let later = [0, 2, 4, 6].map(|at| HOURS[at]).into_iter().chain([("18", "rain", "6°")]);
     column()
         .size_full()
@@ -115,7 +115,8 @@ pub fn face() -> AnyElement {
         .py(em(0.9))
         .justify_between()
         .child(column().child(degrees(3.4)).child(words("Light rain, Vancouver", 0.9).text_color(ink(SOFT))))
-        .child(row().justify_between().children(later.map(|(hour, sky, warm)| {
+        // A low one says only how it is now.
+        .when(h >= 150.0, |face| face.child(row().justify_between().children(later.map(|(hour, sky, warm)| {
             column()
                 .items_center()
                 .gap(em(0.2))
@@ -123,6 +124,6 @@ pub fn face() -> AnyElement {
                 .child(words(hour, 0.8))
                 .child(icon(sky, 0.96, ink(INK)))
                 .child(words(warm, 0.8))
-        })))
+        }))))
         .into_any_element()
 }

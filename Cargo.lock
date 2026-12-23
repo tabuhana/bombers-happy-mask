@@ -2197,7 +2197,12 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_platform",
+ "image",
  "raw-window-handle",
+ "serde",
+ "serde_json",
+ "tiny-skia",
+ "unicode-segmentation",
  "webview2-com",
  "windows 0.61.3",
 ]

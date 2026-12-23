@@ -1,11 +1,12 @@
-// `happy-mask.exe --check` tries the swap by itself, `--check-panes` the panes, and then the window closes.
+// `happy-mask.exe --check` tries the swap by itself, `--check-panes` the panes, `--check-home` Home, and then the window closes.
 // The real mouse and keys are left alone.
 
 use std::path::Path;
 use std::time::Duration;
 
-use gpui::{App, AsyncWindowContext, Entity, Window};
+use gpui::{App, AsyncWindowContext, Entity, Keystroke, Window};
 
+use crate::board::{Source, Spot, What};
 use crate::desk::Desk;
 use crate::play::{self, Mouse, Order};
 use crate::screens::Screen;
@@ -21,8 +22,13 @@ pub fn run(desk: Entity<Desk>, window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             let mut check = Check { desk, cx, failed: 0 };
-            let panes = std::env::args().any(|word| word == "--check-panes");
-            if let Err(error) = if panes { check.panes().await } else { check.swap().await } {
+            let asked = std::env::args().find(|word| word.starts_with("--check")).unwrap_or_default();
+            let done = match asked.as_str() {
+                "--check-panes" => check.panes().await,
+                "--check-home" => check.home().await,
+                _ => check.swap().await,
+            };
+            if let Err(error) = done {
                 eprintln!("[check] stopped: {error}");
                 check.failed += 1;
             }
@@ -95,6 +101,168 @@ impl Check<'_> {
     async fn click(&mut self, at: (f32, f32)) {
         play::order(Order::Mouse(Mouse::Press, at.0, at.1));
         self.release(at).await;
+    }
+
+    fn keys(&mut self, keys: &'static str) -> anyhow::Result<()> {
+        for key in keys.split(' ') {
+            let mut key = Keystroke::parse(key)?;
+            if key.key == "space" {
+                key.key_char = Some(" ".into());
+            }
+            self.cx.update(|window, cx| window.dispatch_keystroke(key, cx))?;
+        }
+        Ok(())
+    }
+
+    fn thing(&mut self, is_it: impl Fn(&What) -> bool) -> anyhow::Result<(u32, What, Spot)> {
+        let found = self.ask(|desk, _| desk.things())?.into_iter().rev().find(|(_, what, _)| is_it(what));
+        found.ok_or_else(|| anyhow::anyhow!("it isn't on Home"))
+    }
+
+    async fn drag_on_home(&mut self, from: (f32, f32), to: (f32, f32)) {
+        let (from, to) = (Desk::in_window(from), Desk::in_window(to));
+        self.drag(from, to).await;
+        self.release(to).await;
+    }
+
+    async fn home(&mut self) -> anyhow::Result<()> {
+        std::fs::create_dir_all(shots())?;
+        self.wait(700).await;
+        let first = self.ask(|desk, _| desk.things())?;
+        self.picture("h0-home")?;
+        let near = |a: (f32, f32), b: (f32, f32), by: f32| (a.0 - b.0).hypot(a.1 - b.1) <= by;
+        let is_art = |name: &'static str| move |what: &What| matches!(what, What::Picture(look) if look.source == Source::art(name));
+
+        let (.., poster) = self.thing(is_art("art-poster"))?;
+        self.drag_on_home((poster.x, poster.y), (poster.x + 80.0, poster.y)).await;
+        let same = self.ask(|desk, _| desk.things())? == first;
+        self.tell("nothing moves until Arrange is pressed", same);
+        self.ask(|desk, _| desk.panes().len()).map(|open| self.tell("and a picture opens nothing", open == 0))?;
+
+        self.ask(|desk, cx| desk.arrange_home(true, cx))?;
+        self.wait(400).await;
+        self.drag_on_home((poster.x, poster.y), (poster.x + 80.0, poster.y + 90.0)).await;
+        let (id, _, moved) = self.thing(is_art("art-poster"))?;
+        self.tell("a picture goes where it is dragged", near((moved.x, moved.y), (poster.x + 80.0, poster.y + 90.0), 9.0));
+        let picked = self.ask(|desk, _| desk.picked())?;
+        self.tell("and is picked", picked == [id]);
+        self.picture("h1-moved")?;
+
+        let (.., lake) = self.thing(is_art("art-lake"))?;
+        self.click(Desk::in_window((lake.x, lake.y))).await;
+        let (from, across) = (lake.point(1.0, 1.0), lake.point(-1.0, -1.0));
+        self.drag_on_home(from, (from.0 + 40.0, from.1 + 50.0)).await;
+        let (.., bigger) = self.thing(is_art("art-lake"))?;
+        self.tell("a corner makes it bigger", bigger.w > lake.w + 25.0 && (bigger.w / bigger.h - lake.w / lake.h).abs() < 0.001);
+        self.tell("the corner across stays put", near(bigger.point(-1.0, -1.0), across, 0.6));
+        let to = bigger.point(0.7, -1.2);
+        self.drag_on_home(bigger.turner(false), to).await;
+        let (.., turned) = self.thing(is_art("art-lake"))?;
+        self.tell(&format!("its handle turns it, {:.0} to {:.0} degrees", bigger.turn, turned.turn), turned.turn > bigger.turn + 10.0);
+        self.until("it is drawn again", 1500, Desk::is_drawn).await?;
+        self.picture("h2-bigger-and-turned")?;
+
+        let (.., weather) = self.thing(|what| *what == What::Widget(Screen::Weather))?;
+        self.click(Desk::in_window((weather.x, weather.y))).await;
+        let from = weather.point(1.0, 1.0);
+        self.drag_on_home(from, (from.0 + 30.0, from.1 - 40.0)).await;
+        let (.., now) = self.thing(|what| *what == What::Widget(Screen::Weather))?;
+        self.tell("a widget can be any shape", near((now.w, now.h), (weather.w + 30.0, weather.h - 40.0), 1.0));
+
+        for wide in [240, 800] {
+            let (drawn, turned) = self.ask(|desk, _| desk.time_a_picture(wide))??;
+            self.tell(&format!("a picture {wide} wide is drawn in {drawn:.0} ms and turned in {turned:.0} ms"), turned < 100.0);
+        }
+
+        let file = shots().join("../target/check-saves/a-photo.png");
+        test_photo().save(&file)?;
+        let broken = shots().join("../target/check-saves/not-a-photo.png");
+        std::fs::write(&broken, "hello")?;
+        self.ask(|desk, cx| desk.drop_files(vec![file, broken], (620.0, 300.0), cx))?;
+        let count = first.len() + 1;
+        self.until("a dropped photo is on Home", 3000, |desk| desk.things().len() == count).await?;
+        self.wait(300).await;
+        self.picture("h3-photo-and-a-note")?;
+        let is_own = |what: &What| matches!(what, What::Picture(look) if matches!(look.source, Source::File(_)));
+        let look = |what: What| if let What::Picture(look) = what { Some(look) } else { None };
+        let (_, what, photo) = self.thing(is_own)?;
+        self.tell("in a frame", look(what).is_some_and(|look| look.frame == Some(0) && (look.shape - 1.5).abs() < 0.01));
+        let at = Desk::in_window((photo.x, photo.y));
+        play::order(Order::Mouse(Mouse::Press, at.0, at.1));
+        play::order(Order::Mouse(Mouse::Release, at.0, at.1));
+        play::order(Order::Mouse(Mouse::Press, at.0, at.1));
+        play::order(Order::Mouse(Mouse::Release, at.0, at.1));
+        self.wait(300).await;
+        self.keys("o u r space c a b i n backspace backspace i n")?;
+        self.wait(700).await;
+        let (_, what, lipped) = self.thing(is_own)?;
+        let below = look(what).map(|look| look.below);
+        self.tell(&format!("a double press writes under it: {below:?}"), below.as_deref() == Some("our cabin"));
+        self.tell("only the frame grew", (lipped.w - photo.w).abs() < 0.5 && lipped.h > photo.h + 20.0);
+        self.picture("h4-words-below")?;
+        self.ask(|desk, cx| desk.write("July & <August>", "our cabin", cx))?;
+        self.wait(300).await;
+        self.until("words above too", 1500, Desk::is_drawn).await?;
+        self.picture("h5-words-above")?;
+
+        for (nth, name) in ["h6-shelf-widgets", "h7-shelf-pictures", "h8-shelf-wallpaper"].into_iter().enumerate() {
+            self.ask(|desk, cx| desk.show_shelf(nth, cx))?;
+            self.wait(450).await;
+            self.picture(name)?;
+        }
+        self.ask(|desk, cx| desk.take_wallpaper("wall-sea", cx))?;
+        self.wait(1100).await;
+        self.ask(|desk, cx| desk.show_shelf(0, cx))?;
+        self.wait(400).await;
+        self.drag_on_home((172.0, 107.0), (930.0, 420.0)).await;
+        let calendar = self.thing(|what| *what == What::Widget(Screen::Calendar));
+        self.tell("a widget is carried off the shelf", calendar.is_ok_and(|(.., at)| near((at.x, at.y), (930.0, 420.0), 9.0)));
+        self.picture("h9-new-wallpaper-and-widget")?;
+
+        self.drag_on_home((4.0, 676.0), (330.0, 330.0)).await;
+        let picked = self.ask(|desk, _| desk.picked())?.len();
+        self.tell(&format!("a net picks several ({picked})"), picked >= 3);
+        self.picture("h10-several")?;
+        self.keys("delete")?;
+        self.wait(400).await;
+        let left = self.ask(|desk, _| desk.things())?.len();
+        self.tell("delete takes them off", left == first.len() + 2 - picked);
+
+        self.now("Home is saved as it is", Desk::is_saved)?;
+        let steps = self.ask(|desk, cx| desk.undo_all(cx))?;
+        self.wait(1200).await;
+        let back = self.ask(|desk, _| desk.things())? == first;
+        self.tell(&format!("undoing all {steps} steps gives the first Home back"), back);
+        self.now("and that is saved", Desk::is_saved)?;
+        self.until("drawn as it was", 1500, Desk::is_drawn).await?;
+        self.picture("h11-undone")?;
+
+        for screen in Screen::ALL.into_iter().filter(|screen| screen.has_widget() && *screen != Screen::Calendar) {
+            let (.., at) = self.thing(|what| *what == What::Widget(screen))?;
+            self.click(Desk::in_window((at.x, at.y + at.h * 0.4))).await;
+            self.drag_on_home(at.point(1.0, 1.0), at.point(-1.0, -1.0)).await;
+        }
+        self.picture("h11b-smallest-widgets")?;
+        self.ask(|desk, cx| desk.undo_all(cx))?;
+        self.wait(500).await;
+
+        self.keys("escape escape escape")?;
+        self.now("escape ends arranging", |desk| !desk.is_arranging())?;
+        self.wait(400).await;
+        for (screen, name) in [(Screen::Notebook, "h12-notebook"), (Screen::Calendar, "h13-both")] {
+            if screen == Screen::Notebook {
+                let (.., at) = self.thing(|what| *what == What::Icon(Screen::Notebook))?;
+                self.click(Desk::in_window((at.x, at.y))).await;
+            } else {
+                self.ask(|desk, cx| desk.open(screen, None, cx))?;
+                self.wait(560).await;
+            }
+            self.where_is(screen)?;
+            self.picture(name)?;
+        }
+        let notebook = self.where_is(Screen::Notebook)?;
+        self.click((notebook.x + notebook.w - 23.0, notebook.y + 24.0)).await;
+        self.picture("h14-calendar")
     }
 
     async fn panes(&mut self) -> anyhow::Result<()> {
@@ -172,8 +340,8 @@ impl Check<'_> {
         let fresh = self.ask(|desk, _| desk.panes())?.into_iter().find(|(_, shown, _)| shown.is_none());
         self.tell("split opens a half to choose for", fresh.is_some());
         if let Some((id, _, at)) = fresh {
-            // The middle itself is the gap between two of the choices.
-            self.click((middle(at).0 - 56.0, middle(at).1 + 24.0)).await;
+            // The middle itself is the gap between four of the choices.
+            self.click((middle(at).0 - 56.0, middle(at).1 - 14.0)).await;
             let chosen = self.ask(|desk, _| desk.panes())?.into_iter().any(|(pane, shown, _)| pane == id && shown.is_some());
             self.tell("and the pick opens there", chosen);
             self.picture("p7-chosen")?;
@@ -314,6 +482,20 @@ impl Check<'_> {
         );
         Ok(())
     }
+}
+
+// A picture for the test, wider than it is high.
+fn test_photo() -> image::RgbImage {
+    image::RgbImage::from_fn(1500, 1000, |x, y| {
+        let hill = 620.0 + 130.0 * (x as f32 / 210.0).sin();
+        let sun = (x as f32 - 1080.0).hypot(y as f32 - 300.0);
+        image::Rgb(match () {
+            () if y as f32 > hill + 120.0 => [62, 96, 74],
+            () if y as f32 > hill => [104, 140, 98],
+            () if sun < 130.0 => [250, 226, 170],
+            () => [236, 178 + (y / 14) as u8, 140],
+        })
+    })
 }
 
 fn shots() -> &'static Path {

@@ -1,21 +1,24 @@
 // The whole window: the inner screen area that holds Home, the panes over it, or a game, and the bar that slides over it.
 
-use std::rc::Rc;
+mod home;
+
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
-    AnyElement, App, Background, Context, CursorStyle, DispatchPhase, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, ObjectFit,
+    AnyElement, App, AppContext, Background, Context, CursorStyle, DispatchPhase, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, ObjectFit,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollHandle, Stateful, StatefulInteractiveElement, Styled, StyledImage, Task,
     Window, WindowBackgroundAppearance, WindowControlArea, actions, canvas, div, img, point, prelude::FluentBuilder, px, rgb, rgba,
 };
 
-use crate::art::{Art, Piece};
 use crate::look::*;
 use crate::play::{self, News, Order};
 use crate::screens::{Said, Screen, choose};
 use crate::tree::{Aim, Along, Rect, Side, Tree, way_to_split};
+
+pub use home::Ready;
+use home::{Grip, Home};
 
 actions!(bombers, [Swap, LetGo]);
 
@@ -32,9 +35,9 @@ const VIEW_FADES: Duration = Duration::from_millis(420);
 const GAME_FADES: Duration = Duration::from_millis(380);
 // A game that hasn't drawn by then is shown as it is, with the way back over it.
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
-// As Bombers' own bars do it.
 // How far the bar reaches into the inner area. Home and the panes start under it, a game doesn't.
 const UNDER_BAR: f32 = BAR_AIR + BAR - RIM;
+// As Bombers' own bars do it.
 const BAR_SLIDES: Duration = Duration::from_millis(420);
 const BAR_STAYS: Duration = Duration::from_millis(600);
 
@@ -129,6 +132,8 @@ enum Hand {
     Pane { id: u32, pressed: (f32, f32), at: (f32, f32), lifted: Option<Instant>, aim: Option<Aim> },
     // The line before that pane, and how far from its middle it was taken.
     Line { after: u32, off: f32 },
+    // Something on Home.
+    Board(Grip),
 }
 
 fn share(began: Instant, of: Duration) -> f32 {
@@ -164,7 +169,7 @@ enum Stage {
 }
 
 pub struct Desk {
-    art: Rc<Art>,
+    home: Home,
     pub said: Said,
     pub focus: FocusHandle,
     tree: Option<Tree>,
@@ -188,7 +193,7 @@ pub struct Desk {
 }
 
 impl Desk {
-    pub fn new(art: Art, mut news: UnboundedReceiver<News>, cx: &mut Context<Desk>) -> Desk {
+    pub fn new(ready: Ready, mut news: UnboundedReceiver<News>, cx: &mut Context<Desk>) -> Desk {
         cx.spawn(async move |desk, cx| {
             while let Some(news) = news.next().await {
                 if desk.update(cx, |desk, cx| desk.hear(news, cx)).is_err() {
@@ -208,7 +213,7 @@ impl Desk {
         })
         .detach();
         Desk {
-            art: Rc::new(art),
+            home: Home::new(ready, cx),
             said: Said::default(),
             focus: cx.focus_handle(),
             tree: None,
@@ -266,6 +271,7 @@ impl Desk {
     fn look_at(&mut self, view: View) {
         if self.view != view {
             self.view = view;
+            self.hand = None;
             // Turning back halfway carries on from where the fade had got to.
             let left = VIEW_FADES.saturating_sub(self.view_since.elapsed());
             self.view_since = Instant::now().checked_sub(left).unwrap_or_else(Instant::now);
@@ -367,11 +373,14 @@ impl Desk {
         }
     }
 
-    fn drag(&mut self, to: (f32, f32), cx: &mut Context<Self>) {
+    fn drag(&mut self, to: (f32, f32), keys: gpui::Modifiers, cx: &mut Context<Self>) {
+        if matches!(self.hand, Some(Hand::Board(_))) {
+            return self.drag_page(to, keys, cx);
+        }
         let all = self.all();
         let Some(tree) = &mut self.tree else { return };
         match &mut self.hand {
-            None => return,
+            None | Some(Hand::Board(_)) => return,
             Some(Hand::Line { after, off }) => {
                 let Some(line) = tree.place(all).1.into_iter().find(|line| line.after == *after) else { return };
                 let along = if line.along == Along::Row { to.0 } else { to.1 };
@@ -402,6 +411,9 @@ impl Desk {
     fn drop_it(&mut self, lands: bool, cx: &mut Context<Self>) {
         let Some(hand) = self.hand.take() else { return };
         self.marker_shows.go(false);
+        if let Hand::Board(grip) = hand {
+            return self.drop_page(grip, cx);
+        }
         if let (Hand::Pane { id, aim: Some(aim), .. }, Some(tree), true) = (hand, &mut self.tree, lands) {
             *tree = tree.moved(id, aim);
             self.raise(id);
@@ -698,51 +710,24 @@ impl Desk {
                     .on_click(cx.listener(|desk, _, _, cx| desk.swap(cx))),
             )
             .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
+            .when(on_home && self.stage == Stage::Bombers, |bar| bar.child(self.home_keys(cx)))
             .child(words(clock(), 0.93).px(em(0.6)).font_weight(FontWeight::MEDIUM))
             .child(window_key("\u{E921}", WindowControlArea::Min, BAR_HOVER))
             .child(window_key("\u{E922}", WindowControlArea::Max, BAR_HOVER))
             .child(window_key("\u{E8BB}", WindowControlArea::Close, CLOSE))
     }
 
-    fn home(&self, shown: f32, cx: &mut Context<Self>) -> AnyElement {
-        let art = &self.art;
-        // Home steps back a little as the panes come over it.
-        let size = 0.965 + 0.035 * shown;
-        let (w, h) = (self.space.0, self.space.1 - UNDER_BAR);
-        let space = move |x: f32, y: f32, sw: f32, sh: f32| Rect {
-            x: w * 0.5 + (x / 100.0 - 0.5) * w * size,
-            y: UNDER_BAR + h * 0.6 + (y / 100.0 - 0.6) * h * size,
-            w: w * sw / 100.0 * size,
-            h: h * sh / 100.0 * size,
-        };
-        let hang = |piece: &Piece, at: Rect| at_rect(img(piece.image.clone()).object_fit(ObjectFit::Fill), piece.place(at));
-        let mut widget = |screen: Screen, at: Rect| self.widget(screen, at, shown >= 1.0, cx).into_any_element();
-        div()
-            .absolute()
-            .size_full()
-            .opacity(shown)
-            .child(widget(Screen::Weather, space(3.5, 6.0, 25.0, 31.0)))
-            .child(hang(&art.poster, space(30.5, 4.5, 15.5, 43.0)))
-            .child(widget(Screen::Gifts, space(48.5, 8.0, 18.5, 36.0)))
-            .child(hang(&art.polaroid, space(70.0, 5.0, 17.0, 38.0)))
-            .child(hang(&art.sticker, space(24.6, 35.0, 8.0, 13.0)))
-            .child(widget(Screen::Moods, space(5.0, 43.0, 21.0, 27.0)))
-            .child(widget(Screen::Food, space(28.0, 52.0, 27.5, 36.0)))
-            .child(widget(Screen::Piranesi, space(58.5, 49.0, 20.0, 38.0)))
-            .child(hang(&art.flowers, space(81.0, 46.0, 14.5, 47.0)))
-            .into_any_element()
-    }
-
-    fn widget(&self, screen: Screen, at: Rect, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn widget(&self, id: u32, screen: Screen, at: Rect, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let face = div().size_full().pt(px(STRIP_AIR + STRIP)).children(screen.face(&self.said, at.h - (STRIP_AIR + STRIP) - FRAME_RIM * 2.0));
         at_rect(frame(false), at)
             .shadow(shadow())
-            .id(screen.name())
-            .child(paper(screen.paper(), screen.ink()).child(div().size_full().pt(px(STRIP_AIR + STRIP)).child(screen.face(&self.said))).child(strip(screen.icon(), screen.name(), false)))
+            .id(("widget", id))
+            .child(paper(screen.paper(), screen.ink()).child(face).child(strip(screen.icon(), screen.name(), false)))
             .when(live, |widget| {
                 widget
                     .cursor_pointer()
                     .hover(|widget| widget.border_color(edge(true)).bg(rgb(FRAME_IN_USE)))
-                    .on_click(cx.listener(move |desk, _, _, cx| desk.open(screen, Some(at), cx)))
+                    .on_click(cx.listener(move |desk, _, _, cx| desk.open(screen, Some(desk.from_home(at)), cx)))
             })
     }
 
@@ -936,8 +921,8 @@ impl Desk {
         div()
             .absolute()
             .size_full()
-            .child(img(self.art.wallpaper.clone()).absolute().size_full().object_fit(ObjectFit::Cover))
-            .when(home > 0.0, |desk| desk.child(self.home(home, cx)))
+            .child(self.draw_wallpaper())
+            .when(home > 0.0, |desk| desk.child(self.draw_home(home, cx)))
             .when(home < 1.0, |desk| desk.child(div().absolute().size_full().opacity(1.0 - home).children(panes)))
     }
 
@@ -958,6 +943,7 @@ impl Desk {
         self.view_since.elapsed() < VIEW_FADES
             || self.bar.out.is_moving()
             || self.expand_key.is_moving()
+            || self.home.is_moving()
             || self.marker.is_moving()
             || self.marker_shows.is_moving()
             || matches!(self.hand, Some(Hand::Pane { lifted: Some(since), .. }) if since.elapsed() < PANE_FADES)
@@ -983,6 +969,10 @@ impl Render for Desk {
         self.panes.retain(|pane| pane.closed.is_none_or(|since| since.elapsed() < PANE_FADES));
         let cover = self.cover(window);
         self.keep_bar(cx);
+        if self.is_arranging() && (self.view != View::Home || self.stage != Stage::Bombers) {
+            self.arrange_home(false, cx);
+        }
+        self.draw_pictures(window, cx);
         // Over a game the mouse goes to another window, and all that comes of it here is that it left.
         let mouse_is_here = window.is_window_hovered();
         if self.mouse_was_here && !mouse_is_here {
@@ -1000,7 +990,8 @@ impl Render for Desk {
             .relative()
             .track_focus(&self.focus)
             .on_action(cx.listener(|desk, _: &Swap, _, cx| desk.swap(cx)))
-            .on_action(cx.listener(|desk, _: &LetGo, _, cx| desk.drop_it(false, cx)))
+            .on_action(cx.listener(|desk, _: &LetGo, window, cx| desk.let_go(window, cx)))
+            .on_key_down(cx.listener(Self::press_key))
             .font_family(SANS)
             .text_size(em(1.0))
             .text_color(ink(BAR_INK))
@@ -1037,11 +1028,12 @@ impl Render for Desk {
                             // It can be gone again before the next frame.
                             desk.mouse_was_here = true;
                             match mouse.pressed_button {
-                                Some(MouseButton::Left) => desk.drag(inside(mouse.position), cx),
+                                Some(MouseButton::Left) => desk.drag(inside(mouse.position), mouse.modifiers, cx),
                                 Some(_) => {}
                                 None => {
                                     desk.drop_it(false, cx);
                                     desk.mouse_at(f32::from(mouse.position.y), cx);
+                                    desk.hover_page(inside(mouse.position), cx);
                                 }
                             }
                         });
@@ -1084,7 +1076,7 @@ fn strip(sign: &'static str, name: &'static str, in_use: bool) -> Div {
         .pr(px(2.0))
         .text_color(ink(FRAME_INK))
         .child(icon(sign, 0.99, ink(FRAME_INK)).mr(em(0.5)))
-        .child(strong(name, 0.86).flex_1().min_w_0().truncate())
+        .child(one_line(strong(name, 0.86)).flex_1())
 }
 
 fn pane_key(name: &'static str, id: u32, sign: &'static str, hover: u32) -> Stateful<Div> {
@@ -1135,5 +1127,6 @@ fn clock() -> String {
 }
 
 pub fn bind(cx: &mut App) {
+    crate::field::bind(cx);
     cx.bind_keys([gpui::KeyBinding::new("f10", Swap, None), gpui::KeyBinding::new("escape", LetGo, None)]);
 }

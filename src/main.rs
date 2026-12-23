@@ -1,9 +1,11 @@
-mod art;
+mod board;
 mod check;
 mod desk;
+mod field;
 mod look;
 mod play;
 mod screens;
+mod studio;
 mod tree;
 
 use std::path::{Path, PathBuf};
@@ -12,8 +14,10 @@ use futures::channel::mpsc::unbounded;
 use gpui::{App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::art::Art;
-use crate::desk::{Desk, RIM};
+use crate::desk::{Desk, RIM, Ready};
+use crate::studio::Studio;
+
+const SIZE: (f32, f32) = (1230.0, 737.0);
 
 fn handle_of(window: &gpui::Window) -> anyhow::Result<isize> {
     let handle = HasWindowHandle::window_handle(window).map_err(|error| anyhow::anyhow!("no window handle: {error}"))?;
@@ -31,24 +35,35 @@ fn games() -> PathBuf {
     here().join("../../../../game-vibes-kit/games")
 }
 
+// The self-check stays quiet, leaves the keyboard where it is, and has a Home of its own.
+fn is_checking() -> bool {
+    std::env::args().any(|word| word.starts_with("--check"))
+}
+
+pub fn saves() -> PathBuf {
+    here().join(if is_checking() { "target/check-saves" } else { "saves" })
+}
+
 fn open(cx: &mut App) {
     desk::bind(cx);
-    let renderer = cx.svg_renderer();
+    if is_checking() {
+        let _ = std::fs::remove_file(saves().join("home.json"));
+    }
+    let studio = Studio::new(cx.svg_renderer(), saves().join("pictures"));
     cx.spawn(async move |cx| {
-        let art = cx.background_spawn(async move { Art::draw(&renderer) }).await?;
-        cx.update(|cx| open_window(art, cx))
+        let ready = cx.background_spawn(async move { Ready::make(studio, saves().join("home.json"), SIZE) }).await?;
+        cx.update(|cx| open_window(ready, cx))
     })
     .detach_and_log_err(cx);
     cx.on_window_closed(|cx, _| cx.quit()).detach();
 }
 
-fn open_window(art: Art, cx: &mut App) -> anyhow::Result<()> {
+fn open_window(ready: Ready, cx: &mut App) -> anyhow::Result<()> {
     let games = std::path::absolute(games())?;
     anyhow::ensure!(games.is_dir(), "no games in {}", games.display());
-    // The self-check stays quiet and leaves the keyboard where it is.
-    let checking = std::env::args().any(|word| word.starts_with("--check"));
+    let checking = is_checking();
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1230.), px(737.)), cx))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(SIZE.0), px(SIZE.1)), cx))),
         titlebar: Some(TitlebarOptions {
             title: Some("Happy Mask".into()),
             appears_transparent: true,
@@ -61,8 +76,8 @@ fn open_window(art: Art, cx: &mut App) -> anyhow::Result<()> {
     cx.open_window(options, move |window, cx| {
         let hwnd = handle_of(window).expect("the window has a handle");
         let (tell, news) = unbounded();
-        play::start(hwnd, RIM, games, here().join(if checking { "target/check-saves" } else { "saves" }), checking, tell).expect("the web view's window opens");
-        let desk = cx.new(|cx| Desk::new(art, news, cx));
+        play::start(hwnd, RIM, games, saves(), checking, tell).expect("the web view's window opens");
+        let desk = cx.new(|cx| Desk::new(ready, news, cx));
         desk.read(cx).focus.clone().focus(window, cx);
         if checking {
             check::run(desk.clone(), window, cx);

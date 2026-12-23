@@ -61,7 +61,7 @@ fn open_window(art: Art, cx: &mut App) -> anyhow::Result<()> {
     cx.open_window(options, move |window, cx| {
         let hwnd = handle_of(window).expect("the window has a handle");
         let (tell, news) = unbounded();
-        play::start(hwnd, RIM, games, here().join("saves"), checking, tell).expect("the web view's window opens");
+        play::start(hwnd, RIM, games, here().join(if checking { "target/check-saves" } else { "saves" }), checking, tell).expect("the web view's window opens");
         let desk = cx.new(|cx| Desk::new(art, news, cx));
         desk.read(cx).focus.clone().focus(window, cx);
         if checking {

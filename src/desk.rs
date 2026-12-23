@@ -1,6 +1,5 @@
 // The whole window: the inner screen area that holds Home, the panes over it, or a game, and the bar that slides over it.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -41,11 +40,10 @@ const BAR: f32 = 34.0;
 const TOUCH: f32 = RIM + 4.0;
 const INSET: f32 = 8.0;
 
-// Panes and widgets are the window over again, smaller: a thin frame, and a bar of their own that floats inside.
+// Panes and widgets are the window over again, smaller: a thin frame, and a bar of their own that floats inside and stays.
 const FRAME_RIM: f32 = 4.0;
 const STRIP_AIR: f32 = 4.0;
 const STRIP: f32 = 30.0;
-const STRIP_TOUCH: f32 = 14.0;
 
 // The inner area's round corners, and how wide a frame draws them.
 const ROUND: f32 = 8.4;
@@ -77,29 +75,21 @@ impl Glide {
     }
 }
 
-// Whose bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Of {
-    Window,
-    Pane(u32),
-    Widget(Screen),
-}
-
-// A bar on its way out from under the edge above it, or back.
-struct Slide {
+// The window's bar, which comes out from under the rim and goes back there.
+struct Bar {
     out: bool,
     from: f32,
     since: Instant,
     // Puts it away once the mouse has been gone long enough.
     lingers: Option<Task<()>>,
+    // Home keeps it out.
+    stays: bool,
+    // The window is being dragged by it, or resized.
+    held: bool,
+    has_mouse: bool,
 }
 
-impl Slide {
-    fn still(out: bool) -> Slide {
-        let long_ago = Instant::now().checked_sub(BAR_SLIDES).unwrap_or_else(Instant::now);
-        Slide { out, from: if out { 1.0 } else { 0.0 }, since: long_ago, lingers: None }
-    }
-
+impl Bar {
     fn now(&self) -> f32 {
         let to = if self.out { 1.0 } else { 0.0 };
         self.from + (to - self.from) * ease(share(self.since, BAR_SLIDES))
@@ -154,11 +144,7 @@ pub struct Desk {
     view: View,
     view_since: Instant,
     space: (f32, f32),
-    // The bars that are out, or on their way.
-    bars: HashMap<Of, Slide>,
-    // The window is being dragged by its bar, or resized.
-    held: bool,
-    bar_has_mouse: bool,
+    bar: Bar,
     mouse_was_here: bool,
     stage: Stage,
     game_is_open: bool,
@@ -185,7 +171,7 @@ impl Desk {
             }
         })
         .detach();
-        let mut desk = Desk {
+        Desk {
             art: Rc::new(art),
             said: Said::default(),
             focus: cx.focus_handle(),
@@ -196,17 +182,20 @@ impl Desk {
             view: View::Home,
             view_since: Instant::now() - VIEW_FADES,
             space: (0.0, 0.0),
-            bars: HashMap::from([(Of::Window, Slide::still(true))]),
-            held: false,
-            bar_has_mouse: false,
+            bar: Bar {
+                out: true,
+                from: 1.0,
+                since: Instant::now(),
+                lingers: None,
+                stays: true,
+                held: false,
+                has_mouse: false,
+            },
             mouse_was_here: false,
             stage: Stage::Bombers,
             game_is_open: false,
             paces: Vec::new(),
-        };
-        // It starts out, so the first thing seen is where it goes.
-        desk.linger(Of::Window, cx);
-        desk
+        }
     }
 
     fn all(&self) -> Rect {
@@ -233,9 +222,8 @@ impl Desk {
         }
     }
 
-    fn look_at(&mut self, view: View, cx: &mut Context<Self>) {
+    fn look_at(&mut self, view: View) {
         if self.view != view {
-            self.linger_inside(cx);
             self.view = view;
             // Turning back halfway carries on from where the fade had got to.
             let left = VIEW_FADES.saturating_sub(self.view_since.elapsed());
@@ -267,7 +255,7 @@ impl Desk {
                         pane.screen = screen;
                         pane.scroll = ScrollHandle::new();
                     }
-                    self.look_at(View::Panes, cx);
+                    self.look_at(View::Panes);
                     cx.notify();
                     return;
                 }
@@ -284,7 +272,7 @@ impl Desk {
             closed: None,
         });
         self.arrange(false);
-        self.look_at(View::Panes, cx);
+        self.look_at(View::Panes);
         cx.notify();
     }
 
@@ -297,9 +285,8 @@ impl Desk {
             self.in_use = next;
         }
         if self.tree.is_none() {
-            self.look_at(View::Home, cx);
+            self.look_at(View::Home);
         }
-        self.linger(Of::Pane(id), cx);
         self.arrange(false);
         cx.notify();
     }
@@ -319,77 +306,79 @@ impl Desk {
         }
     }
 
-    // ---- the bars ----
+    // ---- the bar ----
 
     pub fn mouse_at(&mut self, y: f32, cx: &mut Context<Self>) {
-        let is_out = self.bars.get(&Of::Window).is_some_and(|bar| bar.out);
-        self.touch(Of::Window, y < if is_out { BAR_AIR + BAR } else { TOUCH }, cx);
-    }
-
-    pub fn touch(&mut self, of: Of, on: bool, cx: &mut Context<Self>) {
-        if of == Of::Window {
-            self.give_bar_mouse(on);
-        }
+        let on = y < if self.bar.out { BAR_AIR + BAR } else { TOUCH };
+        self.give_bar_mouse(on);
         if !on {
-            self.linger(of, cx);
+            self.linger(cx);
             return;
         }
-        let bar = self.bars.entry(of).or_insert_with(|| Slide::still(false));
-        bar.lingers = None;
-        if !bar.out {
-            bar.go(true);
+        self.bring_bar(cx);
+    }
+
+    fn bring_bar(&mut self, cx: &mut Context<Self>) {
+        self.bar.lingers = None;
+        if !self.bar.out {
+            self.bar.go(true);
             cx.notify();
         }
     }
 
-    fn linger(&mut self, of: Of, cx: &mut Context<Self>) {
-        if of == Of::Window && self.held {
+    fn linger(&mut self, cx: &mut Context<Self>) {
+        if self.bar.stays {
+            self.give_bar_mouse(false);
             return;
         }
-        let Some(bar) = self.bars.get_mut(&of).filter(|bar| bar.out && bar.lingers.is_none()) else { return };
-        bar.lingers = Some(cx.spawn(async move |desk, cx| {
+        if !self.bar.out || self.bar.held || self.bar.lingers.is_some() {
+            return;
+        }
+        self.bar.lingers = Some(cx.spawn(async move |desk, cx| {
             cx.background_executor().timer(BAR_STAYS).await;
             let _ = desk.update(cx, |desk, cx| {
-                if of == Of::Window {
-                    desk.give_bar_mouse(false);
-                }
-                if let Some(bar) = desk.bars.get_mut(&of) {
-                    bar.lingers = None;
-                    bar.go(false);
-                }
+                desk.bar.lingers = None;
+                desk.give_bar_mouse(false);
+                desk.bar.go(false);
                 cx.notify();
             });
         }));
     }
 
-    // What a bar belongs to can go from under the mouse, and then nothing tells that the mouse left it.
-    fn linger_inside(&mut self, cx: &mut Context<Self>) {
-        let inside: Vec<Of> = self.bars.keys().copied().filter(|of| *of != Of::Window).collect();
-        for of in inside {
-            self.linger(of, cx);
-        }
-    }
-
     fn give_bar_mouse(&mut self, on: bool) {
-        if self.bar_has_mouse != on {
-            self.bar_has_mouse = on;
+        if self.bar.has_mouse != on {
+            self.bar.has_mouse = on;
             play::order(Order::Bar(on));
         }
     }
 
-    pub fn bar_is_out(&self, of: Of) -> bool {
-        self.bars.get(&of).is_some_and(|bar| bar.out && !bar.is_moving())
+    // It hides over an open pane or a game, never on Home.
+    fn keep_bar(&mut self, cx: &mut Context<Self>) {
+        let stays = self.view == View::Home && !matches!(self.stage, Stage::Leaving(_) | Stage::Game);
+        if self.bar.stays == stays {
+            return;
+        }
+        self.bar.stays = stays;
+        if stays {
+            self.bring_bar(cx);
+        } else if !self.bar.has_mouse {
+            self.linger(cx);
+        }
     }
 
-    pub fn bar_is_away(&self, of: Of) -> bool {
-        self.bars.get(&of).is_none_or(|bar| !bar.out && !bar.is_moving())
+    pub fn bar_is_out(&self) -> bool {
+        self.bar.out && !self.bar.is_moving()
+    }
+
+    pub fn bar_is_away(&self) -> bool {
+        !self.bar.out && !self.bar.is_moving()
     }
 
     // The pane opened last and where it is in the window, for the self-check.
-    pub fn last_pane(&self) -> Option<(Of, Rect)> {
+    pub fn last_pane(&self) -> Option<(u32, Rect)> {
         let pane = self.panes.iter().rev().find(|pane| pane.closed.is_none())?;
         let at = pane.glide.to;
-        Some((Of::Pane(pane.id), Rect { x: at.x + RIM, y: at.y + RIM, ..at }))
+        Some((pane.id, Rect { x: at.x + RIM, y: at.y + RIM, ..at }))
     }
 
     // ---- the swap ----
@@ -462,14 +451,12 @@ impl Desk {
             News::Back => self.back(false, cx),
             News::Top if self.stage == Stage::Game => self.mouse_at(0.0, cx),
             // Out of the window, or over to the bar, which then hears of it.
-            News::OverTop if !self.mouse_was_here => self.linger(Of::Window, cx),
+            News::OverTop if !self.mouse_was_here => self.linger(cx),
             News::Top | News::OverTop => {}
             News::Held(held) => {
-                self.held = held;
-                if let Some(bar) = self.bars.get_mut(&Of::Window) {
-                    bar.lingers = None;
-                }
-                self.linger(Of::Window, cx);
+                self.bar.held = held;
+                self.bar.lingers = None;
+                self.linger(cx);
             }
             News::Pace(pace) => {
                 eprintln!("[test] {GAME_NAME}: {pace}");
@@ -508,6 +495,16 @@ impl Desk {
         }
     }
 
+    // The bomb mark: out of a game, or between Home and the panes.
+    pub fn press_mark(&mut self, cx: &mut Context<Self>) {
+        if self.stage != Stage::Bombers {
+            self.back(true, cx);
+        } else if self.tree.is_some() {
+            self.look_at(if self.view == View::Home { View::Panes } else { View::Home });
+            cx.notify();
+        }
+    }
+
     // ---- drawing ----
 
     fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -539,14 +536,7 @@ impl Desk {
                             column().absolute().right(em(0.2)).top_0().bottom_0().justify_center().gap(em(0.18)).children(dots),
                         )
                     })
-                    .on_click(cx.listener(|desk, _, _, cx| {
-                        if desk.stage != Stage::Bombers {
-                            desk.back(true, cx);
-                        } else if desk.tree.is_some() {
-                            desk.look_at(if desk.view == View::Home { View::Panes } else { View::Home }, cx);
-                            cx.notify();
-                        }
-                    })),
+                    .on_click(cx.listener(|desk, _, _, cx| desk.press_mark(cx))),
             )
             .child(
                 key("games")
@@ -573,10 +563,12 @@ impl Desk {
         let art = &self.art;
         // Home steps back a little as the panes come over it.
         let size = 0.965 + 0.035 * shown;
-        let (w, h) = self.space;
+        // It starts under the bar, which stays out here.
+        let under = BAR_AIR + BAR - RIM;
+        let (w, h) = (self.space.0, self.space.1 - under);
         let space = move |x: f32, y: f32, sw: f32, sh: f32| Rect {
             x: w * 0.5 + (x / 100.0 - 0.5) * w * size,
-            y: h * 0.6 + (y / 100.0 - 0.6) * h * size,
+            y: under + h * 0.6 + (y / 100.0 - 0.6) * h * size,
             w: w * sw / 100.0 * size,
             h: h * sh / 100.0 * size,
         };
@@ -602,7 +594,7 @@ impl Desk {
         at_rect(frame(false), at)
             .shadow(shadow())
             .id(screen.name())
-            .child(paper(screen).child(screen.face(&self.said)).child(self.strip(Of::Widget(screen), screen, false, cx)))
+            .child(paper(screen).child(div().size_full().pt(px(STRIP_AIR + STRIP)).child(screen.face(&self.said))).child(strip(screen, false)))
             .when(live, |widget| {
                 widget
                     .cursor_pointer()
@@ -617,8 +609,10 @@ impl Desk {
         let gone = pane.closed.map_or(0.0, |since| ease(share(since, PANE_FADES)));
         let at = pane.glide.now().shrunk(1.0 - 0.06 * gone);
         // Laid out for where the pane is going, so nothing jumps about on the way.
-        let (w, h) = (pane.glide.to.w - 2.0 - FRAME_RIM * 2.0, pane.glide.to.h - 2.0 - FRAME_RIM * 2.0);
+        let (w, h) = (pane.glide.to.w - 2.0 - FRAME_RIM * 2.0, pane.glide.to.h - 2.0 - FRAME_RIM * 2.0 - STRIP_AIR - STRIP);
         let screen = pane.screen;
+        // Its bar covers the pane, so it has to hear the press itself.
+        let press = cx.listener(move |desk, _, _, cx| desk.use_pane(id, cx));
         at_rect(frame(in_use), at)
             .id(("pane", id))
             .opacity(1.0 - gone)
@@ -630,11 +624,24 @@ impl Desk {
                         div()
                             .id(("screen", id))
                             .size_full()
+                            // What scrolls goes under the bar.
+                            .pt(px(STRIP_AIR + STRIP))
                             .overflow_y_scroll()
                             .track_scroll(&pane.scroll)
                             .child(screen.full(id, w, h, &self.said, cx)),
                     )
-                    .child(self.strip(Of::Pane(id), screen, in_use, cx)),
+                    .child(
+                        strip(screen, in_use).occlude().on_mouse_down(gpui::MouseButton::Left, press).child(
+                            row()
+                                .id(("close", id))
+                                .justify_center()
+                                .size(px(24.0))
+                                .rounded(px(5.0))
+                                .hover(|key| key.bg(rgb(CLOSE)))
+                                .child(icon("x", 0.98, ink(FRAME_INK)))
+                                .on_click(cx.listener(move |desk, _, _, cx| desk.close(id, cx))),
+                        ),
+                    ),
             )
             .into_any_element()
     }
@@ -644,68 +651,6 @@ impl Desk {
             self.in_use = Some(id);
             cx.notify();
         }
-    }
-
-    // The bar of a pane or a widget. While it is away, a thin part at the top waits for the mouse.
-    fn strip(&self, of: Of, screen: Screen, in_use: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let (is_out, out) = self.bars.get(&of).map_or((false, 0.0), |bar| (bar.out, bar.now()));
-        let (kind, id) = match of {
-            Of::Window => ("window-bar", 0),
-            Of::Pane(id) => ("pane-bar", id),
-            Of::Widget(screen) => ("widget-bar", screen as u32),
-        };
-        div()
-            .id((kind, id))
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .h(px(if is_out { STRIP_AIR + STRIP } else { STRIP_TOUCH }))
-            // Every move, not only the first: GPUI doesn't hear of a mouse that left the window from here and came back.
-            .on_mouse_move(cx.listener(move |desk, _, _, cx| desk.touch(of, true, cx)))
-            .on_hover(cx.listener(move |desk, on, _, cx| {
-                if !on {
-                    desk.linger(of, cx);
-                }
-            }))
-            .when_some(if let Of::Pane(id) = of { Some(id) } else { None }, |strip, id| {
-                // What it covers doesn't hear the press, the pane it is on among them.
-                strip.when(is_out, |strip| strip.occlude()).on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(move |desk, _, _, cx| desk.use_pane(id, cx)),
-                )
-            })
-            .when(out > 0.0, |strip| {
-                strip.child(
-                    surface(in_use)
-                        .absolute()
-                        .top(px(slid(STRIP_AIR, STRIP, out)))
-                        .left(px(STRIP_AIR))
-                        .right(px(STRIP_AIR))
-                        .h(px(STRIP))
-                        .shadow(shadow())
-                        .flex()
-                        .items_center()
-                        .pl(em(0.6))
-                        .pr(px(2.0))
-                        .gap(em(0.5))
-                        .text_color(ink(FRAME_INK))
-                        .child(icon(screen.icon(), 0.99, ink(FRAME_INK)))
-                        .child(strong(screen.name(), 0.86).flex_1().min_w_0().truncate())
-                        .when_some(if let Of::Pane(id) = of { Some(id) } else { None }, |bar, id| {
-                            bar.child(
-                                row()
-                                    .id(("close", id))
-                                    .justify_center()
-                                    .size(px(24.0))
-                                    .rounded(px(5.0))
-                                    .hover(|key| key.bg(rgb(CLOSE)))
-                                    .child(icon("x", 0.98, ink(FRAME_INK)))
-                                    .on_click(cx.listener(move |desk, _, _, cx| desk.close(id, cx))),
-                            )
-                        }),
-                )
-            })
     }
 
     // Home or the panes. A game shows through as this fades.
@@ -737,7 +682,7 @@ impl Desk {
 
     fn is_moving(&self) -> bool {
         self.view_since.elapsed() < VIEW_FADES
-            || self.bars.values().any(Slide::is_moving)
+            || self.bar.is_moving()
             || matches!(self.stage, Stage::Leaving(_) | Stage::Returning { .. })
             || self.panes.iter().any(|pane| pane.closed.is_some() || pane.glide.is_moving())
     }
@@ -753,15 +698,15 @@ impl Render for Desk {
         }
         self.panes.retain(|pane| pane.closed.is_none_or(|since| since.elapsed() < PANE_FADES));
         let cover = self.cover(window);
+        self.keep_bar(cx);
         // Over a game the mouse goes to another window, and all that comes of it here is that it left.
         let mouse_is_here = window.is_window_hovered();
         if self.mouse_was_here && !mouse_is_here {
-            self.linger(Of::Window, cx);
-            self.linger_inside(cx);
+            self.linger(cx);
         }
         self.mouse_was_here = mouse_is_here;
-        self.bars.retain(|_, bar| bar.out || bar.is_moving());
-        let lies = slid(BAR_AIR, BAR, self.bars.get(&Of::Window).map_or(0.0, Slide::now));
+        // Away, it lies past the window's edge, its shadow too.
+        let lies = BAR_AIR - (BAR_AIR + BAR + 36.0) * (1.0 - self.bar.now());
         let desk = cx.entity().downgrade();
         if self.is_moving() {
             window.request_animation_frame();
@@ -812,17 +757,31 @@ impl Render for Desk {
     }
 }
 
-// Where the top of a bar is. Away, it lies past the edge it came from, its shadow too.
-fn slid(air: f32, tall: f32, out: f32) -> f32 {
-    air - (air + tall + 36.0) * (1.0 - out)
-}
-
 fn at_rect<T: Styled>(what: T, at: Rect) -> T {
     what.absolute().left(px(at.x)).top(px(at.y)).w(px(at.w)).h(px(at.h))
 }
 
 fn frame(in_use: bool) -> Div {
     surface(in_use).flex().flex_col().p(px(FRAME_RIM))
+}
+
+// The bar of a pane or a widget, floating on its own background.
+fn strip(screen: Screen, in_use: bool) -> Div {
+    surface(in_use)
+        .absolute()
+        .top(px(STRIP_AIR))
+        .left(px(STRIP_AIR))
+        .right(px(STRIP_AIR))
+        .h(px(STRIP))
+        .shadow(shadow())
+        .flex()
+        .items_center()
+        .pl(em(0.6))
+        .pr(px(2.0))
+        .gap(em(0.5))
+        .text_color(ink(FRAME_INK))
+        .child(icon(screen.icon(), 0.99, ink(FRAME_INK)))
+        .child(strong(screen.name(), 0.86).flex_1().min_w_0().truncate())
 }
 
 fn paper(screen: Screen) -> Div {

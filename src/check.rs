@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui::{App, AsyncWindowContext, Entity, Window};
 
-use crate::desk::{Desk, Of};
+use crate::desk::Desk;
 use crate::play::{self, Order};
 use crate::screens::Screen;
 
@@ -69,12 +69,9 @@ impl Check<'_> {
 
     async fn all(&mut self) -> anyhow::Result<()> {
         std::fs::create_dir_all(shots())?;
-        self.until("the bar goes away by itself", 3000, |desk| desk.bar_is_away(Of::Window)).await?;
+        self.wait(1500).await;
+        self.now("the bar stays on Home", Desk::bar_is_out)?;
         self.picture("1-home")?;
-        self.ask(|desk, cx| desk.touch(Of::Widget(Screen::Gifts), true, cx))?;
-        self.wait(500).await;
-        self.picture("1-home-and-a-widget-bar")?;
-        self.ask(|desk, cx| desk.touch(Of::Widget(Screen::Gifts), false, cx))?;
         for (screen, name) in [
             (Screen::Weather, "2-one"),
             (Screen::Moods, "3-two"),
@@ -93,23 +90,14 @@ impl Check<'_> {
         let before = self.ask(|desk, _| desk.arrangement())?;
         self.tell("a pane is scrolled down", before.iter().any(|(_, _, scrolled)| *scrolled < -50.0));
 
-        let Some((of, at)) = self.ask(|desk, _| desk.last_pane())? else { anyhow::bail!("no pane") };
-        play::order(Order::Touch { x: at.x + 60.0, y: at.y + 12.0, press: false });
-        self.until("touching the top of a pane brings its own bar out", 2000, move |desk| desk.bar_is_out(of)).await?;
-        self.ask(|desk, cx| desk.touch(of, true, cx))?;
-        self.wait(1000).await;
-        self.now("it stays while the mouse is on it", move |desk| desk.bar_is_out(of))?;
-        self.picture("5-four-and-a-pane-bar")?;
-        self.ask(|desk, cx| desk.touch(of, false, cx))?;
-        self.until("and goes when the mouse leaves it", 2000, move |desk| desk.bar_is_away(of)).await?;
-
+        self.until("the bar is away over the panes", 2000, Desk::bar_is_away).await?;
         self.touch_top().await?;
         self.ask(|desk, cx| desk.mouse_at(20.0, cx))?;
         self.picture("5-four-and-bar")?;
         self.wait(1200).await;
-        self.now("the bar stays while the mouse is on it", |desk| desk.bar_is_out(Of::Window))?;
+        self.now("the bar stays while the mouse is on it", Desk::bar_is_out)?;
         self.ask(|desk, cx| desk.mouse_at(300.0, cx))?;
-        self.until("and goes when the mouse leaves it", 2000, |desk| desk.bar_is_away(Of::Window)).await?;
+        self.until("and goes when the mouse leaves it", 2000, Desk::bar_is_away).await?;
 
         self.ask(|desk, cx| desk.swap(cx))?;
         self.until("the game opened", 8000, Desk::is_in_game).await?;
@@ -118,14 +106,14 @@ impl Check<'_> {
         self.touch_top().await?;
         self.whose_mouse(true)?;
         self.picture("6-over-the-game")?;
-        self.until("the bar goes away from the game", 2000, |desk| desk.bar_is_away(Of::Window)).await?;
+        self.until("the bar goes away from the game", 2000, Desk::bar_is_away).await?;
         self.whose_mouse(false)?;
         play::order(Order::Run("dispatchEvent(new PointerEvent('pointermove', { clientX: 300, clientY: 3 }))"));
-        self.until("the mouse at the game's own top brings the bar too", 2000, |desk| desk.bar_is_out(Of::Window)).await?;
+        self.until("the mouse at the game's own top brings the bar too", 2000, Desk::bar_is_out).await?;
         self.wait(1000).await;
-        self.now("the bar stays while the mouse is at the game's top", |desk| desk.bar_is_out(Of::Window))?;
+        self.now("the bar stays while the mouse is at the game's top", Desk::bar_is_out)?;
         self.ask(|desk, cx| desk.mouse_at(300.0, cx))?;
-        self.until("and it goes again", 2000, |desk| desk.bar_is_away(Of::Window)).await?;
+        self.until("and it goes again", 2000, Desk::bar_is_away).await?;
         self.ask(|desk, _| desk.paces.clear())?;
         self.wait(5_000).await;
         eprintln!("[test] the bar slides over and over:");
@@ -167,11 +155,20 @@ impl Check<'_> {
         let last = self.ask(|desk, _| desk.arrangement())?;
         self.tell("the panes are still as they were left", before == last);
 
-        play::order(Order::Touch { x: at.x + 61.0, y: at.y + 12.0, press: false });
-        self.until("a pane's bar comes out again", 2000, move |desk| desk.bar_is_out(of)).await?;
+        self.ask(|desk, cx| desk.press_mark(cx))?;
+        self.until("back on Home, the bar comes and stays", 2000, Desk::bar_is_out).await?;
+        self.ask(|desk, cx| desk.swap(cx))?;
+        self.until("a game opened from Home", 8000, Desk::is_in_game).await?;
+        self.until("sends the bar away", 3000, Desk::bar_is_away).await?;
+        self.ask(|desk, cx| desk.press_mark(cx))?;
+        self.until("the bomb mark ends the game", 2000, |desk| desk.is_home() && !desk.has_game()).await?;
+        self.until("and the bar is back on Home", 2000, Desk::bar_is_out).await?;
+
+        self.ask(|desk, cx| desk.press_mark(cx))?;
+        self.wait(1500).await;
+        let Some((last, at)) = self.ask(|desk, _| desk.last_pane())? else { anyhow::bail!("no pane") };
         play::order(Order::Touch { x: at.x + at.w - 24.0, y: at.y + 24.0, press: true });
-        self.until("the x on it closes the pane", 2000, move |desk| desk.last_pane().is_none_or(|(last, _)| last != of)).await?;
-        self.until("and its bar goes with it", 2000, move |desk| desk.bar_is_away(of)).await?;
+        self.until("the x on a pane's bar closes it", 2000, move |desk| desk.last_pane().is_none_or(|(id, _)| id != last)).await?;
         Ok(())
     }
 
@@ -183,7 +180,7 @@ impl Check<'_> {
 
     async fn touch_top(&mut self) -> anyhow::Result<()> {
         play::order(Order::TouchTop);
-        self.until("touching the top brings the bar out", 2000, |desk| desk.bar_is_out(Of::Window)).await
+        self.until("touching the top brings the bar out", 2000, Desk::bar_is_out).await
     }
 
     fn whose_mouse(&mut self, bar_has_it: bool) -> anyhow::Result<()> {

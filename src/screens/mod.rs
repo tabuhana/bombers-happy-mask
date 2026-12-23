@@ -10,7 +10,7 @@ use gpui::{AnyElement, Background, Context, linear_color_stop, linear_gradient, 
 use crate::desk::Desk;
 use moods::Mood;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Screen {
     Gifts,
     Piranesi,

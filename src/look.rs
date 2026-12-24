@@ -264,7 +264,7 @@ macro_rules! pictures {
 pictures!(
     "note", "food", "rain", "cloud", "sun", "partly", "snow", "smile", "x", "pad", "folder", "pin", "tick",
     "plus", "split", "expand", "shrink", "bomb", "book", "calendar", "undo", "redo", "front", "back", "copy", "trash", "tape", "arrange",
-    "type", "print-stripes", "print-dots", "print-checks", "panes", "widgets", "wall", "theme", "picture", "bars-in", "bars-out", "art-poster", "art-lake", "art-flowers", "art-sticker", "wall-dusk", "wall-sea", "wall-meadow", "wall-paper", "wall-plum",
+    "type", "print-stripes", "print-dots", "print-checks", "panes", "widgets", "wall", "theme", "picture", "bars-in", "bars-out", "cube", "art-poster", "art-lake", "art-flowers", "art-sticker", "wall-dusk", "wall-sea", "wall-meadow", "wall-paper", "wall-plum",
 );
 
 pub fn picture(name: &str) -> Option<&'static [u8]> {

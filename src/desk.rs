@@ -2,6 +2,7 @@
 
 mod dress;
 mod home;
+pub mod town;
 
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,7 @@ use crate::tree::{Aim, Along, Rect, Side, Tree, way_to_split};
 use dress::Dress;
 pub use home::Ready;
 use home::{Grip, Home};
+use town::Town;
 
 actions!(bombers, [Swap, LetGo]);
 
@@ -148,6 +150,8 @@ enum Hand {
     Line { after: u32, off: f32 },
     // Something on Home.
     Board(Grip),
+    // Home in 3D, which turns.
+    Town,
 }
 
 fn share(began: Instant, of: Duration) -> f32 {
@@ -192,6 +196,7 @@ enum Stage {
 
 pub struct Desk {
     home: Home,
+    pub town: Town,
     pub said: Said,
     pub focus: FocusHandle,
     tree: Option<Tree>,
@@ -221,7 +226,12 @@ pub struct Desk {
     mouse_was_here: bool,
     stage: Stage,
     game_is_open: bool,
+    game_drew: bool,
+    // What is under the window can be seen through it.
+    sees_through: bool,
     pub paces: Vec<String>,
+    // When each frame was drawn, once the self-check has asked.
+    times: Option<Vec<Option<Instant>>>,
 }
 
 impl Desk {
@@ -255,6 +265,7 @@ impl Desk {
         let settings = Settings::load();
         Desk {
             home: Home::new(ready, cx),
+            town: Town::new(settings.view),
             said: Said::default(),
             focus: cx.focus_handle(),
             tree: None,
@@ -287,11 +298,18 @@ impl Desk {
             mouse_was_here: false,
             stage: Stage::Bombers,
             game_is_open: false,
+            game_drew: false,
+            sees_through: false,
             paces: Vec::new(),
+            times: None,
         }
     }
 
     fn all(&self) -> Rect {
+        self.beside_town(self.whole())
+    }
+
+    fn whole(&self) -> Rect {
         let gap = self.gap();
         Rect { x: gap, y: UNDER_BAR + gap, w: self.space.0 - gap * 2.0, h: self.space.1 - UNDER_BAR - gap * 2.0 }
     }
@@ -305,12 +323,12 @@ impl Desk {
     }
 
     fn arrange(&mut self, at_once: bool) {
-        let (all, expanded) = (self.all(), self.expanded);
+        let (whole, expanded) = (self.whole(), self.expanded);
         let placed = self.placed();
-        self.expand_key.go(placed.len() > 1);
+        self.expand_key.go(placed.len() > 1 || self.in_3d());
         for (id, rect) in placed {
             if let Some(pane) = self.pane(id) {
-                let rect = if expanded == Some(id) { all } else { rect };
+                let rect = if expanded == Some(id) { whole } else { rect };
                 pane.tucked.go(expanded.is_some_and(|expanded| expanded != id));
                 if at_once { pane.glide = Glide::still(rect) } else { pane.glide.go(rect) }
             }
@@ -393,7 +411,7 @@ impl Desk {
         cx.notify();
     }
 
-    fn expand(&mut self, id: u32, cx: &mut Context<Self>) {
+    pub fn expand(&mut self, id: u32, cx: &mut Context<Self>) {
         self.expanded = if self.expanded == Some(id) { None } else { Some(id) };
         self.in_use = Some(id);
         self.raise(id);
@@ -427,10 +445,13 @@ impl Desk {
         if matches!(self.hand, Some(Hand::Board(_))) {
             return self.drag_page(to, keys, cx);
         }
+        if matches!(self.hand, Some(Hand::Town)) {
+            return play::order(Order::TownMouse(play::Mouse::Drag, to.0, to.1));
+        }
         let (all, gap) = (self.all(), self.gap());
         let Some(tree) = &mut self.tree else { return };
         match &mut self.hand {
-            None | Some(Hand::Board(_)) => return,
+            None | Some(Hand::Board(_) | Hand::Town) => return,
             Some(Hand::Line { after, off }) => {
                 let Some(line) = tree.place(all, gap).1.into_iter().find(|line| line.after == *after) else { return };
                 let along = if line.along == Along::Row { to.0 } else { to.1 };
@@ -458,8 +479,13 @@ impl Desk {
         cx.notify();
     }
 
-    fn drop_it(&mut self, lands: bool, cx: &mut Context<Self>) {
+    fn drop_it(&mut self, at: (f32, f32), lands: bool, cx: &mut Context<Self>) {
         let Some(hand) = self.hand.take() else { return };
+        if matches!(hand, Hand::Town) {
+            let does = if lands { play::Mouse::Release } else { play::Mouse::Move };
+            play::order(Order::TownMouse(does, at.0, at.1));
+            return cx.notify();
+        }
         self.marker_shows.go(false);
         if let Hand::Board(grip) = hand {
             return self.drop_page(grip, cx);
@@ -472,7 +498,7 @@ impl Desk {
         cx.notify();
     }
 
-    fn close(&mut self, id: u32, cx: &mut Context<Self>) {
+    pub fn close(&mut self, id: u32, cx: &mut Context<Self>) {
         let Some(pane) = self.pane(id) else { return };
         pane.closed = Some(Instant::now());
         if self.expanded == Some(id) {
@@ -632,20 +658,23 @@ impl Desk {
         if self.stage != Stage::Bombers {
             return;
         }
+        self.stage = Stage::Waiting;
+        cx.notify();
+        self.game_drew = self.game_is_open;
         if self.game_is_open {
             play::order(Order::Show);
-            self.leave(cx);
             return;
         }
         self.game_is_open = true;
-        self.stage = Stage::Waiting;
         play::order(Order::Open(GAME));
         cx.spawn(async move |desk, cx| {
             cx.background_executor().timer(LONGEST_WAIT).await;
-            let _ = desk.update(cx, |desk, cx| if desk.stage == Stage::Waiting { desk.leave(cx) });
+            let _ = desk.update(cx, |desk, cx| {
+                desk.game_drew |= desk.stage == Stage::Waiting;
+                cx.notify();
+            });
         })
         .detach();
-        cx.notify();
     }
 
     fn leave(&mut self, cx: &mut Context<Self>) {
@@ -662,8 +691,8 @@ impl Desk {
             }
             Stage::Waiting => {
                 self.stage = Stage::Bombers;
-                self.game_is_open = false;
-                play::order(Order::Close);
+                self.game_is_open &= !ends_game && self.game_drew;
+                play::order(if self.game_is_open { Order::Hide } else { Order::Close });
             }
             Stage::Bombers | Stage::Returning { .. } => {}
         }
@@ -679,8 +708,13 @@ impl Desk {
 
     fn hear(&mut self, news: News, cx: &mut Context<Self>) {
         match news {
-            News::Drew if self.stage == Stage::Waiting => self.leave(cx),
-            News::Drew | News::Pictured => {}
+            News::Drew => {
+                self.game_drew = true;
+                cx.notify();
+            }
+            News::Pictured => {}
+            News::Town(words) => self.hear_town(&words, cx),
+            News::TownBroke(why) => self.town_broke(&why, cx),
             News::Back => self.back(false, cx),
             News::Top if self.stage == Stage::Game => self.mouse_at(0.0, cx),
             // Out of the window, or over to the bar, which then hears of it.
@@ -703,12 +737,11 @@ impl Desk {
     }
 
     // How much of the window is Bombers', from none to all of it. Ends the steps that have run their time.
-    fn cover(&mut self, window: &mut Window) -> f32 {
+    fn cover(&mut self) -> f32 {
         match self.stage {
             Stage::Bombers | Stage::Waiting => 1.0,
             Stage::Game => 0.0,
             Stage::Leaving(began) => {
-                window.set_background_appearance(WindowBackgroundAppearance::Transparent);
                 let along = share(began, GAME_FADES);
                 if along >= 1.0 {
                     self.stage = Stage::Game;
@@ -721,7 +754,6 @@ impl Desk {
                     self.stage = Stage::Bombers;
                     self.game_is_open &= !ends_game;
                     play::order(if ends_game { Order::Close } else { Order::Hide });
-                    window.set_background_appearance(WindowBackgroundAppearance::Opaque);
                 }
                 ease(along)
             }
@@ -775,7 +807,16 @@ impl Desk {
                 row()
                     .occlude()
                     .gap(px(BETWEEN))
-                    .when(in_bombers && self.view == View::Home, |keys| keys.child(self.home_keys(cx)))
+                    .when(in_bombers && self.view == View::Home && !self.in_3d(), |keys| keys.child(self.home_keys(cx)))
+                    .when(in_bombers, |keys| {
+                        keys.child(
+                            key("view")
+                                .w(px(PLACE))
+                                .when(self.in_3d(), |key| key.bg(colours().on))
+                                .child(icon("cube", 1.2, colours().ink))
+                                .on_click(cx.listener(|desk, _, _, cx| desk.change_view(cx))),
+                        )
+                    })
                     .when(in_bombers, |keys| {
                         let sign = if self.settings.bars_outside { "bars-out" } else { "bars-in" };
                         keys.child(
@@ -1053,6 +1094,7 @@ impl Desk {
     fn bombers(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let turned = ease(share(self.view_since, VIEW_FADES));
         let home = if self.view == View::Home { turned } else { 1.0 - turned };
+        let board = self.town.board.now();
         let mut panes: Vec<AnyElement> = Vec::new();
         if home < 1.0 {
             panes.extend(self.panes.iter().filter(|pane| pane.tucked.now() < 1.0).map(|pane| self.draw_pane(pane, cx)));
@@ -1062,11 +1104,11 @@ impl Desk {
         div()
             .absolute()
             .size_full()
-            .when(home > 0.0, |desk| desk.child(self.draw_home(home, cx)))
+            .when(self.town.shows.on, |desk| desk.child(self.draw_town(cx)))
+            .when(home > 0.0 && board > 0.0, |desk| desk.child(div().absolute().size_full().opacity(board).child(self.draw_home(home, cx))))
             .when(home < 1.0, |desk| desk.child(div().absolute().size_full().opacity(1.0 - home).children(panes)))
     }
 
-    // The plate round the inner area. Its inside edge gives a game, or Home, its round corners.
     // How round the window is, and then the inner area. Each is as far outside the next as it lies from it, so what is between
     // them is as wide in the corners as on the sides.
     fn rounds(&self, window: &Window, cover: f32) -> (f32, f32) {
@@ -1079,6 +1121,7 @@ impl Desk {
         (round, (round - RIM).max(0.0))
     }
 
+    // The plate round the inner area. Its inside edge gives a game, or Home, its round corners.
     fn plate(&self, round: f32) -> Div {
         let top = mix(RIM, BAR_OUTSIDE, self.outside.now());
         if is_glass() {
@@ -1105,6 +1148,7 @@ impl Desk {
             || self.panes_key.is_moving()
             || self.stepped.elapsed() < STEPS
             || self.home.is_moving()
+            || self.town.is_moving()
             || self.dress.is_changing()
             || self.marker.is_moving()
             || self.marker_shows.is_moving()
@@ -1130,10 +1174,20 @@ impl Render for Desk {
             self.arrange(true);
         }
         self.panes.retain(|pane| pane.closed.is_none_or(|since| since.elapsed() < PANE_FADES));
-        let cover = self.cover(window);
+        self.keep_town(cx);
+        let cover = self.cover();
+        let sees_through = matches!(self.stage, Stage::Leaving(_) | Stage::Game | Stage::Returning { .. }) || self.town.shows.now() > 0.0;
+        if self.sees_through != sees_through {
+            self.sees_through = sees_through;
+            window.set_background_appearance(if sees_through {
+                WindowBackgroundAppearance::Transparent
+            } else {
+                WindowBackgroundAppearance::Opaque
+            });
+        }
         let (outer, inner) = self.rounds(window, cover);
         self.keep_bar(cx);
-        drops::welcome(self.view == View::Home && self.stage == Stage::Bombers);
+        drops::welcome(self.view == View::Home && self.stage == Stage::Bombers && !self.in_3d());
         if self.is_arranging() && (self.view != View::Home || self.stage != Stage::Bombers) {
             self.arrange_home(false, cx);
         }
@@ -1149,7 +1203,9 @@ impl Render for Desk {
         let lies = mix(BAR_AIR, 0.0, outside) - (BAR_AIR + BAR + SHADOW_REACHES) * (1.0 - self.bar.out.now());
         let (side, rim) = (mix(BAR_AIR, 0.0, outside), mix(RIM, 0.0, outside));
         let desk = cx.entity().downgrade();
-        if self.is_moving() {
+        let goes_on = self.is_moving();
+        self.count_frame(goes_on);
+        if goes_on {
             window.request_animation_frame();
         }
         div()
@@ -1163,7 +1219,10 @@ impl Render for Desk {
             .text_size(letters(1.0))
             .text_color(colours().ink)
             // Under the rim too, for when that is glass.
-            .when(cover > 0.0, |window| window.child(div().absolute().inset_0().opacity(cover).child(self.draw_wallpaper())))
+            .when(cover > 0.0, |window| {
+                let shown = cover * (1.0 - self.town.shows.now());
+                window.child(div().absolute().inset_0().opacity(shown).child(self.draw_wallpaper()))
+            })
             .child(
                 div()
                     .absolute()
@@ -1207,7 +1266,7 @@ impl Render for Desk {
                                 Some(MouseButton::Left) => desk.drag(inside(mouse.position), mouse.modifiers, cx),
                                 Some(_) => {}
                                 None => {
-                                    desk.drop_it(false, cx);
+                                    desk.drop_it(inside(mouse.position), false, cx);
                                     desk.mouse_at(f32::from(mouse.position.y), cx);
                                     desk.hover_page(inside(mouse.position), cx);
                                 }
@@ -1216,7 +1275,7 @@ impl Render for Desk {
                     });
                     window.on_mouse_event(move |up: &MouseUpEvent, phase, _, cx| {
                         if phase == DispatchPhase::Capture && up.button == MouseButton::Left {
-                            let _ = lets_go.update(cx, |desk, cx| desk.drop_it(true, cx));
+                            let _ = lets_go.update(cx, |desk, cx| desk.drop_it(inside(up.position), true, cx));
                         }
                     });
                 },

@@ -26,9 +26,17 @@ pub struct Shape {
     pub frost: f32,
 }
 
+// The two ways to see Home.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum HomeView {
+    Flat,
+    Town,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub view: HomeView,
     // Bars sit on the outside, on the frames, with what they belong to starting under them. Otherwise they float inside.
     pub bars_outside: bool,
     pub theme: String,
@@ -47,6 +55,7 @@ const FLAT: Shape = Shape { round: 0.0, border: 1.0, gap: 8.0, font: Font::Plain
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
+            view: HomeView::Flat,
             bars_outside: false,
             theme: FIRST.into(),
             own_themes: BTreeMap::new(),

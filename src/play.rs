@@ -1,4 +1,5 @@
-// The web view a game runs in: a child window of ours that fills the inner screen area. The bar slides over it.
+// The web views, one for games and one for Home in 3D: child windows of ours that fill the inner screen area. The bar slides
+// over them.
 // All of its window work runs from its own message, because GPUI can't be called back while it is drawing.
 
 use std::cell::RefCell;
@@ -30,6 +31,15 @@ const HOST: PCWSTR = w!("HappyMaskGame");
 const BACKING: PCWSTR = w!("HappyMaskBacking");
 // Never leaves this PC: the web view answers this address from the games folder.
 const ADDRESS: &str = "games.bombers.example";
+const TOWN_ADDRESS: &str = "town.bombers.example";
+const FUSE_ADDRESS: &str = "fuse.bombers.example";
+
+// Which web view.
+#[derive(Clone, Copy, PartialEq)]
+enum Web {
+    Game,
+    Town,
+}
 
 pub enum Order {
     Ready,
@@ -46,10 +56,23 @@ pub enum Order {
     TouchTop,
     Mouse(Mouse, f32, f32),
     Picture(PathBuf),
+    // Home in 3D. Its page is made the first time it is shown.
+    ShowTown(bool),
+    TellTown(String),
+    TownMouse(Mouse, f32, f32),
+    CloseTown,
+    PictureTown(PathBuf),
 }
 
-// What the self-check does with its pretend mouse.
-#[derive(Clone, Copy)]
+pub struct Folders {
+    pub games: PathBuf,
+    pub town: PathBuf,
+    pub fuse: PathBuf,
+    pub saves: PathBuf,
+}
+
+// What the mouse does over the town, and what the self-check does with its pretend one.
+#[derive(Clone, Copy, PartialEq)]
 pub enum Mouse {
     Move,
     Press,
@@ -69,23 +92,41 @@ pub enum News {
     Pace(String),
     Broke(String),
     Pictured,
+    Town(String),
+    TownBroke(String),
+}
+
+struct Seat {
+    host: HWND,
+    controller: Option<ICoreWebView2Controller>,
+    // The page to open once the web view is there.
+    wanted: Option<String>,
+    shown: bool,
 }
 
 struct Inside {
     parent: HWND,
-    host: HWND,
+    game: Seat,
+    town: Seat,
     backing: HWND,
     rim: f32,
     bar: bool,
-    games: PathBuf,
-    saves: PathBuf,
+    minimized: bool,
+    folders: Folders,
     checking: bool,
     tell: UnboundedSender<News>,
     orders: VecDeque<Order>,
     environment: Option<ICoreWebView2Environment>,
-    controller: Option<ICoreWebView2Controller>,
-    wanted: Option<&'static str>,
     entered: bool,
+}
+
+impl Inside {
+    fn seat(&mut self, web: Web) -> &mut Seat {
+        match web {
+            Web::Game => &mut self.game,
+            Web::Town => &mut self.town,
+        }
+    }
 }
 
 thread_local! {
@@ -100,15 +141,21 @@ fn say(news: News) {
     inside(|inside| inside.tell.unbounded_send(news).ok());
 }
 
-fn controller() -> Option<ICoreWebView2Controller> {
-    inside(|inside| inside.controller.clone()).flatten()
+fn broke(web: Web, why: String) {
+    say(match web {
+        Web::Game => News::Broke(why),
+        Web::Town => News::TownBroke(why),
+    });
+}
+
+fn controller(web: Web) -> Option<ICoreWebView2Controller> {
+    inside(|inside| inside.seat(web).controller.clone()).flatten()
 }
 
 pub fn start(
     parent: isize,
     rim: f32,
-    games: PathBuf,
-    saves: PathBuf,
+    folders: Folders,
     checking: bool,
     tell: UnboundedSender<News>,
 ) -> anyhow::Result<()> {
@@ -122,28 +169,35 @@ pub fn start(
             anyhow::ensure!(RegisterClassW(&class) != 0, "the web view's window class was refused");
         }
         let make = |extra, name| {
-            CreateWindowExW(extra, name, None, WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 1, 1, Some(parent), None, Some(module), None)
+            CreateWindowExW(extra, name, None, WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0, 0, 1, 1, Some(parent), None, Some(module), None)
         };
+        // GPUI has the window painted at every refresh of the screen, and without this so are the ones in it.
+        SetWindowLongPtrW(parent, GWL_STYLE, GetWindowLongPtrW(parent, GWL_STYLE) | WS_CLIPCHILDREN.0 as isize);
         // The window has no picture of its own under GPUI's, so what a resize uncovers would show the desktop.
         let backing = make(WS_EX_LAYERED | WS_EX_NOACTIVATE, BACKING)?;
         let _ = EnableWindow(backing, false);
         SetLayeredWindowAttributes(backing, COLORREF(0), 255, LWA_ALPHA)?;
-        let host = make(WINDOW_EX_STYLE::default(), HOST)?;
-        SetWindowPos(host, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)?;
+        // The town lies over the game, which loads behind it.
+        let (game, town) = (make(WINDOW_EX_STYLE::default(), HOST)?, make(WINDOW_EX_STYLE::default(), HOST)?);
+        for host in [game, town] {
+            SetWindowPos(host, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)?;
+        }
+        // It is told of the mouse, because the panes lie over it.
+        let _ = EnableWindow(town, false);
+        let seat = |host| Seat { host, controller: None, wanted: None, shown: false };
         INSIDE.set(Some(Inside {
             parent,
-            host,
+            game: seat(game),
+            town: seat(town),
             backing,
             rim,
             bar: false,
-            games,
-            saves,
+            minimized: false,
+            folders,
             checking,
             tell,
             orders: VecDeque::new(),
             environment: None,
-            controller: None,
-            wanted: None,
             entered: false,
         }));
         anyhow::ensure!(SetWindowSubclass(parent, Some(hear_parent), 1, 0).as_bool(), "the window can't be followed");
@@ -160,8 +214,16 @@ pub fn start(
 
 pub fn order(order: Order) {
     let host = inside(|inside| {
+        // Only where the mouse is now counts, not the way there.
+        let is_newer = match (&order, inside.orders.back()) {
+            (Order::TownMouse(now, ..), Some(Order::TownMouse(was, ..))) => now == was && matches!(now, Mouse::Move | Mouse::Drag),
+            _ => false,
+        };
+        if is_newer {
+            inside.orders.pop_back();
+        }
         inside.orders.push_back(order);
-        inside.host
+        inside.game.host
     });
     if let Some(host) = host {
         let _ = unsafe { PostMessageW(Some(host), DO_ORDERS, WPARAM(0), LPARAM(0)) };
@@ -202,12 +264,17 @@ unsafe extern "system" fn hear_parent(
 ) -> LRESULT {
     let answer = unsafe { DefSubclassProc(hwnd, message, one, two) };
     match message {
-        WM_SIZE | WM_DPICHANGED => fit(),
+        WM_SIZE => {
+            inside(|inside| inside.minimized = one.0 as u32 == SIZE_MINIMIZED);
+            see();
+            fit();
+        }
+        WM_DPICHANGED => fit(),
         WM_ENTERSIZEMOVE => say(News::Held(true)),
         WM_EXITSIZEMOVE => say(News::Held(false)),
         // Windows gives the keys to the outer window when it comes back to the front.
         WM_SETFOCUS => {
-            if let Some(host) = inside(|inside| inside.entered.then_some(inside.host)).flatten() {
+            if let Some(host) = inside(|inside| inside.entered.then_some(inside.game.host)).flatten() {
                 let _ = unsafe { PostMessageW(Some(host), TAKE_KEYS, WPARAM(0), LPARAM(0)) };
             }
         }
@@ -217,15 +284,16 @@ unsafe extern "system" fn hear_parent(
 }
 
 fn take_keys() {
-    if let Some(controller) = controller() {
+    if let Some(controller) = controller(Web::Game) {
         let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
     }
 }
 
 fn fit() {
-    let Some((parent, host, backing, rim, controller)) =
-        inside(|inside| (inside.parent, inside.host, inside.backing, inside.rim, inside.controller.clone()))
-    else {
+    let Some((parent, backing, rim, seats)) = inside(|inside| {
+        let seats = [&inside.game, &inside.town].map(|seat| (seat.host, seat.controller.clone()));
+        (inside.parent, inside.backing, inside.rim, seats)
+    }) else {
         return;
     };
     let mut all = RECT::default();
@@ -235,32 +303,43 @@ fn fit() {
     let scale = unsafe { GetDpiForWindow(parent) } as f32 / 96.0;
     let rim = (rim * scale).round() as i32;
     let (w, h) = (all.right - rim * 2, all.bottom - rim * 2);
-    for window in [backing, host] {
+    for window in [backing, seats[0].0, seats[1].0] {
         let _ = unsafe { SetWindowPos(window, None, rim, rim, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
     }
-    if let Some(controller) = controller {
+    for controller in seats.into_iter().filter_map(|(_, controller)| controller) {
         let _ = unsafe { controller.SetBounds(RECT { left: 0, top: 0, right: w, bottom: h }) };
     }
 }
 
-fn show(on: bool) {
-    let Some((host, backing, controller)) = inside(|inside| (inside.host, inside.backing, inside.controller.clone()))
-    else {
+fn show(web: Web, on: bool) {
+    inside(|inside| inside.seat(web).shown = on);
+    see();
+}
+
+fn see() {
+    let Some((backing, minimized, seats)) = inside(|inside| {
+        let seats = [&inside.game, &inside.town].map(|seat| (seat.host, seat.controller.clone(), seat.shown));
+        (inside.backing, inside.minimized, seats)
+    }) else {
         return;
     };
-    let how = if on { SW_SHOWNA } else { SW_HIDE };
+    let how = |on| if on { SW_SHOWNA } else { SW_HIDE };
     unsafe {
-        let _ = ShowWindow(backing, how);
-        let _ = ShowWindow(host, how);
-        if let Some(controller) = controller {
-            let _ = controller.SetIsVisible(on);
+        let _ = ShowWindow(backing, how(seats.iter().any(|(.., shown)| *shown)));
+        for (nth, (host, controller, shown)) in seats.into_iter().enumerate() {
+            let _ = ShowWindow(host, how(shown));
+            // A game goes on while the window is minimized.
+            let seen = shown && !(minimized && nth == 1);
+            if let Some(controller) = controller {
+                let _ = controller.SetIsVisible(seen);
+            }
         }
     }
 }
 
 // Until a game is entered, and while the mouse is on the bar, the mouse belongs to what GPUI shows over the game.
 fn share_mouse() {
-    if let Some((host, on)) = inside(|inside| (inside.host, inside.entered && !inside.bar)) {
+    if let Some((host, on)) = inside(|inside| (inside.game.host, inside.entered && !inside.bar)) {
         let _ = unsafe { EnableWindow(host, on) };
     }
 }
@@ -274,14 +353,14 @@ fn follow(order: Order) -> webview2_com::Result<()> {
     match order {
         Order::Ready => make_environment()?,
         Order::Open(game) => {
-            inside(|inside| inside.wanted = Some(game));
+            inside(|inside| inside.game.wanted = Some(format!("https://{ADDRESS}/{game}/index.html")));
             enter(false);
-            show(true);
-            go()?;
+            show(Web::Game, true);
+            go(Web::Game)?;
         }
         Order::Show => {
             enter(false);
-            show(true);
+            show(Web::Game, true);
         }
         Order::Enter => {
             enter(true);
@@ -300,14 +379,41 @@ fn follow(order: Order) -> webview2_com::Result<()> {
                 take_keys();
             }
         }
-        Order::Hide => show(false),
+        Order::Hide => show(Web::Game, false),
         Order::Close => {
-            show(false);
-            close()?;
-            make_view()?;
+            show(Web::Game, false);
+            close(Web::Game)?;
+            make_view(Web::Game)?;
         }
+        Order::ShowTown(on) => {
+            let is_new = inside(|inside| inside.town.controller.is_none() && inside.town.wanted.is_none());
+            show(Web::Town, on);
+            if on && is_new == Some(true) {
+                inside(|inside| inside.town.wanted = Some(format!("https://{TOWN_ADDRESS}/index.html")));
+                make_view(Web::Town)?;
+            }
+        }
+        Order::TellTown(what) => {
+            if let Some(view) = view(Web::Town)? {
+                unsafe { view.PostWebMessageAsJson(&HSTRING::from(what))? };
+            }
+        }
+        Order::TownMouse(does, x, y) => {
+            let does = match does {
+                Mouse::Move => "move",
+                Mouse::Press => "press",
+                Mouse::Drag => "drag",
+                Mouse::Release => "release",
+            };
+            follow(Order::TellTown(format!(r#"{{"mouse":"{does}","x":{x},"y":{y}}}"#)))?;
+        }
+        Order::CloseTown => {
+            show(Web::Town, false);
+            close(Web::Town)?;
+        }
+        Order::PictureTown(file) => picture(Web::Town, file)?,
         Order::Run(script) => {
-            if let Some(view) = view()? {
+            if let Some(view) = view(Web::Game)? {
                 let done = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
                 unsafe { view.ExecuteScript(&HSTRING::from(script), &done)? };
             }
@@ -315,32 +421,38 @@ fn follow(order: Order) -> webview2_com::Result<()> {
         Order::PressBack => press_back(),
         Order::TouchTop => touch_top(),
         Order::Mouse(does, x, y) => move_mouse(does, x, y),
-        Order::Picture(file) => {
-            if let Some(view) = view()? {
-                let stream = unsafe {
-                    SHCreateStreamOnFileEx(&HSTRING::from(file.as_path()), (STGM_CREATE | STGM_READWRITE).0, 0, true, None)?
-                };
-                let kept = stream.clone();
-                let done = CapturePreviewCompletedHandler::create(Box::new(move |result| {
-                    drop(kept);
-                    say(result.map_or_else(|error| News::Broke(error.to_string()), |()| News::Pictured));
-                    Ok(())
-                }));
-                unsafe { view.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &stream, &done)? };
-            }
-        }
+        Order::Picture(file) => picture(Web::Game, file)?,
     }
     Ok(())
 }
 
-fn view() -> webview2_com::Result<Option<ICoreWebView2>> {
-    Ok(controller().map(|controller| unsafe { controller.CoreWebView2() }).transpose()?)
+fn picture(web: Web, file: PathBuf) -> webview2_com::Result<()> {
+    if let Some(view) = view(web)? {
+        let stream =
+            unsafe { SHCreateStreamOnFileEx(&HSTRING::from(file.as_path()), (STGM_CREATE | STGM_READWRITE).0, 0, true, None)? };
+        let kept = stream.clone();
+        let done = CapturePreviewCompletedHandler::create(Box::new(move |result| {
+            drop(kept);
+            match result {
+                Ok(()) => say(News::Pictured),
+                Err(error) => broke(web, error.to_string()),
+            }
+            Ok(())
+        }));
+        unsafe { view.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &stream, &done)? };
+    }
+    Ok(())
 }
 
-fn close() -> webview2_com::Result<()> {
+fn view(web: Web) -> webview2_com::Result<Option<ICoreWebView2>> {
+    Ok(controller(web).map(|controller| unsafe { controller.CoreWebView2() }).transpose()?)
+}
+
+fn close(web: Web) -> webview2_com::Result<()> {
     let old = inside(|inside| {
-        inside.wanted = None;
-        inside.controller.take()
+        let seat = inside.seat(web);
+        seat.wanted = None;
+        seat.controller.take()
     });
     if let Some(old) = old.flatten() {
         unsafe { old.Close()? };
@@ -349,7 +461,7 @@ fn close() -> webview2_com::Result<()> {
 }
 
 fn make_environment() -> webview2_com::Result<()> {
-    let Some(saves) = inside(|inside| inside.saves.clone()) else { return Ok(()) };
+    let Some(saves) = inside(|inside| inside.folders.saves.clone()) else { return Ok(()) };
     let options = CoreWebView2EnvironmentOptions::default();
     unsafe {
         options.set_additional_browser_arguments(
@@ -363,7 +475,10 @@ fn make_environment() -> webview2_com::Result<()> {
             &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(|result, environment| {
                 result?;
                 inside(|inside| inside.environment = environment);
-                make_view().unwrap_or_else(|error| say(News::Broke(error.to_string())));
+                let town = inside(|inside| inside.town.wanted.is_some()).unwrap_or(false);
+                for web in [Some(Web::Game), town.then_some(Web::Town)].into_iter().flatten() {
+                    make_view(web).unwrap_or_else(|error| broke(web, error.to_string()));
+                }
                 Ok(())
             })),
         )?;
@@ -371,14 +486,14 @@ fn make_environment() -> webview2_com::Result<()> {
     Ok(())
 }
 
-fn make_view() -> webview2_com::Result<()> {
-    let Some((Some(environment), host)) = inside(|inside| (inside.environment.clone(), inside.host)) else {
+fn make_view(web: Web) -> webview2_com::Result<()> {
+    let Some((Some(environment), host)) = inside(|inside| (inside.environment.clone(), inside.seat(web).host)) else {
         return Ok(());
     };
-    let made = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(|result, controller| {
+    let made = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, controller| {
         result?;
         if let Some(controller) = controller {
-            prepare(controller).unwrap_or_else(|error| say(News::Broke(error.to_string())));
+            prepare(web, controller).unwrap_or_else(|error| broke(web, error.to_string()));
         }
         Ok(())
     }));
@@ -386,22 +501,30 @@ fn make_view() -> webview2_com::Result<()> {
     Ok(())
 }
 
-// Opens the wanted game, if there is one and the web view is ready for it. Whichever comes last calls this.
-fn go() -> webview2_com::Result<()> {
-    let Some((Some(game), Some(controller))) = inside(|inside| (inside.wanted, inside.controller.clone())) else {
-        return Ok(());
-    };
-    inside(|inside| inside.wanted = None);
+// Opens the wanted page, if there is one and the web view is ready for it. Whichever comes last calls this.
+fn go(web: Web) -> webview2_com::Result<()> {
+    let wanted = inside(|inside| {
+        let seat = inside.seat(web);
+        let controller = seat.controller.clone()?;
+        Some((seat.wanted.take()?, controller))
+    });
+    let Some((page, controller)) = wanted.flatten() else { return Ok(()) };
     fit();
-    unsafe {
-        controller.SetIsVisible(true)?;
-        controller.CoreWebView2()?.Navigate(&HSTRING::from(format!("https://{ADDRESS}/{game}/index.html")))?;
-    }
+    see();
+    unsafe { controller.CoreWebView2()?.Navigate(&HSTRING::from(page))? };
     Ok(())
 }
 
-fn prepare(controller: ICoreWebView2Controller) -> webview2_com::Result<()> {
-    let Some((games, checking)) = inside(|inside| (inside.games.clone(), inside.checking)) else { return Ok(()) };
+fn prepare(web: Web, controller: ICoreWebView2Controller) -> webview2_com::Result<()> {
+    let asked = inside(|inside| {
+        let Folders { games, town, fuse, .. } = &inside.folders;
+        let folders = match web {
+            Web::Game => vec![(ADDRESS, games.clone())],
+            Web::Town => vec![(TOWN_ADDRESS, town.clone()), (FUSE_ADDRESS, fuse.clone())],
+        };
+        (folders, inside.checking)
+    });
+    let Some((folders, checking)) = asked else { return Ok(()) };
     let mut token = 0;
     unsafe {
         controller.SetIsVisible(false)?;
@@ -438,12 +561,14 @@ fn prepare(controller: ICoreWebView2Controller) -> webview2_com::Result<()> {
             &mut token,
         )?;
         view.add_WebMessageReceived(
-            &WebMessageReceivedEventHandler::create(Box::new(|_, args| {
+            &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 let mut words = PWSTR::null();
                 args.TryGetWebMessageAsString(&mut words)?;
                 let words = take_pwstr(words);
-                if words == "bombers:drew" {
+                if web == Web::Town {
+                    say(News::Town(words));
+                } else if words == "bombers:drew" {
                     say(News::Drew);
                 } else if words == "bombers:top" {
                     say(News::Top);
@@ -457,27 +582,27 @@ fn prepare(controller: ICoreWebView2Controller) -> webview2_com::Result<()> {
             &mut token,
         )?;
         view.add_NavigationCompleted(
-            &NavigationCompletedEventHandler::create(Box::new(|_, args| {
+            &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
                 let mut fine = BOOL::default();
                 if let Some(args) = args {
                     args.IsSuccess(&mut fine)?;
                 }
                 if !fine.as_bool() {
-                    say(News::Broke("the game's page didn't load".into()));
+                    broke(web, "its page didn't load".into());
                 }
                 Ok(())
             })),
             &mut token,
         )?;
         view.add_ProcessFailed(
-            &ProcessFailedEventHandler::create(Box::new(|_, args| {
+            &ProcessFailedEventHandler::create(Box::new(move |_, args| {
                 let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
                 if let Some(args) = args {
                     args.ProcessFailedKind(&mut kind)?;
                 }
                 // A frozen page is told about here too, and the way back still works, so it isn't ended for that.
                 if kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE {
-                    say(News::Broke(format!("the web view stopped ({})", kind.0)));
+                    broke(web, format!("the web view stopped ({})", kind.0));
                 }
                 Ok(())
             })),
@@ -490,17 +615,27 @@ fn prepare(controller: ICoreWebView2Controller) -> webview2_com::Result<()> {
             &mut token,
         )?;
 
-        view.cast::<ICoreWebView2_3>()?.SetVirtualHostNameToFolderMapping(
-            &HSTRING::from(ADDRESS),
-            &HSTRING::from(games.as_path()),
-            COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
-        )?;
+        for (address, folder) in folders {
+            view.cast::<ICoreWebView2_3>()?.SetVirtualHostNameToFolderMapping(
+                &HSTRING::from(address),
+                &HSTRING::from(folder.as_path()),
+                COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
+            )?;
+        }
+        let ready = move || {
+            inside(|inside| inside.seat(web).controller = Some(controller.clone()));
+            go(web).unwrap_or_else(|error| broke(web, error.to_string()));
+        };
+        // The town says all of that itself, and a page that is watched all the time never rests.
+        if web == Web::Town {
+            ready();
+            return Ok(());
+        }
         view.AddScriptToExecuteOnDocumentCreated(
             &HSTRING::from(include_str!("watch.js")),
             &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |result, _| {
                 result?;
-                inside(|inside| inside.controller = Some(controller.clone()));
-                go().unwrap_or_else(|error| say(News::Broke(error.to_string())));
+                ready();
                 Ok(())
             })),
         )?;
@@ -518,7 +653,7 @@ fn press_back() {
         }
         true.into()
     }
-    let Some(host) = inside(|inside| inside.host) else { return };
+    let Some(host) = inside(|inside| inside.game.host) else { return };
     let mut found = HWND::default();
     unsafe {
         let _ = EnumChildWindows(Some(host), Some(look), LPARAM(&raw mut found as isize));
@@ -572,6 +707,13 @@ pub fn drags_window(x: f32, y: f32) -> Option<bool> {
         SendMessageW(parent, WM_NCHITTEST, None, Some(LPARAM((at.x as u16 as isize) | ((at.y as u16 as isize) << 16))))
     };
     Some(hit.0 == HTCAPTION as isize)
+}
+
+// For the self-check.
+pub fn minimize(on: bool) {
+    if let Some(parent) = inside(|inside| inside.parent) {
+        let _ = unsafe { ShowWindow(parent, if on { SW_SHOWMINNOACTIVE } else { SW_SHOWNOACTIVATE }) };
+    }
 }
 
 // Whose the mouse is at a point of the window: Bombers' own, or the game's.

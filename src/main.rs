@@ -22,6 +22,7 @@ use windows::Win32::Graphics::Dwm::{
 };
 
 use crate::desk::{Desk, RIM, Ready};
+use crate::play::Folders;
 use crate::studio::Studio;
 
 const SIZE: (f32, f32) = (1230.0, 737.0);
@@ -38,8 +39,18 @@ fn here() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn games() -> PathBuf {
-    here().join("../../../../game-vibes-kit/games")
+fn folders() -> anyhow::Result<Folders> {
+    let find = |folder: &str| {
+        let folder = std::path::absolute(here().join(folder))?;
+        anyhow::ensure!(folder.is_dir(), "there is no {}", folder.display());
+        Ok(folder)
+    };
+    Ok(Folders {
+        games: find("../../../../game-vibes-kit/games")?,
+        town: find("town")?,
+        fuse: find("../games/engines/3d/assets")?,
+        saves: saves(),
+    })
 }
 
 // The self-check stays quiet, leaves the keyboard where it is, and has a Home of its own.
@@ -72,9 +83,9 @@ fn open(cx: &mut App) {
 }
 
 fn open_window(ready: Ready, cx: &mut App) -> anyhow::Result<()> {
-    let games = std::path::absolute(games())?;
-    anyhow::ensure!(games.is_dir(), "no games in {}", games.display());
+    let folders = folders()?;
     let checking = is_checking();
+    let usual = WindowOptions::default();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(SIZE.0), px(SIZE.1)), cx))),
         titlebar: Some(TitlebarOptions {
@@ -84,13 +95,15 @@ fn open_window(ready: Ready, cx: &mut App) -> anyhow::Result<()> {
         }),
         window_min_size: Some(size(px(720.), px(480.))),
         focus: !checking,
-        ..Default::default()
+        // A window that isn't in front draws less often. The self-check never is, and measures.
+        inactive_frame_interval: usual.inactive_frame_interval.filter(|_| !checking),
+        ..usual
     };
     cx.open_window(options, move |window, cx| {
         let hwnd = handle_of(window).expect("the window has a handle");
         square_corners(hwnd);
         let (tell, news) = unbounded();
-        play::start(hwnd, RIM, games, saves(), checking, tell).expect("the web view's window opens");
+        play::start(hwnd, RIM, folders, checking, tell).expect("the web views' windows open");
         let carried = drops::start(hwnd).expect("the window takes drops");
         let desk = cx.new(|cx| Desk::new(ready, news, carried, cx));
         desk.read(cx).focus.clone().focus(window, cx);

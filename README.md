@@ -26,13 +26,23 @@ which is flat with a drawn border. Glass goes from matte to clear, and from clea
 [Omarchy](https://omarchy.org)'s themes are built in. To add another, put its folder, with the `colors.toml` in it, in `saves/themes/`. A
 `happy-mask.toml` beside that can say what it is made of, as in `themes/glass/`. Nothing in a theme is run.
 
+The cube in the bar shows Home in 3D: a desk, a television and a record player on floating tiles, with a clock and a calendar that show the
+real time and date. Drag to turn it, scroll to come closer, and click a thing to open what it stands for. It is a page, in `town/`, made with Fuse,
+Bombers' games engine, which it looks for in `../games/engines/3d` and which isn't in this repo. It draws only while something moves.
+
+Its models are made by a script, `town/models.py`, in Blender 5.3:
+
+```
+blender -b --factory-startup --python town/models.py -- town/town.glb
+```
+
 In a game, touch the top edge for the bar, or press F10 to go between the game and the panes.
 
 ```
 cargo run --release --features pictures -- --check
 ```
 
-tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, `--check-glass` tries glass, and each saves what it drew in `shots/`.
+tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, `--check-glass` tries glass, `--check-town` tries Home in 3D and says how smooth it is, and each saves what it drew in `shots/`.
 
 ## Good to know
 

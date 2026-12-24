@@ -1,4 +1,4 @@
-// `happy-mask.exe --check` tries the swap by itself, `--check-panes` the panes, `--check-home` Home, `--check-looks` the two looks, `--check-themes` the themes, `--check-glass` glass, and then the window closes.
+// `happy-mask.exe --check` tries the swap by itself, `--check-panes` the panes, `--check-home` Home, `--check-looks` the two looks, `--check-themes` the themes, `--check-glass` glass, `--check-town` Home in 3D, and then the window closes.
 // The real mouse and keys are left alone.
 
 use std::path::Path;
@@ -8,6 +8,7 @@ use gpui::{App, AsyncWindowContext, Entity, Keystroke, Window};
 
 use crate::board::{Cut, Look, Print, Side, Source, Spot, Style, What};
 use crate::desk::Desk;
+use crate::desk::town::Part;
 #[cfg(feature = "pictures")]
 use crate::drops::by_hand::{self, Step};
 use crate::play::{self, Mouse, Order};
@@ -49,6 +50,7 @@ pub fn run(desk: Entity<Desk>, window: &mut Window, cx: &mut App) {
                 "--check-looks" => check.looks().await,
                 "--check-themes" => check.themes().await,
                 "--check-glass" => check.glass().await,
+                "--check-town" => check.town().await,
                 _ => check.swap().await,
             };
             if let Err(error) = done {
@@ -297,6 +299,172 @@ impl Check<'_> {
         self.ask(|desk, cx| desk.swap(cx))?;
         self.wait(6000).await;
         self.picture("g10-over-a-game")?;
+        Ok(())
+    }
+
+    // The window, and beside it what is under it.
+    async fn both(&mut self, name: &str) -> anyhow::Result<()> {
+        self.picture(name)?;
+        play::order(Order::PictureTown(shots().join(format!("{name}-town.png"))));
+        self.wait(500).await;
+        Ok(())
+    }
+
+    fn paced(&mut self, what: &str) -> anyhow::Result<()> {
+        let (paces, (_, mut frames)) = self.ask(|desk, _| (std::mem::take(&mut desk.town.paces), desk.frames()))?;
+        for pace in paces {
+            eprintln!("[test] {what}, the town: {pace}");
+        }
+        frames.sort_by(f32::total_cmp);
+        if frames.len() > 60 {
+            let at = |share: f32| frames[((frames.len() - 1) as f32 * share) as usize];
+            let many = frames.len() as f32 * 1000.0 / frames.iter().sum::<f32>();
+            let (middle, most, longest) = (at(0.5), at(0.95), at(1.0));
+            eprintln!("[test] {what}, the window: {many:.0} a second, middle {middle:.1} ms, 95% within {most:.1}, longest {longest:.1}");
+        }
+        Ok(())
+    }
+
+    // Turns it with the mouse held, for that long.
+    async fn turn(&mut self, from: (f32, f32), steps: usize) {
+        for step in 0..steps {
+            let x = from.0 + 160.0 * (step as f32 * 0.02).sin();
+            play::order(Order::Mouse(Mouse::Drag, x, from.1));
+            self.wait(6).await;
+        }
+    }
+
+    // Always something moving, for the time it takes to measure it.
+    async fn panes_come_and_go(&mut self, turning: Option<(f32, f32)>) -> anyhow::Result<()> {
+        let first = self.ask(|desk, _| desk.panes().len())?;
+        for step in 0..12 {
+            if step < 3 {
+                let screen = [Screen::Moods, Screen::Weather, Screen::Notebook][step];
+                self.ask(|desk, cx| desk.open(screen, None, cx))?;
+            } else if step < 9 {
+                let last = self.ask(|desk, _| desk.panes().last().map(|pane| pane.0))?.unwrap_or_default();
+                self.ask(|desk, cx| desk.expand(last, cx))?;
+            } else if let Some((last, ..)) = self.ask(|desk, _| desk.panes().split_off(first).pop())? {
+                self.ask(|desk, cx| desk.close(last, cx))?;
+            }
+            match turning {
+                Some(from) => self.turn(from, 50).await,
+                None => self.wait(420).await,
+            }
+        }
+        Ok(())
+    }
+
+    async fn point_at(&mut self, part: Part) -> anyhow::Result<(f32, f32)> {
+        let (w, h) = self.cx.update(|window, _| (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height)))?;
+        // From the middle outwards.
+        let mut spots: Vec<_> = (0..200).map(|nth| (w * (0.27 + 0.5 * (nth % 20) as f32 / 20.0), h * (0.14 + 0.7 * (nth / 20) as f32 / 10.0))).collect();
+        spots.sort_by(|a, b| (a.0 - w / 2.0).hypot(a.1 - h / 2.0).total_cmp(&(b.0 - w / 2.0).hypot(b.1 - h / 2.0)));
+        for (x, y) in spots {
+            play::order(Order::Mouse(Mouse::Move, x, y));
+            self.wait(45).await;
+            if self.ask(|desk, _| desk.over_in_town())? == Some(part) {
+                self.wait(250).await;
+                return Ok((x, y));
+            }
+        }
+        anyhow::bail!("{part:?} is nowhere")
+    }
+
+    async fn town(&mut self) -> anyhow::Result<()> {
+        std::fs::create_dir_all(shots())?;
+        self.wait(900).await;
+        eprintln!("[test] flat, left alone");
+        self.wait(5000).await;
+        let before = self.ask(|desk, _| format!("{:?}", desk.things()))?;
+        self.ask(|desk, _| desk.frames())?;
+        self.panes_come_and_go(None).await?;
+        self.paced("flat, with panes moving")?;
+        self.ask(|desk, cx| desk.change_view(cx))?;
+        self.until("Home in 3D is there", 8000, Desk::town_is_there).await?;
+        self.until("and it rests", 4000, |desk| desk.town.rests).await?;
+        self.both("w1-town").await?;
+        eprintln!("[test] left alone");
+        self.paced("coming")?;
+        self.wait(12_000).await;
+        let frames = self.ask(|desk, _| (desk.frames().0, desk.town.rests))?;
+        self.tell(&format!("left alone for ten seconds, the window drew {} times and the town rests", frames.0), frames.0 < 5 && frames.1);
+        eprintln!("[test] turning");
+
+        play::order(Order::Mouse(Mouse::Press, 610.0, 660.0));
+        self.turn((610.0, 660.0), 450).await;
+        self.both("w2-turned").await?;
+        play::order(Order::Mouse(Mouse::Release, 610.0, 660.0));
+        self.paced("turning")?;
+        let panes = self.ask(|desk, _| desk.panes().len())?;
+        self.tell("turning it opens nothing", panes == 0);
+
+        let at = self.point_at(Part::Calendar).await?;
+        self.both("w3-named").await?;
+        self.click(at).await;
+        let (x, y) = (self.where_is(Screen::Calendar)?.x, 600.0);
+        self.tell("a click on the calendar opened it, beside the town", x > 400.0);
+        self.until("the town moved over and rests", 3000, |desk| desk.town.rests).await?;
+        self.both("w4-open").await?;
+        self.paced("opening")?;
+
+        eprintln!("[test] turning with panes moving");
+        play::order(Order::Mouse(Mouse::Press, 260.0, y));
+        self.panes_come_and_go(Some((260.0, y))).await?;
+        self.paced("turning with panes moving")?;
+        self.ask(|desk, cx| desk.open(Screen::Moods, None, cx))?;
+        self.turn((260.0, y), 20).await;
+        self.both("w5-moving").await?;
+        play::order(Order::Mouse(Mouse::Release, 260.0, y));
+        let last = self.ask(|desk, _| desk.panes().last().map(|pane| pane.0))?.unwrap_or_default();
+        self.ask(|desk, cx| desk.close(last, cx))?;
+        self.wait(600).await;
+
+        let calendar = self.ask(|desk, _| desk.panes().first().map(|pane| pane.0))?.unwrap_or_default();
+        self.ask(|desk, cx| desk.expand(calendar, cx))?;
+        self.wait(900).await;
+        play::order(Order::TellTown(r#"{"wheel":-200}"#.into()));
+        self.wait(300).await;
+        let rests = self.ask(|desk, _| desk.town.rests)?;
+        self.tell("under a pane that fills the window it rests, whatever happens to it", rests);
+        self.picture("w6-expanded")?;
+        self.ask(|desk, cx| desk.close(calendar, cx))?;
+        self.wait(1200).await;
+
+        play::minimize(true);
+        eprintln!("[test] minimized");
+        self.wait(9_000).await;
+        play::minimize(false);
+        self.wait(1200).await;
+        let rests = self.ask(|desk, _| desk.town.rests)?;
+        self.tell("it comes back from being minimized, and rests", rests);
+        self.both("w7-back").await?;
+
+        // Glass has nothing to bend here, but must never be see-through.
+        self.ask(|desk, cx| desk.choose_theme(None, Some("glass".into()), cx))?;
+        self.ask(|desk, cx| desk.open(Screen::Calendar, None, cx))?;
+        self.wait(1500).await;
+        self.both("w9-glass").await?;
+        let last = self.ask(|desk, _| desk.panes().last().map(|pane| pane.0))?.unwrap_or_default();
+        self.ask(|desk, cx| desk.close(last, cx))?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("happy-mask".into()), cx))?;
+        self.wait(1200).await;
+
+        let at = self.point_at(Part::Television).await?;
+        self.click(at).await;
+        self.until("the television opens the game", 8000, Desk::is_in_game).await?;
+        self.ask(|desk, cx| desk.swap(cx))?;
+        self.until("and back comes the town", 3000, |desk| desk.is_home() && desk.town_is_there()).await?;
+        self.ask(|desk, cx| desk.swap(cx))?;
+        self.until("the game goes on", 3000, Desk::is_in_game).await?;
+        self.ask(|desk, cx| desk.back(true, cx))?;
+        self.until("and ends", 3000, |desk| desk.is_home() && desk.town_is_there()).await?;
+        self.ask(|desk, cx| desk.change_view(cx))?;
+        self.until("Home is flat again", 2000, Desk::town_is_gone).await?;
+        self.wait(200).await;
+        self.picture("w8-flat")?;
+        let after = self.ask(|desk, _| format!("{:?}", desk.things()))?;
+        self.tell("and nothing on it has changed", before == after);
         Ok(())
     }
 

@@ -865,7 +865,7 @@ impl Desk {
             }
             self.follow_picks();
         } else if self.hand.is_some() {
-            self.drop_it(false, cx);
+            self.drop_it((0.0, 0.0), false, cx);
         } else if self.home.writing.is_some() {
             self.stop_writing(cx);
         } else if self.home.shelf.on {

@@ -11,8 +11,13 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Made {
     #[default]
+    #[serde(alias = "solid")]
     Solid,
+    // It shows what is behind it, bent or frosted. It is never plain see-through.
+    #[serde(alias = "glass")]
+    Glass,
     // Flat, with a drawn border.
+    #[serde(alias = "terminal")]
     Terminal,
 }
 
@@ -68,6 +73,11 @@ pub struct Worn {
     pub gap: f32,
     // How much of a shadow things cast.
     pub casts: f32,
+    // How much things are glass and how frosted that is, from 0 to 1.
+    pub glass: f32,
+    pub frost: f32,
+    // As dark and as light as glass may get for its words to be read.
+    pub reads: (f32, f32),
     pub font: Font,
 }
 
@@ -81,6 +91,9 @@ impl Worn {
             border: mix(self.border, to.border),
             gap: mix(self.gap, to.gap),
             casts: mix(self.casts, to.casts),
+            glass: mix(self.glass, to.glass),
+            frost: mix(self.frost, to.frost),
+            reads: (mix(self.reads.0, to.reads.0), mix(self.reads.1, to.reads.1)),
             font: to.font,
         }
     }
@@ -105,10 +118,35 @@ pub struct Palette {
     pub magenta: Rgba,
 }
 
+// A theme of ours can also say what things are made of, in a `happy-mask.toml`. Omarchy has nothing for that.
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct Says {
+    pub made: Made,
+    #[serde(default)]
+    glass: f32,
+    #[serde(default)]
+    frost: f32,
+}
+
+impl Says {
+    // From 0 to 1.
+    pub fn glass(&self) -> f32 {
+        (self.glass / 100.0).clamp(0.0, 1.0)
+    }
+
+    pub fn frost(&self) -> f32 {
+        (self.frost / 100.0).clamp(0.0, 1.0)
+    }
+}
+
+#[derive(Clone)]
 pub struct Theme {
     pub id: String,
     pub palette: Palette,
+    pub says: Option<Says>,
 }
+
+const LIT_GLASS: f32 = 0.14;
 
 // The look Happy Mask came with. In it every app has a paper of its own.
 pub const FIRST: &str = "happy-mask";
@@ -119,8 +157,14 @@ macro_rules! built_in {
     };
 }
 
+// The two that are there to show glass.
+const GLASSY: &[(&str, &str)] = &[
+    ("glass", include_str!("../themes/glass/happy-mask.toml")),
+    ("acrylic", include_str!("../themes/acrylic/happy-mask.toml")),
+];
+
 built_in!(
-    "happy-mask", "afterglow", "anduril-bluechip", "catppuccin", "catppuccin-latte", "ethereal", "everforest", "flexoki-light", "gruvbox",
+    "happy-mask", "glass", "acrylic", "afterglow", "anduril-bluechip", "catppuccin", "catppuccin-latte", "ethereal", "everforest", "flexoki-light", "gruvbox",
     "hackerman", "jade-horse", "kanagawa", "last-horizon", "lumon", "lupine", "matte-black", "miasma", "nord", "ristretto", "rose-pine",
     "solitude", "starship", "tokyo-night", "vantablack", "white",
 );
@@ -142,9 +186,12 @@ impl Theme {
     // The built-in ones, then those the user put in the folder. One of the same name takes the built-in one's place.
     pub fn all(folder: &Path) -> Vec<Theme> {
         let mut all: Vec<Theme> = Vec::new();
-        let mut add = |id: &str, palette: anyhow::Result<Palette>| match palette {
+        let mut add = |id: &str, palette: anyhow::Result<Palette>, says: Option<&str>| match palette {
             Ok(palette) => {
-                let theme = Theme { id: id.into(), palette };
+                let says = says.and_then(|text| {
+                    toml::from_str(text).inspect_err(|error| eprintln!("what the theme {id} is made of could not be read: {error}")).ok()
+                });
+                let theme = Theme { id: id.into(), palette, says };
                 match all.iter_mut().find(|known| known.id == id) {
                     Some(known) => *known = theme,
                     None => all.push(theme),
@@ -153,17 +200,18 @@ impl Theme {
             Err(error) => eprintln!("the theme {id} could not be read: {error}"),
         };
         for (id, text) in BUILT_IN {
-            add(id, Palette::read(text));
+            add(id, Palette::read(text), GLASSY.iter().find(|(known, _)| known == id).map(|(_, says)| *says));
         }
         let folders = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
         let mut folders: Vec<_> = folders.filter(|path| path.is_dir()).collect();
         folders.sort();
         for folder in folders {
             let id = folder.file_name().unwrap_or_default().to_string_lossy();
+            let says = std::fs::read_to_string(folder.join("happy-mask.toml")).ok();
             if let Ok(text) = std::fs::read_to_string(folder.join("colors.toml")) {
-                add(&id, Palette::read(&text));
+                add(&id, Palette::read(&text), says.as_deref());
             } else if let Ok(text) = std::fs::read_to_string(folder.join("alacritty.toml")) {
-                add(&id, Palette::read_alacritty(&text));
+                add(&id, Palette::read_alacritty(&text), says.as_deref());
             }
         }
         all
@@ -224,12 +272,31 @@ impl Palette {
         })
     }
 
+    // As dark and as light as glass may get, so that words can be read on it, and on a lit key on it.
+    pub fn reads(&self) -> (f32, f32) {
+        let ink = self.foreground;
+        let greys = (0..=200).map(|step| grey(step as f32 / 200.0));
+        let mut fits = greys.filter(|grey| contrast(ink, *grey) >= 4.7 && contrast(ink, blend(*grey, ink, LIT_GLASS)) >= 4.7);
+        if light(ink) > light(self.background) {
+            (0.0, fits.next_back().map_or(0.0, light))
+        } else {
+            (fits.next().map_or(1.0, light), 1.0)
+        }
+    }
+
+    // The glass its words are hardest to read on.
+    fn hardest(&self) -> Rgba {
+        let (darkest, lightest) = self.reads();
+        let shade = |light: f32| if light <= 0.0031308 { light * 12.92 } else { 1.055 * light.powf(1.0 / 2.4) - 0.055 };
+        grey(shade(if darkest > 0.0 { darkest } else { lightest }))
+    }
+
     pub fn colours(&self, made: Made) -> Colours {
         let flat = made == Made::Terminal;
         let item = if flat { self.background } else { apart(self.lighter_background, self.background, self.foreground, 1.1) };
         let on = self.lit(item);
         let hover = blend(item, on, 0.55);
-        Colours {
+        let colours = Colours {
             plate: self.background,
             item,
             item_in_use: if flat { item } else { hover },
@@ -246,6 +313,18 @@ impl Palette {
             marker: faint(self.accent, 0.3),
             grip: faint(blend(self.accent, rgb(0xFFFFFF), 0.8), 0.85),
             selected: faint(self.accent, 0.4),
+        };
+        if made != Made::Glass {
+            return colours;
+        }
+        // A key is a lighter patch of the glass it is on.
+        Colours {
+            ink_soft: apart(self.dark_foreground, self.hardest(), self.foreground, 4.5),
+            hover: faint(self.foreground, 0.08),
+            on: faint(self.foreground, LIT_GLASS),
+            well: faint(self.foreground, 0.07),
+            edge_in_use: faint(self.accent, 0.8),
+            ..colours
         }
     }
 
@@ -256,8 +335,8 @@ impl Palette {
         let [red, orange, yellow, green, blue, magenta] = self.hues();
         let card = match made {
             Made::Terminal => paper,
-            Made::Solid if self.is_light => blend(paper, rgb(0xFFFFFF), 0.6),
-            Made::Solid => blend(paper, apart(self.lighter_background, paper, self.foreground, 1.1), 0.6),
+            _ if self.is_light => blend(paper, rgb(0xFFFFFF), 0.6),
+            _ => blend(paper, apart(self.lighter_background, paper, self.foreground, 1.1), 0.6),
         };
         let soft = [paper, card, tint].into_iter().fold(self.dark_foreground, |soft, on| apart(soft, on, self.foreground, 4.5));
         Sheet {
@@ -312,12 +391,18 @@ pub fn faint(colour: Rgba, shows: f32) -> Rgba {
     Rgba { a: colour.a * shows, ..colour }
 }
 
+// How light a colour is to the eye, from 0 to 1.
+fn light(colour: Rgba) -> f32 {
+    let part = |part: f32| if part <= 0.04045 { part / 12.92 } else { ((part + 0.055) / 1.055).powf(2.4) };
+    0.2126 * part(colour.r) + 0.7152 * part(colour.g) + 0.0722 * part(colour.b)
+}
+
+fn grey(light: f32) -> Rgba {
+    Rgba { r: light, g: light, b: light, a: 1.0 }
+}
+
 // How far apart two colours are to the eye, as the web's rules for readable text count it: 1 is the same, 21 black on white.
 fn contrast(a: Rgba, b: Rgba) -> f32 {
-    let light = |colour: Rgba| {
-        let part = |part: f32| if part <= 0.04045 { part / 12.92 } else { ((part + 0.055) / 1.055).powf(2.4) };
-        0.2126 * part(colour.r) + 0.7152 * part(colour.g) + 0.0722 * part(colour.b)
-    };
     let (a, b) = (light(a), light(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
@@ -347,20 +432,25 @@ mod tests {
         let all = Theme::all(Path::new("no such folder"));
         assert_eq!(all.len(), BUILT_IN.len());
         for theme in all {
-            for made in [Made::Solid, Made::Terminal] {
+            for made in [Made::Solid, Made::Glass, Made::Terminal] {
                 let (window, app) = (theme.palette.colours(made), theme.palette.sheet(made));
                 let told = |what: &str, ink: Rgba, on: Rgba, least: f32| {
                     let is = contrast(ink, on);
                     assert!(is >= least, "{} {made:?}, {what}: {is:.2}", theme.id);
                 };
-                for (what, on) in [("a bar", window.item), ("a key under the mouse", window.hover), ("a lit key", window.on), ("a well", window.well)] {
+                // On glass its keys are a lighter patch of the glass, which is itself as hard to read on as it can get.
+                let bar = if made == Made::Glass { theme.palette.hardest() } else { window.item };
+                let over = |colour: Rgba| blend(bar, Rgba { a: 1.0, ..colour }, colour.a);
+                for (what, on) in [("a bar", bar), ("a key under the mouse", over(window.hover)), ("a lit key", over(window.on)), ("a well", over(window.well))] {
                     told(what, window.ink, on, 4.5);
                 }
-                told("what is said softly", window.ink_soft, window.item, 4.5);
-                told("a lit key on its bar", window.on, window.item, 1.1);
-                told("a key under the mouse on its bar", window.hover, window.item, 1.04);
+                told("what is said softly", window.ink_soft, bar, 4.5);
+                told("a lit key on its bar", over(window.on), bar, 1.1);
+                told("a key under the mouse on its bar", over(window.hover), bar, 1.04);
                 told("the accent's own words", ink_on(window.accent), window.accent, 4.5);
-                told("the accent on a bar", window.accent, window.item, 2.6);
+                if made != Made::Glass {
+                    told("the accent on a bar", window.accent, window.item, 2.6);
+                }
                 for (what, on) in [("paper", app.top), ("a card", app.card), ("a tint", app.tint)] {
                     told(what, app.ink, on, 4.5);
                     told(what, app.soft, on, 4.4);
@@ -373,6 +463,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_theme_can_say_what_things_are_made_of() {
+        let all = Theme::all(Path::new("no such folder"));
+        let says = |id: &str| all.iter().find(|theme| theme.id == id).unwrap().says;
+        let (glass, acrylic) = (says("glass").unwrap(), says("acrylic").unwrap());
+        assert_eq!((glass.made, acrylic.made), (Made::Glass, Made::Glass));
+        assert!(glass.glass() > acrylic.glass() && glass.frost() < 0.1 && acrylic.frost() > 0.7);
+        assert!(says("nord").is_none());
     }
 
     #[test]
@@ -390,7 +490,7 @@ mod tests {
 
     #[test]
     fn a_theme_has_a_name_to_show() {
-        let theme = Theme { id: "tokyo-night".into(), palette: Palette::read(BUILT_IN[0].1).unwrap() };
+        let theme = Theme { id: "tokyo-night".into(), palette: Palette::read(BUILT_IN[0].1).unwrap(), says: None };
         assert_eq!(theme.name(), "Tokyo Night");
     }
 }

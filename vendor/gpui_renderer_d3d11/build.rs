@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const SHADER_MODULES: [&str; 8] = [
+const SHADER_MODULES: [&str; 10] = [
     "quad",
     "opaque_quad",
     "shadow",
@@ -14,7 +14,14 @@ const SHADER_MODULES: [&str; 8] = [
     "monochrome_sprite",
     "subpixel_sprite",
     "polychrome_sprite",
+    "glass",
+    "glass_smear",
 ];
+
+/// The file a module is written in.
+fn shader_source(module: &str) -> &'static str {
+    if module.starts_with("glass") { "src/glass.hlsl" } else { "src/shaders.hlsl" }
+}
 
 /// Pairs of (entry point suffix, compiled file suffix).
 const SHADER_STAGES: [(&str, &str); 2] = [("vertex", "vs"), ("fragment", "ps")];
@@ -32,6 +39,7 @@ fn shader_object_name(module: &str, file_suffix: &str) -> String {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/shaders.hlsl");
+    println!("cargo:rerun-if-changed=src/glass.hlsl");
     println!("cargo:rerun-if-env-changed=GPUI_FXC_PATH");
     println!("cargo:rerun-if-env-changed=GPUI_SHADERS_DIR");
 
@@ -98,8 +106,7 @@ mod shader_compilation {
     };
 
     pub fn compile_shaders(out_dir: &Path, debug_assertions: bool) {
-        let shader_path =
-            PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("src/shaders.hlsl");
+        let sources = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
         let fxc_path = find_fxc_compiler();
 
         let optimization_flags: &[&str] = if debug_assertions {
@@ -109,6 +116,7 @@ mod shader_compilation {
         };
 
         for module in super::SHADER_MODULES {
+            let shader_path = sources.join(super::shader_source(module));
             for (entry_point_suffix, file_suffix) in super::SHADER_STAGES {
                 let entry_point = format!("{module}_{entry_point_suffix}");
                 let profile = format!("{file_suffix}_4_1");

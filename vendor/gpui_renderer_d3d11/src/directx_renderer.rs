@@ -66,9 +66,10 @@ use windows::{
 use crate::FontRenderingParams;
 use crate::directx_atlas::DirectXAtlas;
 use crate::directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
+use crate::glass::{Glass, GlassPipeline, Target};
 use crate::directx_renderer::shader_resources::{ShaderModule, ShaderStage, shader_bytes};
 
-const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
+pub(crate) const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
 
 /// Renders GPUI scenes into a window using Direct3D 11.
@@ -82,6 +83,8 @@ pub struct D3D11Renderer {
     direct_composition: Option<DirectComposition>,
     font_rendering_params: FontRenderingParams,
     invalidate_devices: Arc<AtomicBool>,
+    /// Made the first time a scene has glass in it, and again for another size.
+    glass: Option<GlassPipeline>,
 
     width: u32,
     height: u32,
@@ -232,6 +235,7 @@ impl D3D11Renderer {
             direct_composition,
             font_rendering_params,
             invalidate_devices,
+            glass: None,
             width: 1,
             height: 1,
             skip_draws: false,
@@ -243,7 +247,7 @@ impl D3D11Renderer {
         self.atlas.clone()
     }
 
-    fn pre_draw(&self, clear_color: &[f32; 4], depth_scale: f32) -> Result<()> {
+    fn pre_draw(&self, clear_color: &[f32; 4], depth_scale: f32, has_glass: bool) -> Result<()> {
         let resources = self.resources.as_ref().expect("resources missing");
         let device_context = &self
             .devices
@@ -266,7 +270,8 @@ impl D3D11Renderer {
                 subpixel_enhanced_contrast,
                 is_bgr: is_bgr as u32,
                 depth_scale,
-                _pad: [0; 2],
+                glass_scale: if has_glass { crate::glass::scale_of(self.hwnd) } else { 0.0 },
+                _pad: 0,
             }],
         )?;
         unsafe {
@@ -350,6 +355,7 @@ impl D3D11Renderer {
             }
 
             self.direct_composition.take();
+            self.glass.take();
             self.devices.take();
         }
 
@@ -421,12 +427,14 @@ impl D3D11Renderer {
         background_appearance: WindowBackgroundAppearance,
     ) -> Result<()> {
         let depth_scale = quad_depth_scale(scene.quads.len());
+        let has_glass = scene.quads.iter().any(|quad| Glass::of(quad).is_some());
         self.pre_draw(
             &match background_appearance {
                 WindowBackgroundAppearance::Opaque => [1.0f32; 4],
                 _ => [0.0f32; 4],
             },
             depth_scale,
+            has_glass,
         )?;
         self.upload_scene_buffers(scene)?;
 
@@ -436,7 +444,8 @@ impl D3D11Renderer {
             .and_then(|devices| devices.annotation.clone())
             .filter(|annotation| unsafe { annotation.GetStatus().as_bool() });
 
-        if !scene.quads.is_empty() {
+        // Drawn ahead of everything, they would be seen through the glass they lie on.
+        if !scene.quads.is_empty() && !has_glass {
             let _annotation = annotation.as_ref().map(|annotation| {
                 Annotation::new(
                     annotation,
@@ -466,7 +475,11 @@ impl D3D11Renderer {
                 PrimitiveBatch::Shadows(range) => self.draw_shadows(range.start, range.len()),
                 PrimitiveBatch::Quads(range) => {
                     quad_cursor += range.len() as u32;
-                    self.draw_quads(range.start, range.len())
+                    if has_glass {
+                        self.draw_quads_and_glass(&scene.quads, range)
+                    } else {
+                        self.draw_quads(range.start, range.len())
+                    }
                 }
                 PrimitiveBatch::Paths(range) => {
                     let tiles_start = path_tile_cursor;
@@ -788,6 +801,36 @@ impl D3D11Renderer {
             start as u32,
             len as u32,
         )
+    }
+
+    fn draw_quads_and_glass(&mut self, quads: &[Quad], range: Range<usize>) -> Result<()> {
+        let mut from = range.start;
+        for at in range.clone() {
+            let Some(glass) = Glass::of(&quads[at]) else { continue };
+            self.draw_quads(from, at - from)?;
+            from = at + 1;
+            let devices = self.devices.as_ref().context("devices missing")?;
+            let resources = self.resources.as_ref().context("resources missing")?;
+            let pipeline = match self.glass.take() {
+                Some(pipeline) if pipeline.fits(self.width, self.height) => pipeline,
+                _ => GlassPipeline::new(&devices.device, self.width, self.height).context("Creating glass")?,
+            };
+            let pipeline = self.glass.insert(pipeline);
+            pipeline.draw(
+                &devices.device_context,
+                &Target {
+                    texture: resources.render_target.as_ref().context("render target missing")?,
+                    view: &resources.render_target_view,
+                    depth: resources.depth_stencil_view.as_ref(),
+                    viewport: resources.viewport,
+                    sampler: &self.globals.sampler,
+                    hwnd: self.hwnd,
+                },
+                &quads[at],
+                &glass,
+            )?;
+        }
+        self.draw_quads(from, range.end - from)
     }
 
     fn draw_paths(&mut self, tile_range: Range<usize>) -> Result<()> {
@@ -1142,7 +1185,8 @@ struct GlobalParams {
     subpixel_enhanced_contrast: f32,
     is_bgr: u32,
     depth_scale: f32,
-    _pad: [u32; 2],
+    glass_scale: f32,
+    _pad: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1552,7 +1596,7 @@ fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceCont
 
 // https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_blend_desc
 #[inline]
-fn create_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
+pub(crate) fn create_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
     let mut desc = D3D11_BLEND_DESC::default();
     desc.RenderTarget[0].BlendEnable = true.into();
     desc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
@@ -1570,7 +1614,7 @@ fn create_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
 }
 
 #[inline]
-fn create_opaque_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
+pub(crate) fn create_opaque_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
     let mut desc = D3D11_BLEND_DESC::default();
     desc.RenderTarget[0].BlendEnable = false.into();
     desc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
@@ -1637,7 +1681,7 @@ fn create_blend_state_for_subpixel_rendering(device: &ID3D11Device) -> Result<ID
 }
 
 #[inline]
-fn create_vertex_shader(device: &ID3D11Device, bytes: &[u8]) -> Result<ID3D11VertexShader> {
+pub(crate) fn create_vertex_shader(device: &ID3D11Device, bytes: &[u8]) -> Result<ID3D11VertexShader> {
     unsafe {
         let mut shader = None;
         device.CreateVertexShader(bytes, None, Some(&mut shader))?;
@@ -1646,7 +1690,7 @@ fn create_vertex_shader(device: &ID3D11Device, bytes: &[u8]) -> Result<ID3D11Ver
 }
 
 #[inline]
-fn create_fragment_shader(device: &ID3D11Device, bytes: &[u8]) -> Result<ID3D11PixelShader> {
+pub(crate) fn create_fragment_shader(device: &ID3D11Device, bytes: &[u8]) -> Result<ID3D11PixelShader> {
     unsafe {
         let mut shader = None;
         device.CreatePixelShader(bytes, None, Some(&mut shader))?;
@@ -1655,7 +1699,7 @@ fn create_fragment_shader(device: &ID3D11Device, bytes: &[u8]) -> Result<ID3D11P
 }
 
 #[inline]
-fn create_constant_buffer<T>(device: &ID3D11Device) -> Result<Option<ID3D11Buffer>> {
+pub(crate) fn create_constant_buffer<T>(device: &ID3D11Device) -> Result<Option<ID3D11Buffer>> {
     const { assert!(std::mem::size_of::<T>() != 0 && std::mem::size_of::<T>().is_multiple_of(16)) };
     let desc = D3D11_BUFFER_DESC {
         ByteWidth: std::mem::size_of::<T>() as u32,
@@ -1705,7 +1749,7 @@ fn create_buffer_view(
 }
 
 #[inline]
-fn update_buffer<T>(
+pub(crate) fn update_buffer<T>(
     device_context: &ID3D11DeviceContext,
     buffer: &ID3D11Buffer,
     data: &[T],
@@ -1780,6 +1824,8 @@ pub(crate) mod shader_resources {
         MonochromeSprite,
         SubpixelSprite,
         PolychromeSprite,
+        Glass,
+        GlassSmear,
     }
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1824,6 +1870,10 @@ pub(crate) mod shader_resources {
             (ShaderModule::PolychromeSprite, ShaderStage::Fragment) => {
                 compiled_shader!("polychrome_sprite_ps")
             }
+            (ShaderModule::Glass, ShaderStage::Vertex) => compiled_shader!("glass_vs"),
+            (ShaderModule::Glass, ShaderStage::Fragment) => compiled_shader!("glass_ps"),
+            (ShaderModule::GlassSmear, ShaderStage::Vertex) => compiled_shader!("glass_smear_vs"),
+            (ShaderModule::GlassSmear, ShaderStage::Fragment) => compiled_shader!("glass_smear_ps"),
         };
         // The build script emits empty placeholders when it cannot run fxc.exe.
         anyhow::ensure!(

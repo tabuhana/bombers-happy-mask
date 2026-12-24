@@ -170,8 +170,8 @@ impl Screen {
         }
     }
 
-    // The whole screen, laid out for the size of its pane.
-    pub fn full(self, pane: u32, w: f32, h: f32, said: &Said, cx: &mut Context<Desk>) -> AnyElement {
+    // The whole screen, laid out for the size of its pane, and for what the pane keeps free above it.
+    pub fn full(self, pane: u32, (w, h, above): (f32, f32, f32), said: &Said, cx: &mut Context<Desk>) -> AnyElement {
         match self {
             Screen::Gifts => notes::gifts(pane, w, said, cx),
             Screen::Piranesi => notes::piranesi(w),
@@ -179,7 +179,7 @@ impl Screen {
             Screen::Weather => weather::full(w, h),
             Screen::Moods => moods::full(pane, w, h, said, cx),
             Screen::Calendar => calendar::full(w, h),
-            Screen::Notebook => notebook::full(pane, w, h, said, cx),
+            Screen::Notebook => notebook::full(pane, (w, h, above), said, cx),
         }
     }
 }

@@ -19,6 +19,7 @@ use crate::play::{self, News, Order};
 use crate::screens::{Said, Screen, choose};
 use crate::settings::Settings;
 use crate::theme::faint;
+use gpui_renderer_d3d11::Glass;
 use crate::tree::{Aim, Along, Rect, Side, Tree, way_to_split};
 
 use dress::Dress;
@@ -57,7 +58,6 @@ const BAR_OUTSIDE: f32 = RIM + UNDER_BAR;
 const INSET: f32 = 8.0;
 
 // Panes and widgets are the window over again, smaller: a thin frame, and a bar of their own that floats inside and stays.
-const FRAME_RIM: f32 = 4.0;
 const STRIP_AIR: f32 = 4.0;
 const STRIP: f32 = 30.0;
 
@@ -851,7 +851,7 @@ impl Desk {
 
     fn widget_in_its_theme(&self, id: u32, screen: Screen, at: Rect, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let out = self.strips_outside.now();
-        let face = div().size_full().pt(px(under_strip(out))).children(screen.face(&self.said, at.h - (STRIP_AIR + STRIP) - FRAME_RIM * 2.0));
+        let face = div().size_full().pt(px(under_strip(out))).children(screen.face(&self.said, at.h - (STRIP_AIR + STRIP) - frame_rim() * 2.0));
         at_rect(frame(false, out), at)
             .shadow(shadow())
             .id(("widget", id))
@@ -860,7 +860,7 @@ impl Desk {
             .when(live, |widget| {
                 widget
                     .cursor_pointer()
-                    .hover(|widget| widget.border_color(edge(true)).bg(colours().item_in_use))
+                    .hover(hovered)
                     .on_click(cx.listener(move |desk, _, _, cx| desk.open(screen, Some(desk.from_home(at)), cx)))
             })
     }
@@ -885,16 +885,16 @@ impl Desk {
             at.x -= 5.0 * (along * std::f32::consts::TAU).sin() * (1.0 - along * 0.3);
         }
         // Laid out for where the pane is going, so nothing jumps about on the way.
-        let edges = (border() + FRAME_RIM) * 2.0;
+        let edges = (border() + frame_rim()) * 2.0;
         let (w, h) = (pane.glide.to.w - edges, pane.glide.to.h - edges - STRIP_AIR - STRIP);
+        let out = self.strips_outside.now();
         let key_shows = self.expand_key.now();
         let came = ease(share(pane.filled, PANE_FADES));
         let (sign, name) = pane.screen.map_or(("plus", "Open here"), |screen| (screen.icon(), screen.name()));
         let content = match pane.screen {
-            Some(screen) => screen.full(id, w, h, &self.said, cx),
+            Some(screen) => screen.full(id, (w, h, under_strip(out)), &self.said, cx),
             None => choose::full(id, h, cx),
         };
-        let out = self.strips_outside.now();
         at_rect(frame(in_use, out), at)
             .id(("pane", id))
             .opacity((1.0 - gone) * (1.0 - tucked))
@@ -1061,16 +1061,20 @@ impl Desk {
         div()
             .absolute()
             .size_full()
-            .child(self.draw_wallpaper())
             .when(home > 0.0, |desk| desk.child(self.draw_home(home, cx)))
             .when(home < 1.0, |desk| desk.child(div().absolute().size_full().opacity(1.0 - home).children(panes)))
     }
 
     // The plate round the inner area. Its inside edge gives a game, or Home, its round corners.
     fn plate(&self) -> Div {
+        let top = mix(RIM, BAR_OUTSIDE, self.outside.now());
+        if is_glass() {
+            let glass = Glass { hole: Some((top, RIM)), ..glass(colours().plate, corners(0.0)) };
+            return div().absolute().inset_0().bg(glass.fill());
+        }
         div()
             .absolute()
-            .top(px(mix(RIM, BAR_OUTSIDE, self.outside.now()) - AROUND))
+            .top(px(top - AROUND))
             .left(px(RIM - AROUND))
             .right(px(RIM - AROUND))
             .bottom(px(RIM - AROUND))
@@ -1144,6 +1148,8 @@ impl Render for Desk {
             .font_family(sans())
             .text_size(letters(1.0))
             .text_color(colours().ink)
+            // Under the rim too, for when that is glass.
+            .when(cover > 0.0, |window| window.child(div().absolute().inset_0().opacity(cover).child(self.draw_wallpaper())))
             .child(
                 div()
                     .absolute()
@@ -1211,7 +1217,7 @@ fn at_rect<T: Styled>(what: T, at: Rect) -> T {
 
 // A pane's or a widget's frame. With its bar outside, the paper starts under the bar.
 fn frame(in_use: bool, outside: f32) -> Div {
-    surface(in_use).flex().flex_col().p(px(FRAME_RIM)).pt(px(FRAME_RIM + STRIP * outside))
+    surface(in_use).flex().flex_col().p(px(frame_rim())).pt(px(frame_rim() + STRIP * outside))
 }
 
 // How far below the paper's top the content starts. The paper moves the other way, so the content stays put.
@@ -1223,10 +1229,10 @@ fn under_strip(outside: f32) -> f32 {
 fn over_paper(outside: f32) -> Div {
     div()
         .absolute()
-        .top(px(FRAME_RIM * (1.0 - outside)))
-        .left(px(FRAME_RIM))
-        .right(px(FRAME_RIM))
-        .bottom(px(FRAME_RIM))
+        .top(px(frame_rim() * (1.0 - outside)))
+        .left(px(frame_rim()))
+        .right(px(frame_rim()))
+        .bottom(px(frame_rim()))
         .overflow_hidden()
 }
 
@@ -1234,7 +1240,7 @@ fn strip(sign: &'static str, name: &'static str, in_use: bool, outside: f32) -> 
     let air = px(STRIP_AIR * (1.0 - outside));
     div()
         .absolute()
-        .top(px(mix(STRIP_AIR, FRAME_RIM / 2.0, outside)))
+        .top(px(mix(STRIP_AIR, frame_rim() / 2.0, outside)))
         .left(air)
         .right(air)
         .h(px(STRIP))
@@ -1266,7 +1272,7 @@ fn paper() -> Div {
         .relative()
         .flex_1()
         .min_h_0()
-        .rounded(corners(4.0))
+        .rounded(corners(frame_rim()))
         .overflow_hidden()
         .bg(sheet().paper())
         .text_color(sheet().ink)

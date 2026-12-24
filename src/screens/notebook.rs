@@ -4,22 +4,32 @@ use gpui::{
 
 use super::{Said, notes};
 use crate::desk::Desk;
-use crate::look::{column, corners, display, em, icon, one_line, sheet, strong, words};
+use crate::look::{column, corners, display, em, frame_rim, icon, one_line, sheet, strong, words};
 use crate::theme::blend;
 
 const SIDE: f32 = 200.0;
 
 const NOTES: [(&str, &str); 2] = [("Gift ideas", "Lists"), ("Piranesi, reading notes", "Reading")];
 
-pub fn full(pane: u32, w: f32, h: f32, said: &Said, cx: &mut Context<Desk>) -> AnyElement {
+// `above` is what the pane keeps free over it, which its list goes under.
+pub fn full(pane: u32, (w, h, above): (f32, f32, f32), said: &Said, cx: &mut Context<Desk>) -> AnyElement {
     let sheet = sheet();
     let beside = w >= 560.0;
     let list = column()
         .flex_none()
         .p(em(0.8))
+        .mt(px(-above))
+        .pt(em(0.8) + px(above))
         .gap(em(0.2))
         .bg(sheet.tint)
-        .map(|list| if beside { list.w(px(SIDE)).min_h(px(h)) } else { list.w_full() })
+        .rounded_tl(corners(frame_rim()))
+        .map(|list| {
+            if beside {
+                list.w(px(SIDE)).min_h(px(h + above)).rounded_bl(corners(frame_rim()))
+            } else {
+                list.w_full().rounded_tr(corners(frame_rim()))
+            }
+        })
         .child(strong("Notebook", 1.15).font_family(display()).px(em(0.5)).pt(em(0.4)).pb(em(0.6)))
         .children(NOTES.iter().enumerate().map(|(at, (name, folder))| {
             div()

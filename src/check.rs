@@ -1,4 +1,4 @@
-// `happy-mask.exe --check` tries the swap by itself, `--check-panes` the panes, `--check-home` Home, `--check-looks` the two looks, `--check-themes` the themes, and then the window closes.
+// `happy-mask.exe --check` tries the swap by itself, `--check-panes` the panes, `--check-home` Home, `--check-looks` the two looks, `--check-themes` the themes, `--check-glass` glass, and then the window closes.
 // The real mouse and keys are left alone.
 
 use std::path::Path;
@@ -48,6 +48,7 @@ pub fn run(desk: Entity<Desk>, window: &mut Window, cx: &mut App) {
                 "--check-home" => check.home().await,
                 "--check-looks" => check.looks().await,
                 "--check-themes" => check.themes().await,
+                "--check-glass" => check.glass().await,
                 _ => check.swap().await,
             };
             if let Err(error) = done {
@@ -209,6 +210,93 @@ impl Check<'_> {
         self.dressed("t9-happy-mask").await?;
         let kept = Settings::load() == self.ask(|desk, _| desk.settings.clone())?;
         self.tell("the last of it is kept too", kept);
+        Ok(())
+    }
+
+    // How long the window takes to draw, in milliseconds, getting the picture back included.
+    #[cfg(feature = "pictures")]
+    fn draws_in(&mut self) -> anyhow::Result<f32> {
+        self.cx.update(|window, _| {
+            let start = std::time::Instant::now();
+            for _ in 0..20 {
+                window.render_to_image()?;
+            }
+            Ok(start.elapsed().as_secs_f32() * 1000.0 / 20.0)
+        })?
+    }
+
+    #[cfg(not(feature = "pictures"))]
+    fn draws_in(&mut self) -> anyhow::Result<f32> {
+        Ok(0.0)
+    }
+
+    async fn glass(&mut self) -> anyhow::Result<()> {
+        std::fs::create_dir_all(shots())?;
+        self.wait(900).await;
+        let solid = self.draws_in()?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("glass".into()), cx))?;
+        self.wait(120).await;
+        self.picture("g0-fading")?;
+        self.dressed("g1-glass").await?;
+        let is_glass = self.ask(|desk, _| desk.settings.made == Made::Glass)?;
+        self.tell("the Glass theme makes things glass", is_glass);
+        let glass = self.draws_in()?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("acrylic".into()), cx))?;
+        self.dressed("g2-acrylic").await?;
+        let acrylic = self.draws_in()?;
+        eprintln!("[check] the window draws in {solid:.2} ms solid, {glass:.2} ms glass, {acrylic:.2} ms acrylic");
+
+        self.ask(|desk, cx| desk.arrange_home(true, cx))?;
+        self.ask(|desk, cx| desk.show_shelf(3, cx))?;
+        self.wait(500).await;
+        self.picture("g3-acrylic-page")?;
+        for (nth, along, name) in [(7, 0.0, "frost"), (6, 1.0, "glass")] {
+            let (x, y) = self.ask(|desk, _| (desk.slider(nth, along), desk.slider_line(nth)))?;
+            let from = self.ask(|desk, _| desk.slider(nth, 0.5))?;
+            self.drag((from, y), (x, y)).await;
+            self.release((x, y)).await;
+            let shape = self.ask(|desk, _| desk.settings.shape())?;
+            let is = if name == "frost" { shape.frost } else { shape.glass };
+            self.tell(&format!("the slider sets {name} to {is}"), (is - along).abs() < 0.05);
+        }
+        self.ask(|desk, cx| desk.choose_theme(None, Some("glass".into()), cx))?;
+        self.dressed("g4-glass-page").await?;
+        self.ask(|desk, cx| desk.show_shelf(1, cx))?;
+        self.wait(500).await;
+        self.picture("g4b-glass-pictures")?;
+        self.ask(|desk, cx| desk.arrange_home(false, cx))?;
+        for (wall, id) in [("wall-meadow", "glass"), ("wall-paper", "glass"), ("wall-paper", "acrylic")] {
+            self.ask(|desk, cx| desk.take_wallpaper(wall, cx))?;
+            self.ask(|desk, cx| desk.choose_theme(None, Some(id.into()), cx))?;
+            self.wait(700).await;
+            self.dressed(&format!("g5-{id}-{wall}")).await?;
+        }
+        self.ask(|desk, cx| desk.take_wallpaper("wall-sea", cx))?;
+        for screen in [Screen::Moods, Screen::Food, Screen::Notebook] {
+            self.ask(|desk, cx| desk.open(screen, None, cx))?;
+            self.wait(450).await;
+        }
+        self.dressed("g6-acrylic-panes").await?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("glass".into()), cx))?;
+        self.dressed("g7-glass-panes").await?;
+        self.ask(|desk, cx| desk.change_look(cx))?;
+        self.wait(600).await;
+        self.picture("g8-glass-outside")?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("acrylic".into()), cx))?;
+        self.dressed("g8-acrylic-outside").await?;
+        self.ask(|desk, cx| desk.make_of(Made::Glass, cx))?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("white".into()), cx))?;
+        self.dressed("g9-white-in-acrylic").await?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("glass".into()), cx))?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("tokyo-night".into()), cx))?;
+        self.dressed("g9-tokyo-night").await?;
+        let kept = Settings::load() == self.ask(|desk, _| desk.settings.clone())?;
+        self.tell("and that is kept", kept);
+        // A game shows through the window, and glass never lets it.
+        self.ask(|desk, cx| desk.choose_theme(None, Some("glass".into()), cx))?;
+        self.ask(|desk, cx| desk.swap(cx))?;
+        self.wait(6000).await;
+        self.picture("g10-over-a-game")?;
         Ok(())
     }
 

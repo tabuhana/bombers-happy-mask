@@ -8,6 +8,8 @@ use gpui::{
     relative, rgb, rgba, svg,
 };
 
+use gpui_renderer_d3d11::{Glass, shadow_of_glass};
+
 use crate::theme::{Colours, Font, Sheet, Worn, blend, faint};
 pub use crate::theme::ink_on;
 
@@ -99,15 +101,65 @@ pub fn edge(in_use: bool) -> Rgba {
     if in_use { colours.edge_in_use } else { colours.edge }
 }
 
+// How wide a frame is round what is in it. Glass needs some room to be seen.
+pub fn frame_rim() -> f32 {
+    mix(4.0, 8.0, worn().glass).round()
+}
+
+pub fn is_glass() -> bool {
+    worn().glass > 0.0
+}
+
+// Glass of a colour. The less of it there is, the more of its own colour it has: with none at all it is solid.
+pub fn glass(on: Rgba, round: Pixels) -> Glass {
+    let Worn { glass, frost, reads: (darkest, lightest), .. } = worn();
+    let held = (glass * 4.0).min(1.0);
+    Glass {
+        tint: Rgba { a: 1.0 - 0.85 * glass, ..on },
+        // What is frosted scatters light instead of bending it.
+        bend: glass * (1.0 - frost),
+        frost,
+        reads: (darkest * held, mix(1.0, lightest, held)),
+        round: f32::from(round),
+        hole: None,
+    }
+}
+
+// The glass of a thing, under its border too. It comes first in it, so all the rest is on the glass.
+fn lens(on: Rgba, round: Pixels, border: f32, shows: f32) -> Div {
+    spread(border).bg(glass(on, round).fill().opacity(shows))
+}
+
+// Over all of what it is in, its border too.
+fn spread(border: f32) -> Div {
+    let out = px(-border);
+    div().absolute().top(out).left(out).right(out).bottom(out)
+}
+
 // One surface for everything that floats: the bar, the widgets and the panes.
 pub fn surface(in_use: bool) -> Div {
     let colours = colours();
-    div()
-        .rounded(corners(0.0))
-        .bg(if in_use { colours.item_in_use } else { colours.item })
-        .border(px(border()))
-        .border_color(edge(in_use))
+    let on = if in_use { colours.item_in_use } else { colours.item };
+    let surface = div().rounded(corners(0.0)).border(px(border())).border_color(edge(in_use));
+    if is_glass() { surface.child(lens(on, corners(0.0), border(), 1.0)) } else { surface.bg(on) }
 }
+
+// A big one full of words and keys. Its glass is frosted enough that what lies under it isn't read along with them.
+pub fn panel() -> Div {
+    let worn = worn();
+    let under = glass(colours().item, corners(0.0));
+    let under = Glass { frost: under.frost.max(PANEL_FROST), ..under };
+    let panel = div().rounded(corners(0.0)).border(px(worn.border)).border_color(edge(false));
+    if is_glass() { panel.child(spread(worn.border).bg(under.fill())) } else { panel.bg(colours().item) }
+}
+
+// A surface that can be pressed, under the mouse.
+pub fn hovered<T: Styled>(surface: T) -> T {
+    let surface = surface.border_color(edge(true));
+    if is_glass() { surface } else { surface.bg(colours().item_in_use) }
+}
+
+const PANEL_FROST: f32 = 0.45;
 
 // How far below a thing its shadow can still be seen.
 pub const SHADOW_REACHES: f32 = 56.0;
@@ -120,14 +172,18 @@ pub fn shadow() -> Vec<BoxShadow> {
 // the bar itself never turns see-through on the way. A bar inside is small, and floats lower.
 pub fn floats(in_use: bool, on: Rgba, shows: f32, small: bool) -> Div {
     let colours = colours();
-    div()
+    let item = if in_use { colours.item_in_use } else { colours.item };
+    let round = corners(if small { frame_rim() + 1.0 } else { 0.0 });
+    let border = if small { border().min(1.0) } else { border() };
+    let bar = div()
         .absolute()
         .inset_0()
-        .rounded(corners(if small { 5.0 } else { 0.0 }))
-        .bg(blend(on, if in_use { colours.item_in_use } else { colours.item }, shows))
-        .border(px(if small { border().min(1.0) } else { border() }))
+        .rounded(round)
+        .border(px(border))
         .border_color(faint(edge(in_use), shows))
-        .shadow(faint_shadow(shows, small))
+        .shadow(faint_shadow(shows, small));
+    // Outside, a bar of glass is part of the glass it goes onto.
+    if is_glass() { bar.child(lens(item, round, border, shows)) } else { bar.bg(blend(on, item, shows)) }
 }
 
 fn faint_shadow(shows: f32, small: bool) -> Vec<BoxShadow> {
@@ -137,7 +193,7 @@ fn faint_shadow(shows: f32, small: bool) -> Vec<BoxShadow> {
         return Vec::new();
     }
     vec![BoxShadow {
-        color: faint(colour, shows).into(),
+        color: if is_glass() { shadow_of_glass(faint(colour, shows).into(), falls) } else { faint(colour, shows).into() },
         offset: point(px(0.0), px(falls)),
         blur_radius: px(blurs),
         spread_radius: px(0.0),

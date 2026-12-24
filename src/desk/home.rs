@@ -91,6 +91,8 @@ pub(super) enum Dial {
     Round,
     Thick,
     Gap,
+    Glass,
+    Frost,
 }
 
 impl Dial {
@@ -102,6 +104,8 @@ impl Dial {
             Dial::Round => 3,
             Dial::Thick => 4,
             Dial::Gap => 5,
+            Dial::Glass => 6,
+            Dial::Frost => 7,
         }
     }
 }
@@ -145,13 +149,13 @@ pub struct Ready {
     file: PathBuf,
     board: Board,
     cards: HashMap<u32, Shown>,
-    wall: Arc<RenderImage>,
+    pub(super) wall: Arc<RenderImage>,
     art: Vec<(Look, Arc<RenderImage>)>,
     walls: Vec<(Source, Arc<RenderImage>)>,
 }
 
 pub(super) struct Home {
-    ready: Ready,
+    pub(super) ready: Ready,
     // The board when the mouse took hold of something.
     was: Option<Board>,
     before: Vec<Board>,
@@ -162,7 +166,7 @@ pub(super) struct Home {
     // The tape of the picked picture is picked, rather than the picture.
     on_tape: bool,
     // Where each slider's track begins, as it was last drawn.
-    tracks: Rc<[Cell<(f32, f32)>; 6]>,
+    tracks: Rc<[Cell<(f32, f32)>; 8]>,
     arranging: Fade,
     picked: Vec<u32>,
     shelf: Fade,
@@ -587,7 +591,7 @@ impl Desk {
                     });
                 }
             }
-            Dial::Round | Dial::Thick | Dial::Gap => self.turn_shape(dial, along, cx),
+            Dial::Round | Dial::Thick | Dial::Gap | Dial::Glass | Dial::Frost => self.turn_shape(dial, along, cx),
         }
     }
 
@@ -835,7 +839,7 @@ impl Desk {
             let ids: Vec<u32> = were.iter().map(|(id, _)| *id).collect();
             self.board().keep_in(&ids);
         }
-        if let Grip::Dial(Dial::Round | Dial::Thick | Dial::Gap) = grip {
+        if let Grip::Dial(Dial::Round | Dial::Thick | Dial::Gap | Dial::Glass | Dial::Frost) = grip {
             self.settings.save();
         }
         if let Some(was) = self.home.was.take() {
@@ -1256,12 +1260,12 @@ impl Desk {
                     .id(("icon", thing.id))
                     .opacity(come)
                     .shadow(shadow())
-                    .p(px(FRAME_RIM * part))
+                    .p(px(frame_rim() * part))
                     .text_color(colours().ink)
                     .child(token(screen, sheet(), 1.7 * part, 0.8 * part))
                     .when(live, |tile| {
                         tile.cursor_pointer()
-                            .hover(|tile| tile.border_color(edge(true)).bg(colours().item_in_use))
+                            .hover(hovered)
                             .on_click(cx.listener(move |desk, _, _, cx| desk.open(screen, Some(desk.from_home(at)), cx)))
                     })
                     .into_any_element()
@@ -1456,7 +1460,7 @@ impl Desk {
         // One piece: the shelf grows out of the rail, whose keys stay where they are.
         let (w, short) = (RAIL + SHELF * out, step * TABS.len() as f32 - BETWEEN + RAIL_AIR * 2.0 + 2.0);
         let at = Rect { x: INSET - (w + INSET + 40.0) * (1.0 - comes), y: INSET, w, h: mix(short, page.h - INSET * 2.0, out) };
-        at_rect(surface(false), at)
+        at_rect(panel(), at)
             .occlude()
             .shadow(shadow())
             .text_color(colours().ink)
@@ -1925,7 +1929,7 @@ fn token(screen: Screen, sheet: Sheet, sign: f32, name: f32) -> Div {
                 .flex_1()
                 .min_h_0()
                 .justify_center()
-                .rounded(corners(4.0))
+                .rounded(corners(frame_rim()))
                 .bg(sheet.paper())
                 .child(icon(screen.icon(), sign, sheet.ink)),
         )

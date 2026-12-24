@@ -5,7 +5,9 @@ cbuffer GlobalParams: register(b0) {
     float subpixel_enhanced_contrast;
     uint is_bgr;
     float depth_scale;
-    uint2 global_pad;
+    // Happy Mask's: how big the window is drawn, or 0 when it has no glass. With glass, everything is drawn in its turn.
+    float glass_scale;
+    uint global_pad;
 };
 
 cbuffer BatchParams: register(b1) {
@@ -532,7 +534,7 @@ QuadFragmentInput quad_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_
     uint quad_id = batch_start_index + instance_id;
     Quad quad = quads[quad_id];
 
-    if (is_opaque_rectangle(quad)) {
+    if (glass_scale == 0. && is_opaque_rectangle(quad)) {
         QuadFragmentInput culled = (QuadFragmentInput)0;
         culled.position = CULLED_POSITION;
         return culled;
@@ -968,7 +970,9 @@ ShadowFragmentInput shadow_vertex(uint vertex_id: SV_VertexID, uint instance_id:
 
     ClippedVertex vertex = clip_to_mask(unit_vertex, shadow.bounds, shadow.content_mask);
     float4 device_position = to_device_position_impl(vertex.position);
-    float4 color = hsla_to_rgba(shadow.color);
+    Hsla within_a_turn = shadow.color;
+    within_a_turn.h = frac(within_a_turn.h);
+    float4 color = hsla_to_rgba(within_a_turn);
 
     ShadowFragmentInput output;
     output.position = device_position;
@@ -997,6 +1001,11 @@ float4 shadow_fragment(ShadowFragmentInput input): SV_TARGET {
         alpha = 1.0 - alpha;
         float element_distance = quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
         alpha *= saturate(0.5 - element_distance);
+    } else if (shadow.color.h >= 1.) {
+        // Glass casts it, and doesn't show it. How far it falls is in the whole turns of its hue: see `shadow_of_glass`.
+        Bounds glass = shadow.shape_bounds;
+        glass.origin.y -= (floor(shadow.color.h) - 1.) * glass_scale;
+        alpha *= saturate(0.5 + quad_sdf(input.position.xy, glass, shadow.shape_corner_radii));
     }
 
     return input.color * float4(1., 1., 1., alpha);

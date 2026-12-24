@@ -21,9 +21,10 @@ SVG or a PNG that is see-through at its corners comes in without a frame. **Arra
 things, write on a picture's edge, change its frame and its tape, and take widgets, pictures and wallpapers from the rail on the left.
 How new pictures come in is set there too, under Pictures. Home and copies of its pictures are kept in `saves/`.
 
-**Theme** on the same rail changes the colours, for everything or for one app, and what things are made of: solid, or terminal, which is
-flat with a drawn border. [Omarchy](https://omarchy.org)'s themes are built in. To add another, put its folder, with the `colors.toml` in it,
-in `saves/themes/`. Only its colours are read; nothing in it is run.
+**Theme** on the same rail changes the colours, for everything or for one app, and what things are made of: solid, glass, or terminal,
+which is flat with a drawn border. Glass goes from matte to clear, and from clear to frosted. **Glass** and **Acrylic** are two themes to show it.
+[Omarchy](https://omarchy.org)'s themes are built in. To add another, put its folder, with the `colors.toml` in it, in `saves/themes/`. A
+`happy-mask.toml` beside that can say what it is made of, as in `themes/glass/`. Nothing in a theme is run.
 
 In a game, touch the top edge for the bar, or press F10 to go between the game and the panes.
 
@@ -31,16 +32,19 @@ In a game, touch the top edge for the bar, or press F10 to go between the game a
 cargo run --release --features pictures -- --check
 ```
 
-tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, and each saves what it drew in `shots/`.
+tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, `--check-glass` tries glass, and each saves what it drew in `shots/`.
 
 ## Good to know
 
 Most icons in `art/` are [Lucide](https://lucide.dev) icons, the same ones today's Bombers uses (ISC, some from Feather, MIT). Their licence is
 `art/LICENSE-lucide.txt`.
 
-The themes in `themes/` are [Omarchy](https://github.com/omacom/omarchy)'s, as they come (MIT, `themes/LICENSE-omarchy.txt`), except for `happy-mask`.
+The themes in `themes/` are [Omarchy](https://github.com/omacom/omarchy)'s, as they come (MIT, `themes/LICENSE-omarchy.txt`), except for `happy-mask`, `glass` and `acrylic`.
 
 What takes the keys for words on a picture, `src/field.rs`, follows GPUI's own `examples/input.rs` (Apache-2.0).
 
-`vendor/gpui_renderer_d3d11` is GPUI's own Windows renderer (Apache-2.0) with one word changed, in
-`src/directx_renderer.rs`: it draws over the web view instead of under it. The change has to be made again at each GPUI update.
+`vendor/gpui_renderer_d3d11` is GPUI's own Windows renderer (Apache-2.0) with two changes, which have to be made again at each GPUI update:
+- One word in `src/directx_renderer.rs` has it draw over the web view instead of under it.
+- It draws glass: `src/glass.rs` and `src/glass.hlsl`, with a few lines for them in `build.rs`, `src/directx_renderer.rs` and `src/shaders.hlsl`.
+  How the glass bends and catches light follows [liquid-glass-studio](https://github.com/iyinchao/liquid-glass-studio) (MIT,
+  `vendor/gpui_renderer_d3d11/LICENSE-liquid-glass-studio`), by way of today's Bombers.

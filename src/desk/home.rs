@@ -16,6 +16,7 @@ use crate::board::{
 };
 use crate::drops::Given;
 use crate::field::Field;
+use crate::theme::Sheet;
 use crate::studio::{ART, Card, Drawn, FRAMES, Kept, Studio, TAPES, WALLPAPERS, WRITE_HERE, letters, print_on};
 
 const GLIDES: Duration = Duration::from_millis(460);
@@ -37,7 +38,7 @@ const RAIL: f32 = 66.0;
 const RAIL_KEY: f32 = 56.0;
 const RAIL_AIR: f32 = 5.0;
 const SHELF: f32 = 244.0;
-const TILE: f32 = 108.0;
+pub(super) const TILE: f32 = 108.0;
 const TOOLS: f32 = 42.0;
 const TOOLS_AIR: f32 = 12.0;
 // How far apart several new pictures land.
@@ -48,8 +49,6 @@ const UNDOS: usize = 100;
 const WIDEST_TURNING: u32 = 420;
 const DOTS_APART: f32 = 28.0;
 const DOT: u32 = 0xFFFFFF38;
-const QUIET: u32 = 0x302A38;
-const SELECTED: u32 = 0xF2B36F66;
 const CARD_PHOTO: u32 = 0xE6DFD6;
 const CARD_INK: u32 = 0x8D8478;
 
@@ -58,10 +57,15 @@ enum Tab {
     Widgets,
     Pictures,
     Wallpaper,
+    Theme,
 }
 
-const TABS: [(Tab, &str, &str); 3] =
-    [(Tab::Widgets, "widgets", "Widgets"), (Tab::Pictures, "picture", "Pictures"), (Tab::Wallpaper, "wall", "Wallpaper")];
+const TABS: [(Tab, &str, &str); 4] = [
+    (Tab::Widgets, "widgets", "Widgets"),
+    (Tab::Pictures, "picture", "Pictures"),
+    (Tab::Wallpaper, "wall", "Wallpaper"),
+    (Tab::Theme, "theme", "Theme"),
+];
 
 // What a press on a picked thing takes hold of.
 #[derive(Clone, Copy, PartialEq)]
@@ -83,6 +87,10 @@ pub(super) enum Whose {
 pub(super) enum Dial {
     Border(Whose),
     TapeWidth,
+    // The window's own: its corners, borders and gaps.
+    Round,
+    Thick,
+    Gap,
 }
 
 impl Dial {
@@ -91,6 +99,9 @@ impl Dial {
             Dial::Border(Whose::Picked) => 0,
             Dial::Border(Whose::New) => 1,
             Dial::TapeWidth => 2,
+            Dial::Round => 3,
+            Dial::Thick => 4,
+            Dial::Gap => 5,
         }
     }
 }
@@ -151,7 +162,7 @@ pub(super) struct Home {
     // The tape of the picked picture is picked, rather than the picture.
     on_tape: bool,
     // Where each slider's track begins, as it was last drawn.
-    tracks: Rc<[Cell<f32>; 3]>,
+    tracks: Rc<[Cell<(f32, f32)>; 6]>,
     arranging: Fade,
     picked: Vec<u32>,
     shelf: Fade,
@@ -552,12 +563,12 @@ impl Desk {
         self.stop_writing(cx);
         self.home.was = Some(self.home.ready.board.clone());
         self.hand = Some(Hand::Board(Grip::Dial(dial)));
-        self.turn_dial(dial, x);
+        self.turn_dial(dial, x, cx);
         cx.notify();
     }
 
-    fn turn_dial(&mut self, dial: Dial, x: f32) {
-        let begins = self.home.tracks[dial.nth()].get();
+    fn turn_dial(&mut self, dial: Dial, x: f32, cx: &mut Context<Self>) {
+        let (begins, _) = self.home.tracks[dial.nth()].get();
         let along = ((x - begins - KNOB / 2.0) / (TRACK - KNOB)).clamp(0.0, 1.0);
         let border = (along * WIDEST_BORDER).round();
         match dial {
@@ -576,6 +587,7 @@ impl Desk {
                     });
                 }
             }
+            Dial::Round | Dial::Thick | Dial::Gap => self.turn_shape(dial, along, cx),
         }
     }
 
@@ -720,7 +732,10 @@ impl Desk {
                     self.home.words.update(cx, |field, cx| field.drag(letter, cx));
                 }
             }
-            Grip::Dial(dial) => self.turn_dial(*dial, to.0),
+            Grip::Dial(dial) => {
+                let dial = *dial;
+                self.turn_dial(dial, to.0, cx);
+            }
             Grip::Tape { id, off } => {
                 let to = (to.0 - off.0, to.1 - off.1);
                 self.move_tape(*id, |tape| Spot { x: to.0, y: to.1, ..tape });
@@ -819,6 +834,9 @@ impl Desk {
         if let Grip::Things { were, moves: true, .. } = &grip {
             let ids: Vec<u32> = were.iter().map(|(id, _)| *id).collect();
             self.board().keep_in(&ids);
+        }
+        if let Grip::Dial(Dial::Round | Dial::Thick | Dial::Gap) = grip {
+            self.settings.save();
         }
         if let Some(was) = self.home.was.take() {
             self.home.commit(was);
@@ -1231,7 +1249,7 @@ impl Desk {
         let around = |w: f32, h: f32| Rect { x: spot.x - w * size / 2.0, y: spot.y - h * size / 2.0, w: w * size, h: h * size };
         match &thing.what {
             What::Widget(screen) => self.widget(thing.id, *screen, around(spot.w, spot.h), live, cx).opacity(come).into_any_element(),
-            What::Icon(screen) => {
+            What::Icon(screen) => wearing(self.worn(Some(*screen)), || {
                 let (screen, at) = (*screen, around(spot.w, spot.h));
                 let part = at.w / 80.0;
                 at_rect(surface(false), at)
@@ -1239,15 +1257,15 @@ impl Desk {
                     .opacity(come)
                     .shadow(shadow())
                     .p(px(FRAME_RIM * part))
-                    .text_color(ink(FRAME_INK))
-                    .child(token(screen, 1.7 * part, 0.8 * part))
+                    .text_color(colours().ink)
+                    .child(token(screen, sheet(), 1.7 * part, 0.8 * part))
                     .when(live, |tile| {
                         tile.cursor_pointer()
-                            .hover(|tile| tile.border_color(edge(true)).bg(rgb(FRAME_IN_USE)))
+                            .hover(|tile| tile.border_color(edge(true)).bg(colours().item_in_use))
                             .on_click(cx.listener(move |desk, _, _, cx| desk.open(screen, Some(desk.from_home(at)), cx)))
                     })
                     .into_any_element()
-            }
+            }),
             What::Picture(look) => match self.home.ready.cards.get(&thing.id) {
                 Some(shown) => {
                     // What is drawn may still have the look from before, so it goes where its own photo belongs.
@@ -1271,7 +1289,7 @@ impl Desk {
         let (page, home) = (self.page(), &self.home);
         let mut out = Vec::new();
         for guide in &home.guides {
-            let line = div().absolute().bg(rgb(ACCENT));
+            let line = div().absolute().bg(colours().accent);
             out.push(match guide {
                 Guide::Down(x) => line.left(px(x - 0.5)).top_0().w(px(1.0)).h_full().into_any_element(),
                 Guide::Across(y) => line.top(px(y - 0.5)).left_0().h(px(1.0)).w_full().into_any_element(),
@@ -1306,7 +1324,7 @@ impl Desk {
                             line.line_to(at(spot.turner(below)));
                         }
                         if let Ok(line) = line.build() {
-                            window.paint_path(line, rgb(ACCENT));
+                            window.paint_path(line, colours().accent);
                         }
                     }
                 },
@@ -1319,9 +1337,9 @@ impl Desk {
             let half = HANDLE / 2.0;
             at_rect(div(), Rect { x: x - half, y: y - half, w: HANDLE, h: HANDLE })
                 .rounded_full()
-                .bg(rgb(0xFFFFFF))
+                .bg(rgb(WHITE))
                 .border(px(1.5))
-                .border_color(rgb(ACCENT))
+                .border_color(colours().accent)
                 .into_any_element()
         };
         if let (Some(_), [spot]) = (alone, &spots[..]) {
@@ -1340,10 +1358,10 @@ impl Desk {
                     at_rect(row(), Rect { x: x - half, y: y - half, w: WRITES, h: WRITES })
                         .justify_center()
                         .rounded_full()
-                        .bg(rgb(0xFFFFFF))
+                        .bg(rgb(WHITE))
                         .border(px(1.5))
-                        .border_color(rgb(ACCENT))
-                        .child(icon("type", 0.86, ink(PLATE)))
+                        .border_color(colours().accent)
+                        .child(icon("type", 0.86, ink_on(rgb(WHITE))))
                         .into_any_element(),
                 );
             }
@@ -1352,7 +1370,7 @@ impl Desk {
         if let Some(Hand::Board(Grip::Net { from, to, .. })) = &self.hand {
             let net = Extent::between(*from, *to);
             let at = Rect { x: net.left, y: net.top, w: net.right - net.left, h: net.bottom - net.top };
-            out.push(at_rect(div(), at).border_1().border_color(rgb(ACCENT)).bg(rgba(MARKER)).into_any_element());
+            out.push(at_rect(div(), at).border_1().border_color(colours().accent).bg(colours().marker).into_any_element());
         }
         out
     }
@@ -1378,7 +1396,7 @@ impl Desk {
                 rgb(*colour),
             ));
         } else {
-            shapes.push((from_to(selected, -0.68, 0.68), rgba(SELECTED)));
+            shapes.push((from_to(selected, -0.68, 0.68), colours().selected));
         }
         if let Some(marked) = field.marked() {
             shapes.push((from_to(marked, 0.6, 0.68), rgb(*colour)));
@@ -1423,9 +1441,9 @@ impl Desk {
                 .justify_center()
                 .gap(em(0.35))
                 .size(px(RAIL_KEY))
-                .rounded(px(KEY_ROUND + 1.0))
-                .when(!home.shelf.on || tab != home.tab, |key| key.hover(|key| key.bg(rgb(BAR_HOVER))))
-                .child(icon(sign, 1.5, ink(FRAME_INK)))
+                .rounded(corners(4.0))
+                .when(!home.shelf.on || tab != home.tab, |key| key.hover(|key| key.bg(colours().hover)))
+                .child(icon(sign, 1.5, colours().ink))
                 .child(words(name, 0.74))
                 .on_click(cx.listener(move |desk, _, _, cx| desk.press_rail(tab, cx)))
         });
@@ -1433,18 +1451,19 @@ impl Desk {
             Tab::Widgets => self.shelf_widgets(cx),
             Tab::Pictures => self.shelf_pictures(cx),
             Tab::Wallpaper => self.shelf_wallpapers(cx),
+            Tab::Theme => self.shelf_themes(cx),
         };
         // One piece: the shelf grows out of the rail, whose keys stay where they are.
-        let (w, short) = (RAIL + SHELF * out, step * 3.0 - BETWEEN + RAIL_AIR * 2.0 + 2.0);
+        let (w, short) = (RAIL + SHELF * out, step * TABS.len() as f32 - BETWEEN + RAIL_AIR * 2.0 + 2.0);
         let at = Rect { x: INSET - (w + INSET + 40.0) * (1.0 - comes), y: INSET, w, h: mix(short, page.h - INSET * 2.0, out) };
         at_rect(surface(false), at)
             .occlude()
             .shadow(shadow())
-            .text_color(ink(FRAME_INK))
+            .text_color(colours().ink)
             .child(
                 div().absolute().inset_0().overflow_hidden().when(out > 0.0, |inside| {
                     let plate = Rect { x: RAIL_AIR, y: RAIL_AIR + step * slid, w: RAIL_KEY, h: RAIL_KEY };
-                    inside.child(at_rect(div(), plate).rounded(px(KEY_ROUND + 1.0)).bg(rgb(BAR_ON)).opacity(out)).child(
+                    inside.child(at_rect(div(), plate).rounded(corners(4.0)).bg(colours().on).opacity(out)).child(
                         div()
                             .id("shelf")
                             .absolute()
@@ -1490,8 +1509,8 @@ impl Desk {
             tile((id, nth), h)
                 .w(px(w))
                 .p(px(3.0))
-                .when(on, |tile| tile.border_color(rgb(ACCENT)))
-                .child(token(screen, 1.45, 0.76))
+                .when(on, |tile| tile.border_color(colours().accent))
+                .child(token(screen, self.worn(Some(screen)).sheet, 1.45, 0.76))
                 .on_mouse_down(MouseButton::Left, Self::fresh(what, cx))
         };
         let grid = |choices: Vec<Stateful<Div>>| div().flex().flex_wrap().gap(px(8.0)).children(choices);
@@ -1509,11 +1528,11 @@ impl Desk {
             .gap(em(0.5))
             .w(px(TILE * 2.0 + 8.0))
             .h(px(38.0))
-            .rounded(px(KEY_ROUND + 1.0))
-            .bg(rgb(ACCENT))
-            .hover(|key| key.bg(rgb(0xF7C48C)))
-            .text_color(ink(PLATE))
-            .child(icon("picture", 1.05, ink(PLATE)))
+            .rounded(corners(4.0))
+            .bg(colours().accent)
+            .hover(|key| key.bg(colours().accent_lit))
+            .text_color(ink_on(colours().accent))
+            .child(icon("picture", 1.05, ink_on(colours().accent)))
             .child(strong("Choose a picture", 0.9))
             .on_click(cx.listener(|desk, _, _, cx| desk.choose_picture(Goes::Home(None), cx)));
         let art = self.home.ready.art.iter().enumerate().map(|(nth, (look, thumb))| {
@@ -1527,7 +1546,7 @@ impl Desk {
         let look = Look::new(Source::art("art-lake"), 1.25, style.clone());
         let (wide, high) = (TILE * 2.0 + 8.0, 136.0);
         let size = (high - 26.0) / look.size().1;
-        let tape = tool("tape").when(style.tape.is_some(), |key| key.bg(rgb(BAR_ON))).on_click(cx.listener(|desk, _, _, cx| {
+        let tape = tool("tape").when(style.tape.is_some(), |key| key.bg(colours().on)).on_click(cx.listener(|desk, _, _, cx| {
             desk.restyle(Whose::New, cx, |style| style.tape = if style.tape.is_some() { None } else { Some(Tape::default()) });
         }));
         column()
@@ -1539,8 +1558,8 @@ impl Desk {
                     .relative()
                     .w(px(wide))
                     .h(px(high))
-                    .rounded(px(FRAME_ROUND - 2.0))
-                    .bg(rgb(QUIET))
+                    .rounded(corners(2.0))
+                    .bg(colours().well)
                     .child(self.empty_card((wide / 2.0, high / 2.0), size)),
             )
             .child(row().w(px(wide)).justify_between().children(self.frame_keys(Whose::New, style, cx)))
@@ -1565,7 +1584,7 @@ impl Desk {
         let key = |(nth, frame): (usize, Option<usize>)| {
             let sign = match frame {
                 Some(frame) => swatch(FRAMES[frame].0),
-                None => icon("x", 0.86, ink(FRAME_INK)).into_any_element(),
+                None => icon("x", 0.86, colours().ink).into_any_element(),
             };
             ring(("frame", nth), style.frame == frame)
                 .child(sign)
@@ -1578,17 +1597,17 @@ impl Desk {
     fn cut_keys(&self, whose: Whose, style: &Style, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let key = |(id, cut, round): (&'static str, Cut, f32)| {
             bare_tool(id)
-                .when(style.cut == cut, |key| key.bg(rgb(BAR_ON)))
-                .child(div().size(px(14.0)).rounded(px(round)).border(px(1.8)).border_color(ink(FRAME_INK)))
+                .when(style.cut == cut, |key| key.bg(colours().on))
+                .child(div().size(px(14.0)).rounded(px(round)).border(px(1.8)).border_color(colours().ink))
                 .on_click(cx.listener(move |desk, _, _, cx| desk.restyle(whose, cx, |style| style.cut = cut)))
                 .into_any_element()
         };
         [("square", Cut::Square, 0.0), ("soft", Cut::Soft, 5.0), ("round", Cut::Round, 7.0)].map(key).into()
     }
 
-    fn dial(&self, name: &'static str, dial: Dial, along: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn dial(&self, name: &'static str, dial: Dial, along: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let tracks = self.home.tracks.clone();
-        let track = canvas(move |bounds, _, _| tracks[dial.nth()].set(inside(bounds.origin).0), |_, _, _, _| ()).absolute().size_full();
+        let track = canvas(move |bounds, _, _| tracks[dial.nth()].set(inside(bounds.origin)), |_, _, _, _| ()).absolute().size_full();
         let knob = Rect { x: (TRACK - KNOB) * along.clamp(0.0, 1.0), y: 3.0, w: KNOB, h: KNOB };
         row()
             .id((name, dial.nth()))
@@ -1602,9 +1621,9 @@ impl Desk {
                     .w(px(TRACK))
                     .h(px(KNOB + 6.0))
                     .child(track)
-                    .child(at_rect(div(), Rect { x: 0.0, y: KNOB / 2.0 + 1.0, w: TRACK, h: 4.0 }).rounded_full().bg(rgb(BAR_ON)))
-                    .child(at_rect(div(), Rect { x: 0.0, y: KNOB / 2.0 + 1.0, w: knob.x + KNOB / 2.0, h: 4.0 }).rounded_full().bg(rgb(ACCENT)))
-                    .child(at_rect(div(), knob).rounded_full().bg(rgb(0xFFFFFF)))
+                    .child(at_rect(div(), Rect { x: 0.0, y: KNOB / 2.0 + 1.0, w: TRACK, h: 4.0 }).rounded_full().bg(colours().on))
+                    .child(at_rect(div(), Rect { x: 0.0, y: KNOB / 2.0 + 1.0, w: knob.x + KNOB / 2.0, h: 4.0 }).rounded_full().bg(colours().accent))
+                    .child(at_rect(div(), knob).rounded_full().bg(rgb(WHITE)))
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1631,10 +1650,10 @@ impl Desk {
             let piece = div().w(px(24.0)).h(px(16.0)).rounded(px(2.0)).overflow_hidden().bg(rgb(tape.colour)).children(
                 sign.map(|sign| svg().path(sign).w(px(24.0)).h(px(16.0)).text_color(ink(print_on(tape.colour)))),
             );
-            let key = bare_tool(id).w(px(32.0)).when(tape.print == print, |key| key.bg(rgb(BAR_ON))).child(piece);
+            let key = bare_tool(id).w(px(32.0)).when(tape.print == print, |key| key.bg(colours().on)).child(piece);
             keys.push(key.on_click(cx.listener(move |desk, _, _, cx| desk.change_tape(cx, |tape| tape.print = print.clone()))).into_any_element());
         }
-        let own = tool("picture").when(matches!(tape.print, Print::Own(_)), |key| key.bg(rgb(BAR_ON)));
+        let own = tool("picture").when(matches!(tape.print, Print::Own(_)), |key| key.bg(colours().on));
         let own = own.on_click(cx.listener(|desk, _, _, cx| if let Some(id) = desk.home.tools_for { desk.choose_picture(Goes::Tape(id), cx) }));
         keys.push(own.into_any_element());
         keys.push(line().into_any_element());
@@ -1651,8 +1670,8 @@ impl Desk {
             let wanted = source.clone();
             walls.push(
                 tile(("wall", nth), 66.0)
-                    .when(source == chosen, |tile| tile.border_color(rgb(ACCENT)))
-                    .child(img(thumb.clone()).size_full().rounded(px(KEY_ROUND - 1.0)).object_fit(ObjectFit::Cover))
+                    .when(source == chosen, |tile| tile.border_color(colours().accent))
+                    .child(img(thumb.clone()).size_full().rounded(corners(6.0)).object_fit(ObjectFit::Cover))
                     .on_click(cx.listener(move |desk, _, _, cx| {
                         let wanted = wanted.clone();
                         desk.change(cx, |board, _| board.wallpaper = wanted);
@@ -1661,9 +1680,9 @@ impl Desk {
         }
         walls.push(
             tile(("wall", walls.len()), 66.0)
-                .when(matches!(chosen, Source::File(_)), |tile| tile.border_color(rgb(ACCENT)))
+                .when(matches!(chosen, Source::File(_)), |tile| tile.border_color(colours().accent))
                 .gap(em(0.35))
-                .child(icon("picture", 1.2, ink(FRAME_INK)))
+                .child(icon("picture", 1.2, colours().ink))
                 .child(strong("Your picture", 0.78))
                 .on_click(cx.listener(|desk, _, _, cx| desk.choose_picture(Goes::Wall, cx))),
         );
@@ -1697,7 +1716,7 @@ impl Desk {
             keys.push(line().into_any_element());
         }
         if look.is_some() {
-            let tape = tool("tape").when(on_tape.is_some(), |key| key.bg(rgb(BAR_ON)));
+            let tape = tool("tape").when(on_tape.is_some(), |key| key.bg(colours().on));
             keys.push(tape.on_click(cx.listener(|desk, _, _, cx| desk.press_tape(cx))).into_any_element());
         }
         for (sign, up) in [("front", true), ("back", false)].into_iter().filter(|_| on_tape.is_none()) {
@@ -1736,13 +1755,13 @@ impl Desk {
                 key("arrange")
                     .gap(em(0.5))
                     .px(em(0.75))
-                    .child(icon("arrange", 1.15, ink(BAR_INK)))
+                    .child(icon("arrange", 1.15, colours().ink))
                     .child(strong("Arrange", 0.9))
                     .on_click(cx.listener(|desk, _, _, cx| desk.arrange_home(true, cx))),
             );
         }
         let step = |sign: &'static str, can: bool| {
-            key(sign).w(px(PLACE)).child(icon(sign, 1.2, ink(BAR_INK)).opacity(if can { 1.0 } else { 0.35 }))
+            key(sign).w(px(PLACE)).child(icon(sign, 1.2, colours().ink).opacity(if can { 1.0 } else { 0.35 }))
         };
         keys.opacity(home.arranging.now())
             .child(step("undo", !home.before.is_empty()).on_click(cx.listener(|desk, _, _, cx| desk.step_back(false, cx))))
@@ -1751,9 +1770,9 @@ impl Desk {
                 key("done")
                     .px(em(0.95))
                     .mx(px(3.0))
-                    .bg(rgb(ACCENT))
-                    .hover(|key| key.bg(rgb(0xF7C48C)))
-                    .text_color(ink(PLATE))
+                    .bg(colours().accent)
+                    .hover(|key| key.bg(colours().accent_lit))
+                    .text_color(ink_on(colours().accent))
                     .child(strong("Done", 0.9))
                     .on_click(cx.listener(|desk, _, _, cx| desk.arrange_home(false, cx))),
             )
@@ -1793,7 +1812,12 @@ impl Desk {
 
     // Where to take hold of a slider, and to let go for that much of it. The picked picture's border, the new ones', the tape's width.
     pub fn slider(&self, nth: usize, along: f32) -> f32 {
-        RIM + self.home.tracks[nth].get() + KNOB / 2.0 + (TRACK - KNOB) * along
+        RIM + self.home.tracks[nth].get().0 + KNOB / 2.0 + (TRACK - KNOB) * along
+    }
+
+    // How far down that slider is.
+    pub fn slider_line(&self, nth: usize) -> f32 {
+        RIM + self.home.tracks[nth].get().1 + KNOB / 2.0 + 3.0
     }
 
     // The middle of the tools.
@@ -1868,8 +1892,8 @@ fn ring(id: (&'static str, usize), chosen: bool) -> Stateful<Div> {
         .flex_none()
         .rounded_full()
         .border(px(2.0))
-        .border_color(if chosen { rgb(ACCENT) } else { rgba(0) })
-        .hover(move |ring| if chosen { ring } else { ring.border_color(rgba(GRIP)) })
+        .border_color(if chosen { colours().accent } else { rgba(0) })
+        .hover(move |ring| if chosen { ring } else { ring.border_color(colours().grip) })
 }
 
 fn swatch(colour: u32) -> AnyElement {
@@ -1877,7 +1901,7 @@ fn swatch(colour: u32) -> AnyElement {
 }
 
 fn tool(sign: &'static str) -> Stateful<Div> {
-    bare_tool(sign).child(icon(sign, 1.15, ink(FRAME_INK)))
+    bare_tool(sign).child(icon(sign, 1.15, colours().ink))
 }
 
 fn bare_tool(id: &'static str) -> Stateful<Div> {
@@ -1886,12 +1910,12 @@ fn bare_tool(id: &'static str) -> Stateful<Div> {
         .justify_center()
         .size(px(TOOLS - RAIL_AIR * 2.0 - 2.0))
         .flex_none()
-        .rounded(px(KEY_ROUND))
-        .hover(|key| key.bg(rgb(BAR_ON)))
+        .rounded(corners(5.0))
+        .hover(|key| key.bg(colours().on))
 }
 
 // What stands for a screen: its icon on a piece of its own paper, and its name.
-fn token(screen: Screen, sign: f32, name: f32) -> Div {
+fn token(screen: Screen, sheet: Sheet, sign: f32, name: f32) -> Div {
     column()
         .size_full()
         .items_center()
@@ -1901,9 +1925,9 @@ fn token(screen: Screen, sign: f32, name: f32) -> Div {
                 .flex_1()
                 .min_h_0()
                 .justify_center()
-                .rounded(px(PAPER_ROUND))
-                .bg(screen.paper())
-                .child(icon(screen.icon(), sign, ink(screen.ink()))),
+                .rounded(corners(4.0))
+                .bg(sheet.paper())
+                .child(icon(screen.icon(), sign, sheet.ink)),
         )
         .child(one_line(words(screen.short_name(), name)).flex_none().max_w_full().pt(em(0.12 * name)))
 }
@@ -1915,12 +1939,12 @@ fn tile(id: (&'static str, usize), high: f32) -> Stateful<Div> {
         .justify_center()
         .w(px(TILE))
         .h(px(high))
-        .rounded(px(FRAME_ROUND - 2.0))
+        .rounded(corners(2.0))
         .border(px(2.0))
         .border_color(rgba(0))
-        .bg(rgb(QUIET))
+        .bg(colours().well)
         .cursor_pointer()
-        .hover(|tile| tile.bg(rgb(BAR_ON)))
+        .hover(|tile| tile.bg(colours().on))
 }
 
 // Something to say, at the bottom, above the tools when they are out.
@@ -1928,7 +1952,7 @@ fn note(text: &SharedString, since: Instant, tools: f32) -> Div {
     let along = share(since, NOTE_STAYS);
     let shows = ease((along * 12.0).min(1.0)) * ((1.0 - along) * 8.0).min(1.0);
     div().absolute().left_0().right_0().bottom(px(TOOLS_AIR + (TOOLS + 8.0) * tools)).flex().justify_center().opacity(shows).child(
-        surface(false).shadow(shadow()).flex().items_center().h(px(TOOLS)).px(em(1.0)).text_color(ink(FRAME_INK)).child(strong(text.clone(), 0.88)),
+        surface(false).shadow(shadow()).flex().items_center().h(px(TOOLS)).px(em(1.0)).text_color(colours().ink).child(strong(text.clone(), 0.88)),
     )
 }
 

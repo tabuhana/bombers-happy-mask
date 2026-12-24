@@ -1,5 +1,6 @@
 // The whole window: the inner screen area that holds Home, the panes over it, or a game, and the bar that slides over it.
 
+mod dress;
 mod home;
 
 use std::time::{Duration, Instant};
@@ -7,8 +8,8 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
-    AnyElement, App, AppContext, Background, Context, CursorStyle, DispatchPhase, Div, FocusHandle, InteractiveElement, IntoElement, ObjectFit,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollHandle, Stateful, StatefulInteractiveElement, Styled, StyledImage, Task,
+    AnyElement, App, AppContext, Context, CursorStyle, DispatchPhase, Div, FocusHandle, InteractiveElement, IntoElement, ObjectFit,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Rgba, ScrollHandle, Stateful, StatefulInteractiveElement, Styled, StyledImage, Task,
     Window, WindowBackgroundAppearance, WindowControlArea, actions, canvas, div, img, point, prelude::FluentBuilder, px, rgb, rgba,
 };
 
@@ -17,8 +18,10 @@ use crate::look::*;
 use crate::play::{self, News, Order};
 use crate::screens::{Said, Screen, choose};
 use crate::settings::Settings;
+use crate::theme::faint;
 use crate::tree::{Aim, Along, Rect, Side, Tree, way_to_split};
 
+use dress::Dress;
 pub use home::Ready;
 use home::{Grip, Home};
 
@@ -65,8 +68,7 @@ const PLACE_OF_PANES: f32 = 52.0;
 const BETWEEN: f32 = 2.0;
 const STEPS: Duration = Duration::from_millis(380);
 
-// The inner area's round corners, and how wide a frame draws them. It reaches well past the window's own corners.
-const ROUND: f32 = 12.0;
+// How wide a frame draws the inner area's round corners. It reaches well past the window's own.
 const AROUND: f32 = 100.0;
 
 struct Glide {
@@ -211,6 +213,7 @@ pub struct Desk {
     space: (f32, f32),
     bar: Bar,
     pub settings: Settings,
+    dress: Dress,
     // How far the bars have gone outside. Over a game the window's bar always floats.
     outside: Fade,
     strips_outside: Fade,
@@ -276,9 +279,10 @@ impl Desk {
                 held: false,
                 has_mouse: false,
             },
-            settings,
+            dress: Dress::new(&settings),
             outside: Fade::still(settings.bars_outside, BAR_SLIDES),
             strips_outside: Fade::still(settings.bars_outside, BAR_SLIDES),
+            settings,
             mouse_was_here: false,
             stage: Stage::Bombers,
             game_is_open: false,
@@ -287,12 +291,12 @@ impl Desk {
     }
 
     fn all(&self) -> Rect {
-        let h = self.space.1 - UNDER_BAR - INSET * 2.0;
-        Rect { x: INSET, y: UNDER_BAR + INSET, w: self.space.0 - INSET * 2.0, h }
+        let gap = self.gap();
+        Rect { x: gap, y: UNDER_BAR + gap, w: self.space.0 - gap * 2.0, h: self.space.1 - UNDER_BAR - gap * 2.0 }
     }
 
     fn placed(&self) -> Vec<(u32, Rect)> {
-        self.tree.as_ref().map(|tree| tree.place(self.all()).0).unwrap_or_default()
+        self.tree.as_ref().map(|tree| tree.place(self.all(), self.gap()).0).unwrap_or_default()
     }
 
     fn pane(&mut self, id: u32) -> Option<&mut Pane> {
@@ -324,10 +328,10 @@ impl Desk {
 
     // The pane in use splits, or the roomiest one that can.
     fn host(&self) -> Option<(u32, Side)> {
-        let mut placed = self.placed();
+        let (mut placed, gap) = (self.placed(), self.gap());
         placed.sort_by(|(_, a), (_, b)| (b.w * b.h).total_cmp(&(a.w * a.h)));
         placed.sort_by_key(|(id, _)| Some(*id) != self.in_use);
-        placed.into_iter().find_map(|(id, rect)| Some((id, way_to_split(rect)?)))
+        placed.into_iter().find_map(|(id, rect)| Some((id, way_to_split(rect, gap)?)))
     }
 
     pub fn open(&mut self, screen: Screen, from: Option<Rect>, cx: &mut Context<Self>) {
@@ -376,7 +380,8 @@ impl Desk {
     }
 
     fn split(&mut self, id: u32, cx: &mut Context<Self>) {
-        let way = self.placed().into_iter().find(|(placed, _)| *placed == id).and_then(|(_, rect)| way_to_split(rect));
+        let gap = self.gap();
+        let way = self.placed().into_iter().find(|(placed, _)| *placed == id).and_then(|(_, rect)| way_to_split(rect, gap));
         if let Some(side) = way {
             self.expanded = None;
             self.add(None, Some((id, side)), None);
@@ -410,7 +415,7 @@ impl Desk {
     }
 
     fn take_line(&mut self, after: u32, at: (f32, f32)) {
-        let line = self.tree.as_ref().and_then(|tree| tree.place(self.all()).1.into_iter().find(|line| line.after == after));
+        let line = self.tree.as_ref().and_then(|tree| tree.place(self.all(), self.gap()).1.into_iter().find(|line| line.after == after));
         if let Some(line) = line {
             let along = if line.along == Along::Row { at.0 } else { at.1 };
             self.hand = Some(Hand::Line { after, off: along - line.middle() });
@@ -421,12 +426,12 @@ impl Desk {
         if matches!(self.hand, Some(Hand::Board(_))) {
             return self.drag_page(to, keys, cx);
         }
-        let all = self.all();
+        let (all, gap) = (self.all(), self.gap());
         let Some(tree) = &mut self.tree else { return };
         match &mut self.hand {
             None | Some(Hand::Board(_)) => return,
             Some(Hand::Line { after, off }) => {
-                let Some(line) = tree.place(all).1.into_iter().find(|line| line.after == *after) else { return };
+                let Some(line) = tree.place(all, gap).1.into_iter().find(|line| line.after == *after) else { return };
                 let along = if line.along == Along::Row { to.0 } else { to.1 };
                 tree.set_share(*after, line.share_at(along - *off));
                 self.arrange(true);
@@ -437,7 +442,7 @@ impl Desk {
                     return;
                 }
                 lifted.get_or_insert_with(Instant::now);
-                let landing = tree.aim(all, *id, to.0, to.1);
+                let landing = tree.aim(all, gap, *id, to.0, to.1);
                 *aim = landing.map(|(aim, _)| aim);
                 if let Some((_, part)) = landing {
                     if self.marker_shows.now() > 0.0 {
@@ -751,7 +756,7 @@ impl Desk {
             .items_center()
             .size_full()
             .occlude()
-            .child(floats(false, PLATE, 1.0 - outside, false))
+            .child(floats(false, colours().plate, 1.0 - outside, false))
             .child(
                 row()
                     .absolute()
@@ -760,7 +765,7 @@ impl Desk {
                     .gap(em(0.6))
                     .window_control_area(WindowControlArea::Drag)
                     .child(strong(clock(), 0.96))
-                    .child(words(day(), 0.9).text_color(ink(BAR_INK_SOFT))),
+                    .child(words(day(), 0.9).text_color(colours().ink_soft)),
             )
             .px(px(mix(4.0, 4.0 + RIM, outside)))
             .child(self.places(cx))
@@ -775,14 +780,14 @@ impl Desk {
                         keys.child(
                             key("look")
                                 .w(px(PLACE))
-                                .child(icon(sign, 1.2, ink(BAR_INK)))
+                                .child(icon(sign, 1.2, colours().ink))
                                 .on_click(cx.listener(|desk, _, _, cx| desk.change_look(cx))),
                         )
                     })
                     .child(div().w(px(1.0)).h(px(18.0)).mx(px(5.0)).bg(edge(false)))
-                    .child(window_key("\u{E921}", WindowControlArea::Min, BAR_HOVER))
-                    .child(window_key("\u{E922}", WindowControlArea::Max, BAR_HOVER))
-                    .child(window_key("\u{E8BB}", WindowControlArea::Close, CLOSE)),
+                    .child(window_key("\u{E921}", WindowControlArea::Min, colours().hover))
+                    .child(window_key("\u{E922}", WindowControlArea::Max, colours().hover))
+                    .child(window_key("\u{E8BB}", WindowControlArea::Close, colours().danger)),
             )
     }
 
@@ -799,18 +804,18 @@ impl Desk {
         let (was, is) = (spot(self.stood), spot(self.stands));
         let plate = Rect { x: mix(was.0, is.0, along), y: 0.0, w: mix(was.1, is.1, along), h: KEY };
         let place = |id: &'static str, stands: Stands| {
-            row().id(id).justify_center().h(px(KEY)).flex_none().rounded(px(KEY_ROUND + 1.0)).when(self.stands != stands, |key| {
-                key.hover(|key| key.bg(rgb(BAR_HOVER)))
+            row().id(id).justify_center().h(px(KEY)).flex_none().rounded(corners(4.0)).when(self.stands != stands, |key| {
+                key.hover(|key| key.bg(colours().hover))
             })
         };
         row()
             .relative()
             .occlude()
-            .child(at_rect(div(), plate).rounded(px(KEY_ROUND + 1.0)).bg(rgb(BAR_ON)))
+            .child(at_rect(div(), plate).rounded(corners(4.0)).bg(colours().on))
             .child(
                 place("home", Stands::Home)
                     .w(px(PLACE))
-                    .child(icon("bomb", 1.25, ink(BAR_INK)))
+                    .child(icon("bomb", 1.25, colours().ink))
                     .on_click(cx.listener(|desk, _, _, cx| desk.press_mark(cx))),
             )
             .when(panes > 0.0, |keys| {
@@ -822,7 +827,7 @@ impl Desk {
                         .overflow_hidden()
                         .opacity(panes)
                         .gap(em(0.4))
-                        .child(icon("panes", 1.15, ink(BAR_INK)))
+                        .child(icon("panes", 1.15, colours().ink))
                         .child(strong(many.max(1).to_string(), 0.86))
                         .on_click(cx.listener(|desk, _, _, cx| desk.press_panes(cx))),
                 )
@@ -832,30 +837,39 @@ impl Desk {
                     .relative()
                     .ml(px(BETWEEN))
                     .w(px(PLACE))
-                    .child(icon("pad", 1.25, ink(BAR_INK)))
+                    .child(icon("pad", 1.25, colours().ink))
                     // One is going on.
-                    .when(self.game_is_open, |key| key.child(row().absolute().left_0().right_0().bottom(px(2.0)).justify_center().child(dot(0.26, ACCENT))))
+                    .when(self.game_is_open, |key| key.child(row().absolute().left_0().right_0().bottom(px(2.0)).justify_center().child(dot(0.26, colours().accent))))
                     .on_click(cx.listener(|desk, _, _, cx| desk.swap(cx))),
             )
     }
 
+    // An app is drawn in its own theme, frame and all.
     fn widget(&self, id: u32, screen: Screen, at: Rect, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        wearing(self.worn(Some(screen)), || self.widget_in_its_theme(id, screen, at, live, cx))
+    }
+
+    fn widget_in_its_theme(&self, id: u32, screen: Screen, at: Rect, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let out = self.strips_outside.now();
         let face = div().size_full().pt(px(under_strip(out))).children(screen.face(&self.said, at.h - (STRIP_AIR + STRIP) - FRAME_RIM * 2.0));
         at_rect(frame(false, out), at)
             .shadow(shadow())
             .id(("widget", id))
-            .child(paper(screen.paper(), screen.ink()).child(face))
+            .child(paper().child(face))
             .child(over_paper(out).child(strip(screen.icon(), screen.name(), false, out)))
             .when(live, |widget| {
                 widget
                     .cursor_pointer()
-                    .hover(|widget| widget.border_color(edge(true)).bg(rgb(FRAME_IN_USE)))
+                    .hover(|widget| widget.border_color(edge(true)).bg(colours().item_in_use))
                     .on_click(cx.listener(move |desk, _, _, cx| desk.open(screen, Some(desk.from_home(at)), cx)))
             })
     }
 
     fn draw_pane(&self, pane: &Pane, cx: &mut Context<Self>) -> AnyElement {
+        wearing(self.worn(pane.screen), || self.draw_pane_in_its_theme(pane, cx))
+    }
+
+    fn draw_pane_in_its_theme(&self, pane: &Pane, cx: &mut Context<Self>) -> AnyElement {
         let id = pane.id;
         let in_use = self.in_use == Some(id);
         let is_expanded = self.expanded == Some(id);
@@ -871,13 +885,11 @@ impl Desk {
             at.x -= 5.0 * (along * std::f32::consts::TAU).sin() * (1.0 - along * 0.3);
         }
         // Laid out for where the pane is going, so nothing jumps about on the way.
-        let (w, h) = (pane.glide.to.w - 2.0 - FRAME_RIM * 2.0, pane.glide.to.h - 2.0 - FRAME_RIM * 2.0 - STRIP_AIR - STRIP);
+        let edges = (border() + FRAME_RIM) * 2.0;
+        let (w, h) = (pane.glide.to.w - edges, pane.glide.to.h - edges - STRIP_AIR - STRIP);
         let key_shows = self.expand_key.now();
         let came = ease(share(pane.filled, PANE_FADES));
-        let (sign, name, ground, writes) = match pane.screen {
-            Some(screen) => (screen.icon(), screen.name(), screen.paper(), screen.ink()),
-            None => ("plus", "Open here", rgb(choose::PAPER).into(), choose::INK),
-        };
+        let (sign, name) = pane.screen.map_or(("plus", "Open here"), |screen| (screen.icon(), screen.name()));
         let content = match pane.screen {
             Some(screen) => screen.full(id, w, h, &self.said, cx),
             None => choose::full(id, h, cx),
@@ -889,7 +901,7 @@ impl Desk {
             .occlude()
             .on_mouse_down(MouseButton::Left, cx.listener(move |desk, _, _, cx| desk.use_pane(id, cx)))
             .child(
-                paper(ground, writes)
+                paper()
                     .child(
                         div()
                             .id(("screen", id))
@@ -915,22 +927,21 @@ impl Desk {
                                     desk.take_pane(id, inside(press.position), cx);
                                 }),
                             )
-                            .child(pane_key("split", id, "split", BAR_ON).on_click(cx.listener(move |desk, _, _, cx| desk.split(id, cx))))
+                            .child(pane_key("split", id, "split", colours().on).on_click(cx.listener(move |desk, _, _, cx| desk.split(id, cx))))
                             .when(key_shows > 0.0, |strip| {
                                 strip.child(
-                                    pane_key("expand", id, if is_expanded { "shrink" } else { "expand" }, BAR_ON)
+                                    pane_key("expand", id, if is_expanded { "shrink" } else { "expand" }, colours().on)
                                         .w(px(24.0 * key_shows))
                                         .overflow_hidden()
                                         .opacity(key_shows)
                                         .on_click(cx.listener(move |desk, _, _, cx| desk.expand(id, cx))),
                                 )
                             })
-                            .child(pane_key("close", id, "x", CLOSE).on_click(cx.listener(move |desk, _, _, cx| desk.close(id, cx)))),
+                            .child(pane_key("close", id, "x", colours().danger).on_click(cx.listener(move |desk, _, _, cx| desk.close(id, cx)))),
                     )
             )
             .when(lifted > 0.0, |pane| {
-                let dark = rgba(0x0F0D13_00 | (0x60 as f32 * lifted) as u32);
-                pane.child(div().absolute().inset_0().rounded(px(FRAME_ROUND - 1.0)).bg(dark))
+                pane.child(div().absolute().inset_0().rounded(corners(1.0)).bg(faint(colours().plate, 0.38 * lifted)))
             })
             .into_any_element()
     }
@@ -939,7 +950,7 @@ impl Desk {
         if self.expanded.is_some() {
             return Vec::new();
         }
-        let lines = self.tree.as_ref().map(|tree| tree.place(self.all()).1).unwrap_or_default();
+        let lines = self.tree.as_ref().map(|tree| tree.place(self.all(), self.gap()).1).unwrap_or_default();
         let draw = |line: crate::tree::Line| {
             let held = matches!(self.hand, Some(Hand::Line { after, .. }) if after == line.after);
             let row = line.along == Along::Row;
@@ -964,8 +975,8 @@ impl Desk {
                         .w(px(if row { thick } else { long }))
                         .h(px(if row { long } else { thick }))
                         .rounded_full()
-                        .when(held, |grip| grip.bg(rgba(GRIP)))
-                        .group_hover("line", |grip| grip.bg(rgba(GRIP))),
+                        .when(held, |grip| grip.bg(colours().grip))
+                        .group_hover("line", |grip| grip.bg(colours().grip)),
                 )
                 .into_any_element()
         };
@@ -979,10 +990,10 @@ impl Desk {
         if shows > 0.0 {
             out.push(
                 at_rect(div(), self.marker.now())
-                    .rounded(px(FRAME_ROUND))
+                    .rounded(corners(0.0))
                     .border_2()
-                    .border_color(rgb(ACCENT))
-                    .bg(rgba(MARKER))
+                    .border_color(colours().accent)
+                    .bg(colours().marker)
                     .opacity(shows)
                     .into_any_element(),
             );
@@ -990,7 +1001,7 @@ impl Desk {
         let cursor = match &self.hand {
             Some(Hand::Line { after, .. }) => {
                 let row = self.tree.as_ref().is_some_and(|tree| {
-                    tree.place(self.all()).1.iter().any(|line| line.after == *after && line.along == Along::Row)
+                    tree.place(self.all(), self.gap()).1.iter().any(|line| line.after == *after && line.along == Along::Row)
                 });
                 if row { CursorStyle::ResizeLeftRight } else { CursorStyle::ResizeUpDown }
             }
@@ -1015,8 +1026,8 @@ impl Desk {
                                 .h(px(34.0))
                                 .px(em(0.9))
                                 .gap(em(0.5))
-                                .text_color(ink(FRAME_INK))
-                                .child(icon(sign, 0.95, ink(FRAME_INK)))
+                                .text_color(colours().ink)
+                                .child(icon(sign, 0.95, colours().ink))
                                 .child(strong(name, 0.86)),
                         )
                         .into_any_element(),
@@ -1063,9 +1074,9 @@ impl Desk {
             .left(px(RIM - AROUND))
             .right(px(RIM - AROUND))
             .bottom(px(RIM - AROUND))
-            .rounded(px(ROUND + AROUND))
+            .rounded(px(worn().round + AROUND))
             .border(px(AROUND))
-            .border_color(rgb(PLATE))
+            .border_color(colours().plate)
     }
 
     fn is_moving(&self) -> bool {
@@ -1077,6 +1088,7 @@ impl Desk {
             || self.panes_key.is_moving()
             || self.stepped.elapsed() < STEPS
             || self.home.is_moving()
+            || self.dress.is_changing()
             || self.marker.is_moving()
             || self.marker_shows.is_moving()
             || matches!(self.hand, Some(Hand::Pane { lifted: Some(since), .. }) if since.elapsed() < PANE_FADES)
@@ -1093,6 +1105,7 @@ impl Desk {
 
 impl Render for Desk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        wear(self.worn(None));
         let size = window.viewport_size();
         let space = (f32::from(size.width) - RIM * 2.0, f32::from(size.height) - RIM * 2.0);
         if space != self.space {
@@ -1128,9 +1141,9 @@ impl Render for Desk {
             .on_action(cx.listener(|desk, _: &Swap, _, cx| desk.swap(cx)))
             .on_action(cx.listener(|desk, _: &LetGo, _, cx| desk.let_go(cx)))
             .on_key_down(cx.listener(Self::press_key))
-            .font_family(SANS)
-            .text_size(em(1.0))
-            .text_color(ink(BAR_INK))
+            .font_family(sans())
+            .text_size(letters(1.0))
+            .text_color(colours().ink)
             .child(
                 div()
                     .absolute()
@@ -1229,51 +1242,51 @@ fn strip(sign: &'static str, name: &'static str, in_use: bool, outside: f32) -> 
         .items_center()
         .pl(em(0.6))
         .pr(px(2.0))
-        .text_color(ink(FRAME_INK))
-        .when(outside < 1.0, |strip| strip.child(floats(in_use, if in_use { FRAME_IN_USE } else { FRAME }, 1.0 - outside, true)))
-        .child(icon(sign, 1.12, ink(FRAME_INK)).mr(em(0.5)))
+        .text_color(colours().ink)
+        .when(outside < 1.0, |strip| strip.child(floats(in_use, if in_use { colours().item_in_use } else { colours().item }, 1.0 - outside, true)))
+        .child(icon(sign, 1.12, colours().ink).mr(em(0.5)))
         .child(one_line(strong(name, 0.86)).flex_1())
 }
 
-fn pane_key(name: &'static str, id: u32, sign: &'static str, hover: u32) -> Stateful<Div> {
+fn pane_key(name: &'static str, id: u32, sign: &'static str, hover: Rgba) -> Stateful<Div> {
     row()
         .id((name, id))
         .justify_center()
         .size(px(24.0))
         .flex_none()
-        .rounded(px(KEY_ROUND - 1.0))
-        .hover(move |key| key.bg(rgb(hover)))
+        .rounded(corners(6.0))
+        .hover(move |key| key.bg(hover))
         // A press here doesn't take the pane in the hand.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(icon(sign, 0.92, ink(FRAME_INK)))
+        .child(icon(sign, 0.92, colours().ink))
 }
 
-fn paper(ground: Background, writes: u32) -> Div {
+fn paper() -> Div {
     div()
         .relative()
         .flex_1()
         .min_h_0()
-        .rounded(px(PAPER_ROUND))
+        .rounded(corners(4.0))
         .overflow_hidden()
-        .bg(ground)
-        .text_color(ink(writes))
+        .bg(sheet().paper())
+        .text_color(sheet().ink)
 }
 
 fn key(id: &'static str) -> Stateful<Div> {
-    row().id(id).justify_center().h(px(KEY)).rounded(px(KEY_ROUND + 1.0)).hover(|key| key.bg(rgb(BAR_HOVER)))
+    row().id(id).justify_center().h(px(KEY)).rounded(corners(4.0)).hover(|key| key.bg(colours().hover))
 }
 
-fn window_key(sign: &'static str, does: WindowControlArea, hover: u32) -> Stateful<Div> {
+fn window_key(sign: &'static str, does: WindowControlArea, hover: Rgba) -> Stateful<Div> {
     row()
         .id(sign)
         .justify_center()
         .occlude()
         .w(px(PLACE))
         .h(px(KEY))
-        .rounded(px(KEY_ROUND + 1.0))
+        .rounded(corners(4.0))
         .font_family(WINDOWS_ICONS)
-        .text_color(ink(BAR_INK))
-        .hover(move |key| key.bg(rgb(hover)))
+        .text_color(colours().ink)
+        .hover(move |key| key.bg(hover))
         .window_control_area(does)
         .child(words(sign, 0.72))
 }

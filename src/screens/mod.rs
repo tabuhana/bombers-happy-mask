@@ -10,12 +10,13 @@ mod weather;
 
 use serde::{Deserialize, Serialize};
 
-use gpui::{AnyElement, Background, Context, linear_color_stop, linear_gradient, rgb};
+use gpui::{AnyElement, Context, rgb, rgba};
 
 use crate::desk::Desk;
+use crate::theme::Sheet;
 use moods::Mood;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Screen {
     Gifts,
     Piranesi,
@@ -88,24 +89,72 @@ impl Screen {
         }
     }
 
-    pub fn paper(self) -> Background {
+    // Its own paper and inks, for the look that lets every app have them.
+    pub fn sheet(self) -> Sheet {
+        let note = Sheet {
+            top: rgb(0xFBF8F2),
+            end: rgb(0xFBF8F2),
+            ink: rgb(0x2B2522),
+            soft: rgb(0x7F7166),
+            edge: rgb(0xB5A89C),
+            card: rgb(0xFFFFFF),
+            tint: rgb(0xF2EADF),
+            tint_on: rgb(0xE5D9C8),
+            mark: rgb(0xB5643C),
+            red: rgb(0xB9504A),
+            orange: rgb(0xD9A27C),
+            yellow: rgb(0xF2BE57),
+            green: rgb(0x4F7A5B),
+            blue: rgb(0x4C7391),
+            magenta: rgb(0x74588F),
+        };
         match self {
-            Screen::Gifts | Screen::Piranesi | Screen::Notebook => rgb(0xFBF8F2).into(),
-            Screen::Calendar => rgb(0xFBF3EC).into(),
-            Screen::Food => rgb(0xF2F4EC).into(),
-            Screen::Moods => rgb(0xF6F2FB).into(),
-            Screen::Weather => {
-                linear_gradient(165.0, linear_color_stop(rgb(0x1F3760), 0.0), linear_color_stop(rgb(0x2D5784), 1.0))
-            }
-        }
-    }
-
-    pub fn ink(self) -> u32 {
-        match self {
-            Screen::Gifts | Screen::Piranesi | Screen::Notebook | Screen::Calendar => 0x2B2522,
-            Screen::Food => 0x27321F,
-            Screen::Weather => 0xF3F7FC,
-            Screen::Moods => 0x342B48,
+            Screen::Gifts | Screen::Piranesi | Screen::Notebook => note,
+            Screen::Calendar => Sheet {
+                top: rgb(0xFBF3EC),
+                end: rgb(0xFBF3EC),
+                soft: rgb(0x7C6F68),
+                edge: rgb(0xEADFD6),
+                mark: rgb(0xB9603F),
+                orange: rgb(0xB9603F),
+                ..note
+            },
+            Screen::Food => Sheet {
+                top: rgb(0xF2F4EC),
+                end: rgb(0xF2F4EC),
+                ink: rgb(0x27321F),
+                soft: rgb(0x6B7660),
+                edge: rgb(0xE2E7D8),
+                tint_on: rgb(0xDDE8CC),
+                mark: rgb(0x9DB97C),
+                ..note
+            },
+            Screen::Moods => Sheet {
+                top: rgb(0xF6F2FB),
+                end: rgb(0xF6F2FB),
+                ink: rgb(0x342B48),
+                soft: rgb(0x7C7193),
+                edge: rgb(0xE6DEF1),
+                tint: rgb(0xEAE4F2),
+                mark: rgb(0x7A5CC2),
+                yellow: rgb(0xF2BE57),
+                green: rgb(0x9FCB8C),
+                blue: rgb(0x93B6DC),
+                magenta: rgb(0xB9A3DD),
+                red: rgb(0xE39191),
+                ..note
+            },
+            Screen::Weather => Sheet {
+                top: rgb(0x1F3760),
+                end: rgb(0x2D5784),
+                ink: rgb(0xF3F7FC),
+                soft: rgb(0xC9D8EA),
+                edge: rgba(0xD6E4F538),
+                tint: rgba(0x05122859),
+                blue: rgb(0x8EC5F2),
+                yellow: rgb(0xF6C677),
+                ..note
+            },
         }
     }
 

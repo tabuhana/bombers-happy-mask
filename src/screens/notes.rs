@@ -1,17 +1,11 @@
 use gpui::{
     AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder, px, relative, rgb,
+    prelude::FluentBuilder, px, relative,
 };
 
 use super::Said;
 use crate::desk::Desk;
-use crate::look::{SERIF, column, em, icon, ink, row, strong, words};
-
-const SOFT: u32 = 0x85776C;
-const DONE: u32 = 0x9A8D82;
-const RUST: u32 = 0xB5643C;
-const BOX_EDGE: u32 = 0xB5A89C;
-const PAPER: u32 = 0xFBF8F2;
+use crate::look::{column, em, icon, ink_on, letters, row, serif, sheet, small_corners, strong, words};
 
 const GIFTS: [&str; 6] = [
     "Wool socks for Dad, the grey ones",
@@ -28,10 +22,10 @@ fn page(w: f32, folder: &'static str, title: &'static str) -> Div {
     let narrow = w < 420.0;
     let page = column()
         .max_w(em(44.0))
-        .text_size(em(1.0))
+        .text_size(letters(1.0))
         .line_height(relative(1.6))
-        .child(row().gap(em(0.45)).mb(em(0.75)).text_color(ink(SOFT)).child(icon("folder", 0.82, ink(SOFT))).child(words(folder, 0.82)))
-        .child(strong(title, if narrow { 1.5 } else { 1.85 }).font_family(SERIF).mb(em(1.0)));
+        .child(row().gap(em(0.45)).mb(em(0.75)).text_color(sheet().soft).child(icon("folder", 0.82, sheet().soft)).child(words(folder, 0.82)))
+        .child(strong(title, if narrow { 1.5 } else { 1.85 }).font_family(serif()).mb(em(1.0)));
     if narrow { page.px(em(1.2)).pt(em(1.1)).pb(em(1.4)) } else { page.px(em(2.0)).pt(em(1.6)).pb(em(2.0)) }
 }
 
@@ -51,7 +45,7 @@ fn points(lines: &[&'static str]) -> Div {
 
 fn tags(names: &[&'static str]) -> Div {
     row().flex_wrap().gap(em(0.4)).mt(em(0.6)).children(names.iter().map(|name| {
-        words(*name, 0.8).px(em(0.55)).py(em(0.25)).rounded_full().bg(rgb(0xF0E8DC)).text_color(ink(0x6E5B4C))
+        words(*name, 0.8).px(em(0.55)).py(em(0.25)).rounded(small_corners(0.75)).bg(sheet().tint).text_color(sheet().soft)
     }))
 }
 
@@ -60,10 +54,10 @@ fn tick_box(done: bool, size: f32) -> Div {
         .justify_center()
         .size(em(size))
         .flex_none()
-        .rounded(em(size * 0.28))
+        .rounded(small_corners(size * 0.28))
         .border(px(1.5))
-        .border_color(rgb(if done { RUST } else { BOX_EDGE }))
-        .when(done, |square| square.bg(rgb(RUST)).child(icon("tick", size * 0.7, ink(PAPER))))
+        .border_color(if done { sheet().mark } else { sheet().edge })
+        .when(done, |square| square.bg(sheet().mark).child(icon("tick", size * 0.7, ink_on(sheet().mark))))
 }
 
 pub fn gifts(pane: u32, w: f32, said: &Said, cx: &mut Context<Desk>) -> AnyElement {
@@ -74,7 +68,7 @@ pub fn gifts(pane: u32, w: f32, said: &Said, cx: &mut Context<Desk>) -> AnyEleme
             .cursor_pointer()
             .child(tick_box(done, 1.05))
             .child(
-                div().flex_1().min_w_0().when(done, |line| line.text_color(ink(DONE)).line_through()).child(*gift),
+                div().flex_1().min_w_0().when(done, |line| line.text_color(sheet().soft).line_through()).child(*gift),
             )
             .on_click(cx.listener(move |desk, _, _, cx| {
                 desk.said.ticked[at] = !desk.said.ticked[at];
@@ -100,10 +94,10 @@ pub fn piranesi(w: f32) -> AnyElement {
                 .mb(em(0.9))
                 .pl(em(1.0))
                 .border_l(em(0.2))
-                .border_color(rgb(0xD9A27C))
-                .font_family(SERIF)
+                .border_color(sheet().orange)
+                .font_family(serif())
                 .italic()
-                .text_size(em(1.05))
+                .text_size(letters(1.05))
                 .child("The Beauty of the House is immeasurable; its Kindness infinite."),
         )
         .child(say("He keeps a journal with an index, and the index is how he finds out who he was. I like that the clue is a notebook."))
@@ -118,7 +112,7 @@ pub fn piranesi(w: f32) -> AnyElement {
 }
 
 fn small(title: &'static str) -> Div {
-    column().size_full().px(em(1.05)).py(em(0.9)).child(strong(title, 1.15).font_family(SERIF).mb(em(0.55)))
+    column().size_full().px(em(1.05)).py(em(0.9)).child(strong(title, 1.15).font_family(serif()).mb(em(0.55)))
 }
 
 pub fn gifts_face(said: &Said) -> AnyElement {
@@ -127,17 +121,17 @@ pub fn gifts_face(said: &Said) -> AnyElement {
             row()
                 .gap(em(0.45))
                 .mb(em(0.36))
-                .child(div().size(em(0.68)).flex_none().rounded(em(0.18)).border(px(1.5)).map(|square| {
-                    let colour = rgb(if done { RUST } else { BOX_EDGE });
+                .child(div().size(em(0.68)).flex_none().rounded(small_corners(0.18)).border(px(1.5)).map(|square| {
+                    let colour = if done { sheet().mark } else { sheet().edge };
                     square.border_color(colour).when(done, |square| square.bg(colour))
                 }))
-                .child(words(*gift, 0.84).when(done, |line| line.text_color(ink(DONE)).line_through()))
+                .child(words(*gift, 0.84).when(done, |line| line.text_color(sheet().soft).line_through()))
         }))
         .into_any_element()
 }
 
 pub fn piranesi_face() -> AnyElement {
-    let say = |text| words(text, 0.84).line_height(relative(1.5)).text_color(ink(0x4D433D)).mb(em(0.4));
+    let say = |text| words(text, 0.84).line_height(relative(1.5)).mb(em(0.4));
     small("Piranesi")
         .child(say("Finished it on the train home. The House is the whole world to him, and he is happy there."))
         .child(say("He keeps a journal with an index, and the index is how he finds out who he was."))

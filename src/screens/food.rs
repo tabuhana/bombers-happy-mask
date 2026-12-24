@@ -1,9 +1,8 @@
-use gpui::{AnyElement, Div, IntoElement, ParentElement, Styled, div, prelude::FluentBuilder, relative, rgb};
+use gpui::{AnyElement, Div, IntoElement, ParentElement, Styled, div, prelude::FluentBuilder, relative};
 
-use crate::look::{DISPLAY, column, em, ink, one_line, row, strong, words};
+use crate::look::{column, display, em, one_line, row, sheet, small_corners, strong, words};
+use crate::theme::blend;
 
-const SOFT: u32 = 0x6B7660;
-const EDGE: u32 = 0xE2E7D8;
 const TODAY: usize = 2;
 
 const WEEK: [(&str, &str, [&str; 3]); 7] = [
@@ -18,6 +17,7 @@ const WEEK: [(&str, &str, [&str; 3]); 7] = [
 const MEALS: [&str; 3] = ["Breakfast", "Lunch", "Dinner"];
 
 fn meal(what: &'static str, today: bool) -> Div {
+    let sheet = sheet();
     words(what, 0.86)
         .flex_1()
         .min_w_0()
@@ -26,14 +26,15 @@ fn meal(what: &'static str, today: bool) -> Div {
         .line_height(relative(1.3))
         .px(em(0.55))
         .py(em(0.5))
-        .rounded(em(0.52))
+        .rounded(small_corners(0.52))
         .border_1()
-        .border_color(rgb(if today { 0xC5D6AE } else { EDGE }))
+        .border_color(if today { blend(sheet.tint_on, sheet.mark, 0.4) } else { sheet.edge })
         .when(what.is_empty(), |cell| cell.border_dashed())
-        .when(!what.is_empty(), |cell| cell.bg(rgb(if today { 0xDDE8CC } else { 0xFFFFFF })))
+        .when(!what.is_empty(), |cell| cell.bg(if today { sheet.tint_on } else { sheet.card }))
 }
 
 pub fn full(w: f32) -> AnyElement {
+    let sheet = sheet();
     // A narrow pane keeps today and the days next to it.
     let reach = if w < 420.0 { 0 } else if w < 728.0 { 1 } else { WEEK.len() };
     let days = || WEEK.iter().enumerate().filter(move |(at, _)| at.abs_diff(TODAY) <= reach);
@@ -45,9 +46,9 @@ pub fn full(w: f32) -> AnyElement {
             .px(em(0.45))
             .pt(em(0.3))
             .pb(em(0.4))
-            .when(at == TODAY, |head| head.rounded_t(em(0.52)).bg(rgb(0xDDE8CC)))
+            .when(at == TODAY, |head| head.rounded_t(small_corners(0.52)).bg(sheet.tint_on))
             .child(strong(*day, 0.84))
-            .child(words(*date, 0.84).text_color(ink(SOFT)))
+            .child(words(*date, 0.84).text_color(sheet.soft))
     });
     let rows = MEALS.iter().enumerate().map(|(which, name)| {
         div()
@@ -55,7 +56,7 @@ pub fn full(w: f32) -> AnyElement {
             .flex_1()
             .min_h_0()
             .gap(em(0.35))
-            .child(label().child(strong(*name, 0.78).pt(em(0.6)).text_color(ink(SOFT))))
+            .child(label().child(strong(*name, 0.78).pt(em(0.6)).text_color(sheet.soft)))
             .children(days().map(move |(at, (_, _, meals))| meal(meals[which], at == TODAY)))
     });
     column()
@@ -67,8 +68,8 @@ pub fn full(w: f32) -> AnyElement {
             row()
                 .items_baseline()
                 .gap(em(0.8))
-                .child(strong("This week", 1.45).font_family(DISPLAY))
-                .child(words("21 to 27 December", 0.92).text_color(ink(SOFT))),
+                .child(strong("This week", 1.45).font_family(display()))
+                .child(words("21 to 27 December", 0.92).text_color(sheet.soft)),
         )
         .child(
             column()
@@ -82,6 +83,7 @@ pub fn full(w: f32) -> AnyElement {
 }
 
 pub fn face(h: f32) -> AnyElement {
+    let sheet = sheet();
     let fit = ((h - 38.0) / 34.0).max(1.0) as usize;
     let (_, _, meals) = WEEK[TODAY];
     column()
@@ -94,11 +96,11 @@ pub fn face(h: f32) -> AnyElement {
             row()
                 .px(em(0.55))
                 .py(em(0.3))
-                .rounded(em(0.48))
+                .rounded(small_corners(0.48))
                 .border_1()
-                .border_color(rgb(EDGE))
-                .bg(rgb(0xFFFFFF))
-                .child(words(*name, 0.86).w(em(4.5)).flex_none().text_color(ink(SOFT)))
+                .border_color(sheet.edge)
+                .bg(sheet.card)
+                .child(words(*name, 0.86).w(em(5.2)).flex_none().text_color(sheet.soft))
                 .child(one_line(words(what, 0.86)))
         }))
         .into_any_element()

@@ -8,6 +8,7 @@ mod play;
 mod screens;
 mod settings;
 mod studio;
+mod theme;
 mod tree;
 
 use std::path::{Path, PathBuf};
@@ -52,6 +53,10 @@ fn open(cx: &mut App) {
         for file in ["home.json", "settings.json"] {
             let _ = std::fs::remove_file(saves().join(file));
         }
+        // A theme of the user's own, made for Omarchy before it had `colors.toml`.
+        let mine = saves().join("themes/mine");
+        let made = std::fs::create_dir_all(&mine).and_then(|()| std::fs::write(mine.join("alacritty.toml"), check::A_THEME));
+        made.expect("the check can write its theme");
     }
     let studio = Studio::new(cx.svg_renderer(), saves().join("pictures"));
     cx.spawn(async move |cx| {

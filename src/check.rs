@@ -1,4 +1,4 @@
-// `happy-mask.exe --check` tries the swap by itself, `--check-panes` the panes, `--check-home` Home, `--check-looks` the two looks, and then the window closes.
+// `happy-mask.exe --check` tries the swap by itself, `--check-panes` the panes, `--check-home` Home, `--check-looks` the two looks, `--check-themes` the themes, and then the window closes.
 // The real mouse and keys are left alone.
 
 use std::path::Path;
@@ -12,7 +12,25 @@ use crate::desk::Desk;
 use crate::drops::by_hand::{self, Step};
 use crate::play::{self, Mouse, Order};
 use crate::screens::Screen;
+use crate::settings::{GAPS, ROUNDEST, Settings, THICKEST};
+use crate::theme::Made;
 use crate::tree::Rect;
+
+pub const A_THEME: &str = r##"
+[colors.primary]
+background = "#102a2e"
+foreground = "#d8ece6"
+
+[colors.normal]
+black = "#17383d"
+red = "#e88873"
+green = "#8fcf9b"
+yellow = "#e3c878"
+blue = "#7fc0d8"
+magenta = "#c5a3dc"
+cyan = "#86d3c8"
+white = "#d8ece6"
+"##;
 
 struct Check<'a> {
     desk: Entity<Desk>,
@@ -29,6 +47,7 @@ pub fn run(desk: Entity<Desk>, window: &mut Window, cx: &mut App) {
                 "--check-panes" => check.panes().await,
                 "--check-home" => check.home().await,
                 "--check-looks" => check.looks().await,
+                "--check-themes" => check.themes().await,
                 _ => check.swap().await,
             };
             if let Err(error) = done {
@@ -126,6 +145,71 @@ impl Check<'_> {
         let (from, to) = (Desk::in_window(from), Desk::in_window(to));
         self.drag(from, to).await;
         self.release(to).await;
+    }
+
+    async fn dressed(&mut self, picture: &str) -> anyhow::Result<()> {
+        self.until("everything has faded to it", 2000, Desk::is_dressed).await?;
+        self.wait(300).await;
+        self.picture(picture)
+    }
+
+    async fn themes(&mut self) -> anyhow::Result<()> {
+        std::fs::create_dir_all(shots())?;
+        self.wait(900).await;
+        self.picture("t0-as-it-came")?;
+        self.ask(|desk, cx| desk.arrange_home(true, cx))?;
+        self.wait(300).await;
+        self.click(Desk::in_window((41.0, 41.0 + 58.0 * 3.0))).await;
+        self.wait(500).await;
+        self.picture("t1-the-rail")?;
+
+        // Corners, border and gaps, by hand.
+        for (nth, along, name) in [(3, 1.0, "corners"), (4, 0.75, "border"), (5, 1.0, "gaps")] {
+            let (x, y) = self.ask(|desk, _| (desk.slider(nth, along), desk.slider_line(nth)))?;
+            let from = self.ask(|desk, _| desk.slider(nth, 0.5))?;
+            self.drag((from, y), (x, y)).await;
+            self.release((x, y)).await;
+            let shape = self.ask(|desk, _| desk.settings.shape())?;
+            let (is, wanted) = [(shape.round, ROUNDEST), (shape.border, THICKEST * 0.75), (shape.gap, GAPS.1)][nth - 3];
+            self.tell(&format!("the slider sets the {name} to {is}"), (is - wanted).abs() <= 1.0);
+        }
+        self.wait(100).await;
+        self.picture("t2-rounder")?;
+        let kept = Settings::load() == self.ask(|desk, _| desk.settings.clone())?;
+        self.tell("and that is kept", kept);
+
+        self.ask(|desk, cx| desk.choose_theme(None, Some("tokyo-night".into()), cx))?;
+        self.wait(120).await;
+        self.picture("t3-fading")?;
+        self.dressed("t4-tokyo-night").await?;
+        self.ask(|desk, cx| desk.make_of(Made::Terminal, cx))?;
+        self.dressed("t5-terminal").await?;
+        self.ask(|desk, cx| desk.arrange_home(false, cx))?;
+        for screen in [Screen::Moods, Screen::Food, Screen::Notebook] {
+            self.ask(|desk, cx| desk.open(screen, None, cx))?;
+            self.wait(450).await;
+        }
+        self.dressed("t6-terminal-panes").await?;
+        self.ask(|desk, cx| desk.choose_theme(Some(Screen::Food), Some("catppuccin-latte".into()), cx))?;
+        self.dressed("t7-one-with-its-own").await?;
+        self.ask(|desk, cx| desk.change_look(cx))?;
+        self.wait(500).await;
+        self.picture("t7b-bars-outside")?;
+        self.ask(|desk, cx| desk.change_look(cx))?;
+        self.wait(500).await;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("mine".into()), cx))?;
+        self.dressed("t8-from-a-folder").await?;
+        self.ask(|desk, cx| desk.make_of(Made::Solid, cx))?;
+        self.ask(|desk, cx| desk.choose_theme(Some(Screen::Food), None, cx))?;
+        for theme in ["rose-pine", "gruvbox", "white", "last-horizon"] {
+            self.ask(|desk, cx| desk.choose_theme(None, Some(theme.into()), cx))?;
+            self.dressed(&format!("t9-{theme}")).await?;
+        }
+        self.ask(|desk, cx| desk.choose_theme(None, None, cx))?;
+        self.dressed("t9-happy-mask").await?;
+        let kept = Settings::load() == self.ask(|desk, _| desk.settings.clone())?;
+        self.tell("the last of it is kept too", kept);
+        Ok(())
     }
 
     async fn looks(&mut self) -> anyhow::Result<()> {

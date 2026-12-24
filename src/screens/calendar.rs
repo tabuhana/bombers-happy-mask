@@ -1,20 +1,20 @@
-use gpui::{AnyElement, Div, IntoElement, ParentElement, Styled, div, prelude::FluentBuilder, px, rgb, rgba};
+use gpui::{AnyElement, Div, IntoElement, ParentElement, Rgba, Styled, div, prelude::FluentBuilder, px, rgba};
 
-use crate::look::{DISPLAY, FRAME_INK, PAPER_ROUND, column, em, ink, one_line, row, strong, words};
+use crate::look::{column, corners, display, em, ink_on, one_line, row, sheet, small_corners, strong, words};
+use crate::theme::Sheet;
 
-const SOFT: u32 = 0x7C6F68;
-const EDGE: u32 = 0xEADFD6;
 const TODAY: usize = 23;
 const DAYS: usize = 31;
 // December 2026 begins on a Tuesday.
 const BLANKS: usize = 1;
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-const PINE: u32 = 0x4F7A5B;
-const CLAY: u32 = 0xB9603F;
-const PLUM: u32 = 0x74588F;
+type Hue = fn(&Sheet) -> Rgba;
+const PINE: Hue = |sheet| sheet.green;
+const CLAY: Hue = |sheet| sheet.orange;
+const PLUM: Hue = |sheet| sheet.magenta;
 
-const PLANS: [(usize, &str, &str, u32); 11] = [
+const PLANS: [(usize, &str, &str, Hue); 11] = [
     (2, "Dentist", "09:30", CLAY),
     (5, "Market with Lin", "11:00", PINE),
     (9, "Choir", "19:00", PLUM),
@@ -28,13 +28,14 @@ const PLANS: [(usize, &str, &str, u32); 11] = [
     (31, "Fireworks", "23:30", PLUM),
 ];
 
-fn plan(what: &'static str, colour: u32) -> Div {
-    one_line(words(what, 0.76)).w_full().px(em(0.4)).py(em(0.02)).rounded(px(PAPER_ROUND)).bg(rgb(colour)).text_color(ink(FRAME_INK))
+fn plan(what: &'static str, colour: Rgba) -> Div {
+    one_line(words(what, 0.76)).w_full().px(em(0.4)).py(em(0.02)).rounded(corners(4.0)).bg(colour).text_color(ink_on(colour))
 }
 
 // What is still to come, a line each.
 fn agenda(most: usize) -> impl Iterator<Item = Div> {
-    PLANS.iter().filter(|(day, ..)| *day >= TODAY).take(most).map(|(day, what, time, colour)| {
+    let sheet = sheet();
+    PLANS.iter().filter(|(day, ..)| *day >= TODAY).take(most).map(move |(day, what, time, colour)| {
         row()
             .gap(em(0.7))
             .child(
@@ -42,26 +43,27 @@ fn agenda(most: usize) -> impl Iterator<Item = Div> {
                     .items_center()
                     .flex_none()
                     .w(em(2.5))
-                    .child(words(WEEKDAYS[(day - 1 + BLANKS) % 7], 0.7).text_color(ink(SOFT)))
-                    .child(strong(day.to_string(), 1.05).when(*day == TODAY, |day| day.text_color(ink(CLAY)))),
+                    .child(words(WEEKDAYS[(day - 1 + BLANKS) % 7], 0.7).text_color(sheet.soft))
+                    .child(strong(day.to_string(), 1.05).when(*day == TODAY, |day| day.text_color(sheet.mark))),
             )
-            .child(div().w(px(3.0)).h(em(1.9)).flex_none().rounded_full().bg(rgb(*colour)))
+            .child(div().w(px(3.0)).h(em(1.9)).flex_none().rounded_full().bg(colour(&sheet)))
             .child(
                 column()
                     .min_w_0()
                     .child(one_line(words(*what, 0.9)))
-                    .when(!time.is_empty(), |line| line.child(words(*time, 0.76).text_color(ink(SOFT)))),
+                    .when(!time.is_empty(), |line| line.child(words(*time, 0.76).text_color(sheet.soft))),
             )
     })
 }
 
 pub fn full(w: f32, h: f32) -> AnyElement {
+    let sheet = sheet();
     let page = column()
         .size_full()
         .px(em(1.5))
         .py(em(1.4))
         .gap(em(0.8))
-        .child(strong("December 2026", 1.45).font_family(DISPLAY));
+        .child(strong("December 2026", 1.45).font_family(display()));
     if w < 560.0 || h < 380.0 {
         return page.child(column().gap(em(0.8)).children(agenda(6))).into_any_element();
     }
@@ -75,15 +77,15 @@ pub fn full(w: f32, h: f32) -> AnyElement {
             .overflow_hidden()
             .gap(em(0.25))
             .p(em(0.35))
-            .rounded(em(0.45))
+            .rounded(small_corners(0.45))
             // Days outside the month have the edge too, unseen, so every week lines up.
             .border_1()
             .border_color(rgba(0))
-            .when(day.is_some(), |cell| cell.border_color(rgb(if today { CLAY } else { EDGE })).bg(rgb(0xFFFFFF)))
+            .when(day.is_some(), |cell| cell.border_color(if today { sheet.mark } else { sheet.edge }).bg(sheet.card))
             .children(day.map(|day| {
-                strong(day.to_string(), 0.82).when(day < TODAY, |day| day.text_color(ink(SOFT))).when(today, |day| day.text_color(ink(CLAY)))
+                strong(day.to_string(), 0.82).when(day < TODAY, |day| day.text_color(sheet.soft)).when(today, |day| day.text_color(sheet.mark))
             }))
-            .children(PLANS.iter().filter(|(on, ..)| Some(*on) == day).map(|(_, what, _, colour)| plan(what, *colour)))
+            .children(PLANS.iter().filter(|(on, ..)| Some(*on) == day).map(|(_, what, _, colour)| plan(what, colour(&sheet))))
     };
     let weeks = (0..(BLANKS + DAYS).div_ceil(7))
         .map(|week| div().flex().flex_1().min_h_0().gap(em(0.35)).children((0..7).map(|at| cell(week * 7 + at))));
@@ -92,7 +94,7 @@ pub fn full(w: f32, h: f32) -> AnyElement {
             .flex_1()
             .min_h_0()
             .gap(em(0.35))
-            .child(row().gap(em(0.35)).children(WEEKDAYS.map(|day| words(day, 0.8).flex_1().px(em(0.35)).text_color(ink(SOFT)))))
+            .child(row().gap(em(0.35)).children(WEEKDAYS.map(|day| words(day, 0.8).flex_1().px(em(0.35)).text_color(sheet.soft))))
             .children(weeks),
     )
     .into_any_element()

@@ -2202,6 +2202,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tiny-skia",
+ "toml 1.2.3+spec-1.1.0",
  "unicode-segmentation",
  "webview2-com",
  "windows 0.61.3",

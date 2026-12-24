@@ -34,7 +34,6 @@ pub enum Along {
     Column,
 }
 
-pub const GAP: f32 = 8.0;
 const MIN_W: f32 = 260.0;
 const MIN_H: f32 = 180.0;
 
@@ -59,6 +58,7 @@ pub struct Line {
     pub after: u32,
     pub along: Along,
     pub at: Rect,
+    gap: f32,
     from: f32,
     total: f32,
     least: (f32, f32),
@@ -67,15 +67,15 @@ pub struct Line {
 impl Line {
     pub fn middle(&self) -> f32 {
         match self.along {
-            Along::Row => self.at.x + GAP / 2.0,
-            Along::Column => self.at.y + GAP / 2.0,
+            Along::Row => self.at.x + self.gap / 2.0,
+            Along::Column => self.at.y + self.gap / 2.0,
         }
     }
 
     // The share that puts the line's middle there, as far as the panes on both sides stay usable.
     pub fn share_at(&self, middle: f32) -> f32 {
         let (low, high) = (self.least.0 / self.total, 1.0 - self.least.1 / self.total);
-        if low > high { 0.5 } else { ((middle - GAP / 2.0 - self.from) / self.total).clamp(low, high) }
+        if low > high { 0.5 } else { ((middle - self.gap / 2.0 - self.from) / self.total).clamp(low, high) }
     }
 }
 
@@ -86,45 +86,45 @@ pub enum Tree {
 }
 
 impl Tree {
-    pub fn place(&self, all: Rect) -> (Vec<(u32, Rect)>, Vec<Line>) {
+    pub fn place(&self, all: Rect, gap: f32) -> (Vec<(u32, Rect)>, Vec<Line>) {
         let (mut panes, mut lines) = (Vec::new(), Vec::new());
-        self.walk(all, &mut panes, &mut lines);
+        self.walk(all, gap, &mut panes, &mut lines);
         (panes, lines)
     }
 
-    fn walk(&self, r: Rect, panes: &mut Vec<(u32, Rect)>, lines: &mut Vec<Line>) {
+    fn walk(&self, r: Rect, gap: f32, panes: &mut Vec<(u32, Rect)>, lines: &mut Vec<Line>) {
         let (along, share, a, b) = match self {
             Tree::Pane(id) => return panes.push((*id, r)),
             Tree::Split { along, share, a, b } => (*along, *share, a, b),
         };
         let (from, total) = match along {
-            Along::Row => (r.x, r.w - GAP),
-            Along::Column => (r.y, r.h - GAP),
+            Along::Row => (r.x, r.w - gap),
+            Along::Column => (r.y, r.h - gap),
         };
         let first = total * share;
-        let (one, gap, two) = match along {
+        let (one, between, two) = match along {
             Along::Row => (
                 Rect { w: first, ..r },
-                Rect { x: r.x + first, w: GAP, ..r },
-                Rect { x: r.x + first + GAP, w: total - first, ..r },
+                Rect { x: r.x + first, w: gap, ..r },
+                Rect { x: r.x + first + gap, w: total - first, ..r },
             ),
             Along::Column => (
                 Rect { h: first, ..r },
-                Rect { y: r.y + first, h: GAP, ..r },
-                Rect { y: r.y + first + GAP, h: total - first, ..r },
+                Rect { y: r.y + first, h: gap, ..r },
+                Rect { y: r.y + first + gap, h: total - first, ..r },
             ),
         };
-        a.walk(one, panes, lines);
-        b.walk(two, panes, lines);
-        lines.push(Line { after: b.first(), along, at: gap, from, total, least: (a.least(along), b.least(along)) });
+        a.walk(one, gap, panes, lines);
+        b.walk(two, gap, panes, lines);
+        lines.push(Line { after: b.first(), along, at: between, gap, from, total, least: (a.least(along, gap), b.least(along, gap)) });
     }
 
-    fn least(&self, way: Along) -> f32 {
+    fn least(&self, way: Along, gap: f32) -> f32 {
         match self {
             Tree::Pane(_) if way == Along::Row => MIN_W,
             Tree::Pane(_) => MIN_H,
-            Tree::Split { along, a, b, .. } if *along == way => a.least(way) + GAP + b.least(way),
-            Tree::Split { a, b, .. } => a.least(way).max(b.least(way)),
+            Tree::Split { along, a, b, .. } if *along == way => a.least(way, gap) + gap + b.least(way, gap),
+            Tree::Split { a, b, .. } => a.least(way, gap).max(b.least(way, gap)),
         }
     }
 
@@ -186,27 +186,27 @@ impl Tree {
     }
 
     // Where a pane carried to that point would land, and the part of the pane there to light up.
-    pub fn aim(&self, all: Rect, carried: u32, x: f32, y: f32) -> Option<(Aim, Rect)> {
-        let (host, r) = self.place(all).0.into_iter().find(|(id, r)| *id != carried && r.has(x, y))?;
+    pub fn aim(&self, all: Rect, gap: f32, carried: u32, x: f32, y: f32) -> Option<(Aim, Rect)> {
+        let (host, r) = self.place(all, gap).0.into_iter().find(|(id, r)| *id != carried && r.has(x, y))?;
         let (across, down) = ((x - r.x) / r.w, (y - r.y) / r.h);
         let edges = [(Side::Left, across), (Side::Right, 1.0 - across), (Side::Top, down), (Side::Bottom, 1.0 - down)];
         let (side, near) = edges.into_iter().min_by(|a, b| a.1.total_cmp(&b.1))?;
         let beside = Aim::Beside(host, side);
-        if near >= 0.3 || !self.moved(carried, beside).is_usable(all) {
+        if near >= 0.3 || !self.moved(carried, beside).is_usable(all, gap) {
             return Some((Aim::Swap(host), r.grown(-6.0, -6.0)));
         }
-        let (w, h) = ((r.w - GAP) / 2.0, (r.h - GAP) / 2.0);
+        let (w, h) = ((r.w - gap) / 2.0, (r.h - gap) / 2.0);
         let part = match side {
             Side::Left => Rect { w, ..r },
-            Side::Right => Rect { x: r.x + w + GAP, w, ..r },
+            Side::Right => Rect { x: r.x + w + gap, w, ..r },
             Side::Top => Rect { h, ..r },
-            Side::Bottom => Rect { y: r.y + h + GAP, h, ..r },
+            Side::Bottom => Rect { y: r.y + h + gap, h, ..r },
         };
         Some((beside, part))
     }
 
-    fn is_usable(&self, all: Rect) -> bool {
-        self.place(all).0.iter().all(|(_, r)| r.w >= MIN_W && r.h >= MIN_H)
+    fn is_usable(&self, all: Rect, gap: f32) -> bool {
+        self.place(all, gap).0.iter().all(|(_, r)| r.w >= MIN_W && r.h >= MIN_H)
     }
 
     // What is left without that pane, and the pane that takes its place as the one in use.
@@ -243,11 +243,11 @@ impl Tree {
 }
 
 // The way a pane of this size splits: along its longer side, if both halves stay usable.
-pub fn way_to_split(r: Rect) -> Option<Side> {
+pub fn way_to_split(r: Rect, gap: f32) -> Option<Side> {
     if r.w >= r.h {
-        ((r.w - GAP) / 2.0 >= MIN_W).then_some(Side::Right)
+        ((r.w - gap) / 2.0 >= MIN_W).then_some(Side::Right)
     } else {
-        ((r.h - GAP) / 2.0 >= MIN_H).then_some(Side::Bottom)
+        ((r.h - gap) / 2.0 >= MIN_H).then_some(Side::Bottom)
     }
 }
 
@@ -258,7 +258,7 @@ mod tests {
     const ALL: Rect = Rect { x: 0.0, y: 0.0, w: 1000.0, h: 600.0 };
 
     fn placed(tree: &Tree) -> Vec<(u32, Rect)> {
-        tree.place(ALL).0
+        tree.place(ALL, 8.0).0
     }
 
     // 1 on the left, 2 over 3 on the right.
@@ -281,7 +281,7 @@ mod tests {
     #[test]
     fn a_line_follows_the_mouse_and_stops_where_a_pane_gets_too_small() {
         let mut tree = three();
-        let line = *tree.place(ALL).1.iter().find(|line| line.after == 2).unwrap();
+        let line = *tree.place(ALL, 8.0).1.iter().find(|line| line.after == 2).unwrap();
         assert_eq!((line.along, line.middle()), (Along::Row, 500.0));
         tree.set_share(2, line.share_at(600.0));
         assert_eq!(placed(&tree)[0].1.w, 596.0);
@@ -295,9 +295,9 @@ mod tests {
     #[test]
     fn a_carried_pane_lands_beside_or_trades_places() {
         let tree = three();
-        assert_eq!(tree.aim(ALL, 3, 250.0, 10.0).unwrap().0, Aim::Beside(1, Side::Top));
-        assert_eq!(tree.aim(ALL, 3, 250.0, 300.0).unwrap().0, Aim::Swap(1));
-        assert_eq!(tree.aim(ALL, 3, 750.0, 450.0), None);
+        assert_eq!(tree.aim(ALL, 8.0, 3, 250.0, 10.0).unwrap().0, Aim::Beside(1, Side::Top));
+        assert_eq!(tree.aim(ALL, 8.0, 3, 250.0, 300.0).unwrap().0, Aim::Swap(1));
+        assert_eq!(tree.aim(ALL, 8.0, 3, 750.0, 450.0), None);
         let beside = placed(&tree.moved(3, Aim::Beside(1, Side::Top)));
         assert_eq!(beside.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [3, 1, 2]);
         let traded = placed(&tree.moved(3, Aim::Swap(1)));
@@ -308,7 +308,7 @@ mod tests {
     fn a_carried_pane_cannot_land_where_it_gets_too_small() {
         let tree = three().moved(3, Aim::Beside(1, Side::Bottom));
         // The right side is 496 wide, so a half of it is under the least width.
-        assert_eq!(tree.aim(ALL, 3, 510.0, 300.0).unwrap().0, Aim::Swap(2));
+        assert_eq!(tree.aim(ALL, 8.0, 3, 510.0, 300.0).unwrap().0, Aim::Swap(2));
     }
 
     #[test]
@@ -326,8 +326,8 @@ mod tests {
 
     #[test]
     fn a_pane_too_small_to_halve_says_so() {
-        assert_eq!(way_to_split(ALL), Some(Side::Right));
-        assert_eq!(way_to_split(Rect { w: 520.0, h: 300.0, ..ALL }), None);
-        assert_eq!(way_to_split(Rect { w: 300.0, h: 400.0, ..ALL }), Some(Side::Bottom));
+        assert_eq!(way_to_split(ALL, 8.0), Some(Side::Right));
+        assert_eq!(way_to_split(Rect { w: 520.0, h: 300.0, ..ALL }, 8.0), None);
+        assert_eq!(way_to_split(Rect { w: 300.0, h: 400.0, ..ALL }, 8.0), Some(Side::Bottom));
     }
 }

@@ -21,18 +21,24 @@ SVG or a PNG that is see-through at its corners comes in without a frame. **Arra
 things, write on a picture's edge, change its frame and its tape, and take widgets, pictures and wallpapers from the rail on the left.
 How new pictures come in is set there too, under Pictures. Home and copies of its pictures are kept in `saves/`.
 
+**Theme** on the same rail changes the colours, for everything or for one app, and what things are made of: solid, or terminal, which is
+flat with a drawn border. [Omarchy](https://omarchy.org)'s themes are built in. To add another, put its folder, with the `colors.toml` in it,
+in `saves/themes/`. Only its colours are read; nothing in it is run.
+
 In a game, touch the top edge for the bar, or press F10 to go between the game and the panes.
 
 ```
 cargo run --release --features pictures -- --check
 ```
 
-tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, and each saves what it drew in `shots/`.
+tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, and each saves what it drew in `shots/`.
 
 ## Good to know
 
 Most icons in `art/` are [Lucide](https://lucide.dev) icons, the same ones today's Bombers uses (ISC, some from Feather, MIT). Their licence is
 `art/LICENSE-lucide.txt`.
+
+The themes in `themes/` are [Omarchy](https://github.com/omacom/omarchy)'s, as they come (MIT, `themes/LICENSE-omarchy.txt`), except for `happy-mask`.
 
 What takes the keys for words on a picture, `src/field.rs`, follows GPUI's own `examples/input.rs` (Apache-2.0).
 

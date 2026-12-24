@@ -1,15 +1,10 @@
 // What a fresh half shows until the user picks something for it.
 
-use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, px, rgb};
+use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, px};
 
 use super::Screen;
 use crate::desk::Desk;
 use crate::look::*;
-
-pub const PAPER: u32 = 0x201C24;
-pub const INK: u32 = 0xEEE8F3;
-const KEY: u32 = 0x2C2732;
-const KEY_HOVER: u32 = 0x3A3342;
 
 pub fn full(pane: u32, h: f32, cx: &mut Context<Desk>) -> AnyElement {
     let keys = Screen::ALL.map(|screen| {
@@ -21,10 +16,10 @@ pub fn full(pane: u32, h: f32, cx: &mut Context<Desk>) -> AnyElement {
             .pt(em(0.7))
             .pb(em(0.6))
             .gap(em(0.4))
-            .rounded(px(FRAME_ROUND))
-            .bg(rgb(KEY))
-            .hover(|key| key.bg(rgb(KEY_HOVER)))
-            .child(icon(screen.icon(), 1.4, ink(INK)))
+            .rounded(corners(0.0))
+            .bg(sheet().tint)
+            .hover(|key| key.bg(sheet().tint_on))
+            .child(icon(screen.icon(), 1.4, sheet().ink))
             .child(words(screen.short_name(), 0.86).w_full().text_center())
             .on_click(cx.listener(move |desk, _, _, cx| desk.choose(pane, screen, cx)))
     });

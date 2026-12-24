@@ -1,14 +1,12 @@
 use gpui::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, div, prelude::FluentBuilder, px, relative, rgb,
+    AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Rgba, StatefulInteractiveElement,
+    Styled, div, prelude::FluentBuilder, px, relative,
 };
 
 use super::Said;
 use crate::desk::Desk;
-use crate::look::{DISPLAY, column, dot, em, ink, row, strong, words};
+use crate::look::{column, corners, display, dot, em, ink_on, row, sheet, small_corners, strong, words};
 
-const SOFT: u32 = 0x7C7193;
-const PURPLE: u32 = 0x7A5CC2;
 const TODAY: usize = 23;
 const LETTERS: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
 
@@ -41,13 +39,14 @@ impl Mood {
         }
     }
 
-    fn colour(self) -> u32 {
+    fn colour(self) -> Rgba {
+        let sheet = sheet();
         match self {
-            Great => 0xF2BE57,
-            Good => 0x9FCB8C,
-            Okay => 0x93B6DC,
-            Low => 0xB9A3DD,
-            Rough => 0xE39191,
+            Great => sheet.yellow,
+            Good => sheet.green,
+            Okay => sheet.blue,
+            Low => sheet.magenta,
+            Rough => sheet.red,
         }
     }
 }
@@ -58,7 +57,7 @@ fn mood_of(day: usize, said: &Said) -> Option<Mood> {
 
 // A ring round today's day, with a little air between.
 fn ring(round: gpui::Pixels) -> Div {
-    div().absolute().top(px(-4.0)).left(px(-4.0)).right(px(-4.0)).bottom(px(-4.0)).rounded(round).border_2().border_color(rgb(PURPLE))
+    div().absolute().top(px(-4.0)).left(px(-4.0)).right(px(-4.0)).bottom(px(-4.0)).rounded(round).border_2().border_color(sheet().mark)
 }
 
 fn month(w: f32, h: f32, said: &Said) -> Div {
@@ -69,24 +68,24 @@ fn month(w: f32, h: f32, said: &Said) -> Div {
         if !(1..=31).contains(&day) {
             return div().size(px(cell)).flex_none();
         }
-        let mood = mood_of(day, said);
+        let colour = mood_of(day, said).map_or(sheet().tint, Mood::colour);
         row()
             .relative()
             .justify_center()
             .size(px(cell))
             .flex_none()
-            .rounded(em(0.45))
-            .bg(rgb(mood.map_or(0xEAE4F2, Mood::colour)))
-            .text_color(ink(if mood.is_some() { 0x2A2236 } else { 0x4A4060 }))
+            .rounded(small_corners(0.45))
+            .bg(colour)
+            .text_color(if day <= TODAY { ink_on(colour) } else { sheet().soft })
             .font_weight(FontWeight::MEDIUM)
             .child(words(day.to_string(), 0.82))
-            .when(day == TODAY, |square| square.child(ring(px(10.0))))
+            .when(day == TODAY, |square| square.child(ring(corners(2.0))))
     };
     column()
         .gap(px(BETWEEN))
-        .child(strong("December", 1.5).font_family(DISPLAY).mb(em(0.6)))
+        .child(strong("December", 1.5).font_family(display()).mb(em(0.6)))
         .child(row().gap(px(BETWEEN)).children(
-            LETTERS.map(|letter| strong(letter, 0.76).w(px(cell)).flex_none().text_center().text_color(ink(SOFT))),
+            LETTERS.map(|letter| strong(letter, 0.76).w(px(cell)).flex_none().text_center().text_color(sheet().soft)),
         ))
         .children((0..5).map(|week| row().gap(px(BETWEEN)).children((0..7).map(|day| square(week * 7 + day)))))
 }
@@ -102,10 +101,10 @@ fn pick(pane: u32, said: &Said, cx: &mut Context<Desk>) -> Div {
             .gap(em(0.35))
             .pt(em(0.6))
             .pb(em(0.5))
-            .rounded(em(0.7))
+            .rounded(small_corners(0.7))
             .border_2()
-            .border_color(rgb(if on { PURPLE } else { 0xEDE7F5 }))
-            .bg(rgb(if on { 0xFFFFFF } else { 0xEDE7F5 }))
+            .border_color(if on { sheet().mark } else { sheet().tint })
+            .bg(if on { sheet().card } else { sheet().tint })
             .cursor_pointer()
             .child(dot(1.35, mood.colour()))
             .child(words(mood.name(), 0.82))
@@ -127,7 +126,7 @@ fn count(said: &Said) -> Div {
             .gap(em(0.6))
             .child(words(mood.name(), 0.86).w(em(3.6)).flex_none())
             .child(div().flex_1().child(
-                div().h(em(0.45)).rounded_full().bg(rgb(mood.colour())).w(relative(days as f32 / most)),
+                div().h(em(0.45)).rounded_full().bg(mood.colour()).w(relative(days as f32 / most)),
             ))
             .child(words(days.to_string(), 0.86).w(em(1.4)).flex_none())
     }))
@@ -155,10 +154,10 @@ pub fn full(pane: u32, w: f32, h: f32, said: &Said, cx: &mut Context<Desk>) -> A
             div()
                 .px(em(1.0))
                 .py(em(0.9))
-                .rounded(em(0.8))
+                .rounded(small_corners(0.8))
                 .border_1()
-                .border_color(rgb(0xE6DEF1))
-                .bg(rgb(0xFFFFFF))
+                .border_color(sheet().edge)
+                .bg(sheet().card)
                 .line_height(relative(1.55))
                 .child("Wrapped everything with Sam, then a long walk in the rain. Cosy evening."),
         )
@@ -185,10 +184,10 @@ pub fn face(said: &Said) -> AnyElement {
                     .relative()
                     .size(em(1.18))
                     .rounded_full()
-                    .bg(rgb(mood_of(day, said).map_or(0xE6DFF0, Mood::colour)))
+                    .bg(mood_of(day, said).map_or(sheet().tint, Mood::colour))
                     .when(day == TODAY, |dot| dot.child(ring(px(99.0)))),
             )
-            .child(words(*letter, 0.76).text_color(ink(SOFT)))
+            .child(words(*letter, 0.76).text_color(sheet().soft))
     });
     column()
         .size_full()

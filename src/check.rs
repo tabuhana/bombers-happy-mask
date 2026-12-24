@@ -37,11 +37,18 @@ cyan = "#86d3c8"
 white = "#d8ece6"
 "##;
 
-// Settings from before the brain kept them, with a glass theme over what was terminal.
-const BEFORE: &str = r#"{"bars_outside":true,"theme":"glass","own_themes":{"Food":"white"},"made":"Glass",
-    "terminal":{"round":4.0,"border":2.0,"gap":13.0,"font":"Mono"},
-    "glass":{"round":18.0,"border":1.0,"gap":8.0,"font":"Plain","glass":1.0,"frost":0.07},
-    "before":["Terminal",{"round":18.0,"border":1.0,"gap":8.0,"font":"Plain","glass":1.0,"frost":0.08}]}"#;
+// What was chosen before the window opened.
+const CHOSEN: &str = r#"
+theme = "nord"
+items = "terminal"
+bars = "outside"
+
+[terminal]
+gaps = 13
+
+[app-themes]
+food = "white"
+"#;
 
 // The brain `--check-brain` starts itself, to be able to stop it.
 static OURS: Mutex<Option<Child>> = Mutex::new(None);
@@ -60,7 +67,7 @@ fn bomb(words: &[&str]) -> anyhow::Result<Command> {
 pub fn begin() -> anyhow::Result<()> {
     let saves = crate::saves();
     std::fs::create_dir_all(&saves)?;
-    for file in ["home.json", "settings.json", "settings-before-bombers.json", "view.json", "bombers.json"] {
+    for file in ["home.json", "view.json", "bombers.json"] {
         // `--check-alone` has what the brain said to the check before it, if there is any.
         if file != "bombers.json" || asked() != "--check-alone" {
             let _ = std::fs::remove_file(saves.join(file));
@@ -74,7 +81,7 @@ pub fn begin() -> anyhow::Result<()> {
     std::fs::create_dir_all(&mine)?;
     std::fs::write(mine.join("alacritty.toml"), A_THEME)?;
     if asked() == "--check-brain" {
-        std::fs::write(saves.join("settings.json"), BEFORE)?;
+        std::fs::write(brain::home()?.folder.join("settings.toml"), CHOSEN)?;
         let mut ours = bomb(&["stay"])?.stdout(Stdio::piped()).spawn()?;
         let mut said = String::new();
         BufReader::new(ours.stdout.take().expect("it was asked for")).read_line(&mut said)?;
@@ -370,18 +377,17 @@ impl Check<'_> {
     async fn brain(&mut self) -> anyhow::Result<()> {
         std::fs::create_dir_all(shots())?;
         let first = self.ask(|desk, _| desk.settings.clone())?;
-        let came = first.theme == "glass" && first.made == Made::Glass && first.bars_outside && first.shape.frost == 7.0;
+        let came = first.theme == "nord" && first.made == Made::Terminal && first.bars_outside && first.shape.gaps == 13.0;
         let own = first.own_themes.get(&Screen::Food).is_some_and(|theme| theme == "white");
-        self.tell("the first frame has what was chosen before the brain kept it", came && own);
-        let moved = !crate::saves().join("settings.json").exists() && crate::saves().join("settings-before-bombers.json").exists();
-        self.tell("which is handed over once, and kept", moved);
+        self.tell("the first frame already looks the way it was chosen", came && own);
         self.wait(900).await;
-        self.picture("b1-brought")?;
+        self.picture("b1-as-chosen")?;
 
+        self.ask(|desk, cx| desk.choose_theme(None, Some("glass"), cx))?;
+        self.dressed("b2-glass").await?;
+        self.now("a theme can say what things are made of", |desk| desk.settings.made == Made::Glass)?;
         self.ask(|desk, cx| desk.choose_theme(None, Some("nord"), cx))?;
-        self.dressed("b2-nord").await?;
-        let is = self.ask(|desk, _| desk.settings.clone())?;
-        self.tell("a theme that isn't glass brings back what things were made of", is.theme == "nord" && is.made == Made::Terminal && is.shape.gaps == 13.0);
+        self.until("and the next brings back what they were", 1000, |desk| desk.settings.made == Made::Terminal).await?;
 
         let trouble = self.typed("theme gruvbox").await?;
         self.tell(&format!("a theme typed in a terminal {trouble:?}"), trouble.is_none());

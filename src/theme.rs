@@ -2,10 +2,9 @@
 
 use bombers_shared::Colour;
 use gpui::{Background, Rgba, linear_color_stop, linear_gradient, rgb};
-use serde::Deserialize;
 
 // What bars, frames, panels and keys are made of.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Made {
     #[default]
     Solid,
@@ -31,7 +30,7 @@ impl Made {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Font {
     #[default]
     Plain,

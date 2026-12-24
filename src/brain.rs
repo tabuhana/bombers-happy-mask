@@ -11,7 +11,6 @@ use futures::{FutureExt, StreamExt};
 use gpui::{BackgroundExecutor, Keystroke, Task};
 
 use crate::desk::{GAME, GAME_NAME};
-use crate::old;
 use crate::screens::Screen;
 use crate::settings::write;
 
@@ -31,7 +30,7 @@ pub struct Brain {
     pub is_here: bool,
     last: u64,
     // Said, with no answer yet. Only the newest for each thing: an older one has nothing left to say.
-    unanswered: Vec<(u64, Ask)>,
+    unanswered: Vec<(u64, Do)>,
     // Asked of the window before it was there.
     pub early: Vec<(u64, Do)>,
     copying: Option<Task<()>>,
@@ -92,7 +91,7 @@ impl Brain {
         }
         let began = std::time::Instant::now();
         let mut late = executor.timer(longest).fuse();
-        while !(brain.is_here && brain.is_settled()) {
+        while !brain.is_here {
             match select(heard.next(), &mut late).await {
                 Either::Left((Some(said), _)) => match brain.hear(said) {
                     News::Do(n, what) => brain.early.push((n, what)),
@@ -124,12 +123,9 @@ impl Brain {
             Tell::State(state) => {
                 self.state = state;
                 self.is_here = true;
-                if let Some(bring) = old::settings() {
-                    self.say(|n| Ask::Bring { n, bring });
-                }
                 // What was chosen while it was away.
-                for (_, ask) in &self.unanswered {
-                    self.send(ask.clone());
+                for (n, what) in &self.unanswered {
+                    self.send(Ask::Do { n: *n, what: what.clone() });
                 }
             }
             Tell::List(list) => self.state.list = list,
@@ -137,20 +133,12 @@ impl Brain {
             Tell::Chosen(chosen) => self.state.chosen = chosen,
             Tell::Do { n, what } => return News::Do(n, what),
             Tell::Done { n, trouble } => {
-                let answered = self.unanswered.extract_if(.., |(asked, _)| *asked == n).next();
-                if let Some((_, Ask::Bring { .. })) = answered {
-                    old::is_moved();
-                }
+                self.unanswered.retain(|(asked, _)| *asked != n);
                 return News::Done(trouble);
             }
             Tell::Refused(why) => return News::Lost(why),
         }
         News::Changed
-    }
-
-    fn say(&mut self, ask: impl FnOnce(u64) -> Ask) {
-        self.last += 1;
-        self.unanswered.push((self.last, ask(self.last)));
     }
 
     fn send(&self, ask: Ask) {
@@ -161,11 +149,11 @@ impl Brain {
 
     // It is kept until the brain is there.
     pub fn choose(&mut self, what: Do) {
-        let is_same = |ask: &Ask| matches!(ask, Ask::Do { what: was, .. } if was.id == what.id && was.for_app == what.for_app);
-        self.unanswered.retain(|(_, ask)| !is_same(ask));
-        self.say(|n| Ask::Do { n, what });
-        if let Some((_, ask)) = self.unanswered.last().filter(|_| self.is_here) {
-            self.send(ask.clone());
+        self.unanswered.retain(|(_, was)| was.id != what.id || was.for_app != what.for_app);
+        self.last += 1;
+        self.unanswered.push((self.last, what.clone()));
+        if self.is_here {
+            self.send(Ask::Do { n: self.last, what });
         }
     }
 

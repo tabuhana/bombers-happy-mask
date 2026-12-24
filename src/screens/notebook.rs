@@ -4,7 +4,7 @@ use gpui::{
 
 use super::{Said, notes};
 use crate::desk::Desk;
-use crate::look::{column, corners, display, em, frame_rim, icon, one_line, sheet, strong, words};
+use crate::look::{column, corners, display, em, icon, one_line, paper_corners, sheet, strong, words};
 use crate::theme::blend;
 
 const SIDE: f32 = 200.0;
@@ -22,12 +22,12 @@ pub fn full(pane: u32, (w, h, above): (f32, f32, f32), said: &Said, cx: &mut Con
         .pt(em(0.8) + px(above))
         .gap(em(0.2))
         .bg(sheet.tint)
-        .rounded_tl(corners(frame_rim()))
+        .rounded_tl(paper_corners(0.0))
         .map(|list| {
             if beside {
-                list.w(px(SIDE)).min_h(px(h + above)).rounded_bl(corners(frame_rim()))
+                list.w(px(SIDE)).min_h(px(h + above)).rounded_bl(paper_corners(0.0))
             } else {
-                list.w_full().rounded_tr(corners(frame_rim()))
+                list.w_full().rounded_tr(paper_corners(0.0))
             }
         })
         .child(strong("Notebook", 1.15).font_family(display()).px(em(0.5)).pt(em(0.4)).pb(em(0.6)))

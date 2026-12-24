@@ -56,6 +56,17 @@ pub fn corners(inside: f32) -> Pixels {
     px((worn().round - inside).max(0.0))
 }
 
+// The corners of what lies that far outside a frame. A frame that is hardly round has hardly rounder things round it.
+pub fn around(outside: f32) -> Pixels {
+    let round = worn().round;
+    px(round + outside * (round / 8.0).min(1.0))
+}
+
+// The corners of what is in a frame: the paper, and then what lies that far inside it.
+pub fn paper_corners(inside: f32) -> Pixels {
+    corners(border() + frame_rim() + inside)
+}
+
 // The corners of something small on an app's page.
 pub fn small_corners(n: f32) -> Pixels {
     em(n * (worn().round / 12.0).min(1.4))
@@ -159,6 +170,9 @@ pub fn hovered<T: Styled>(surface: T) -> T {
     if is_glass() { surface } else { surface.bg(colours().item_in_use) }
 }
 
+// How far a bar that floats inside is from what it is in, the window's and a frame's.
+pub const BAR_LIES: f32 = 4.0;
+
 const PANEL_FROST: f32 = 0.45;
 
 // How far below a thing its shadow can still be seen.
@@ -173,7 +187,7 @@ pub fn shadow() -> Vec<BoxShadow> {
 pub fn floats(in_use: bool, on: Rgba, shows: f32, small: bool) -> Div {
     let colours = colours();
     let item = if in_use { colours.item_in_use } else { colours.item };
-    let round = corners(if small { frame_rim() + 1.0 } else { 0.0 });
+    let round = if small { paper_corners(BAR_LIES) } else { around(BAR_LIES) };
     let border = if small { border().min(1.0) } else { border() };
     let bar = div()
         .absolute()

@@ -19,7 +19,7 @@ use crate::play::{self, News, Order};
 use crate::screens::{Said, Screen, choose};
 use crate::settings::Settings;
 use crate::theme::faint;
-use gpui_renderer_d3d11::Glass;
+use gpui_renderer_d3d11::{Glass, window_shape};
 use crate::tree::{Aim, Along, Rect, Side, Tree, way_to_split};
 
 use dress::Dress;
@@ -49,7 +49,7 @@ const BAR_STAYS: Duration = Duration::from_millis(600);
 
 pub const RIM: f32 = 6.0;
 // As Bombers' own bar floats: clear of the rim on every side.
-const BAR_AIR: f32 = RIM + 4.0;
+const BAR_AIR: f32 = RIM + BAR_LIES;
 const BAR: f32 = 40.0;
 // How near the top the mouse brings the bar out.
 const TOUCH: f32 = RIM + 4.0;
@@ -58,7 +58,7 @@ const BAR_OUTSIDE: f32 = RIM + UNDER_BAR;
 const INSET: f32 = 8.0;
 
 // Panes and widgets are the window over again, smaller: a thin frame, and a bar of their own that floats inside and stays.
-const STRIP_AIR: f32 = 4.0;
+const STRIP_AIR: f32 = BAR_LIES;
 const STRIP: f32 = 30.0;
 
 // The keys in the bar, and the wider one that counts the panes.
@@ -70,6 +70,7 @@ const STEPS: Duration = Duration::from_millis(380);
 
 // How wide a frame draws the inner area's round corners. It reaches well past the window's own.
 const AROUND: f32 = 100.0;
+const ROUNDEST_OVER_A_GAME: f32 = 20.0;
 
 struct Glide {
     from: Rect,
@@ -804,14 +805,14 @@ impl Desk {
         let (was, is) = (spot(self.stood), spot(self.stands));
         let plate = Rect { x: mix(was.0, is.0, along), y: 0.0, w: mix(was.1, is.1, along), h: KEY };
         let place = |id: &'static str, stands: Stands| {
-            row().id(id).justify_center().h(px(KEY)).flex_none().rounded(corners(4.0)).when(self.stands != stands, |key| {
+            row().id(id).justify_center().h(px(KEY)).flex_none().rounded(corners(0.0)).when(self.stands != stands, |key| {
                 key.hover(|key| key.bg(colours().hover))
             })
         };
         row()
             .relative()
             .occlude()
-            .child(at_rect(div(), plate).rounded(corners(4.0)).bg(colours().on))
+            .child(at_rect(div(), plate).rounded(corners(0.0)).bg(colours().on))
             .child(
                 place("home", Stands::Home)
                     .w(px(PLACE))
@@ -941,7 +942,7 @@ impl Desk {
                     )
             )
             .when(lifted > 0.0, |pane| {
-                pane.child(div().absolute().inset_0().rounded(corners(1.0)).bg(faint(colours().plate, 0.38 * lifted)))
+                pane.child(div().absolute().inset_0().rounded(corners(border())).bg(faint(colours().plate, 0.38 * lifted)))
             })
             .into_any_element()
     }
@@ -1066,10 +1067,22 @@ impl Desk {
     }
 
     // The plate round the inner area. Its inside edge gives a game, or Home, its round corners.
-    fn plate(&self) -> Div {
+    // How round the window is, and then the inner area. Each is as far outside the next as it lies from it, so what is between
+    // them is as wide in the corners as on the sides.
+    fn rounds(&self, window: &Window, cover: f32) -> (f32, f32) {
+        if window.is_maximized() || window.is_fullscreen() {
+            return (0.0, 0.0);
+        }
+        let round = f32::from(around(INSET + RIM));
+        // A game's own window has square corners, which have to stay under the rim.
+        let round = mix(round.min(ROUNDEST_OVER_A_GAME), round, cover);
+        (round, (round - RIM).max(0.0))
+    }
+
+    fn plate(&self, round: f32) -> Div {
         let top = mix(RIM, BAR_OUTSIDE, self.outside.now());
         if is_glass() {
-            let glass = Glass { hole: Some((top, RIM)), ..glass(colours().plate, corners(0.0)) };
+            let glass = Glass { hole: Some((top, RIM)), ..glass(colours().plate, px(round)) };
             return div().absolute().inset_0().bg(glass.fill());
         }
         div()
@@ -1078,7 +1091,7 @@ impl Desk {
             .left(px(RIM - AROUND))
             .right(px(RIM - AROUND))
             .bottom(px(RIM - AROUND))
-            .rounded(px(worn().round + AROUND))
+            .rounded(px(round + AROUND))
             .border(px(AROUND))
             .border_color(colours().plate)
     }
@@ -1118,6 +1131,7 @@ impl Render for Desk {
         }
         self.panes.retain(|pane| pane.closed.is_none_or(|since| since.elapsed() < PANE_FADES));
         let cover = self.cover(window);
+        let (outer, inner) = self.rounds(window, cover);
         self.keep_bar(cx);
         drops::welcome(self.view == View::Home && self.stage == Stage::Bombers);
         if self.is_arranging() && (self.view != View::Home || self.stage != Stage::Bombers) {
@@ -1161,7 +1175,7 @@ impl Render for Desk {
                     .opacity(cover)
                     .when(cover > 0.0, |inner| inner.child(self.bombers(cx))),
             )
-            .child(self.plate())
+            .child(self.plate(inner))
             // Floating, it comes out from under the rim, and its shadow stays off it.
             .child(
                 div().absolute().top(px(rim)).left(px(rim)).right(px(rim)).h(px(BAR_AIR + BAR + SHADOW_REACHES)).overflow_hidden().child(
@@ -1174,6 +1188,10 @@ impl Render for Desk {
                         .child(self.bar(cx)),
                 ),
             )
+            .when(outer > 0.0, |window| {
+                let line = div().absolute().inset_0().rounded(px(outer)).border_1().border_color(edge(false));
+                window.child(line).child(div().absolute().inset_0().bg(window_shape(outer)))
+            })
             .child(canvas(
                 |_, _, _| (),
                 move |_, _, window, _| {
@@ -1260,7 +1278,7 @@ fn pane_key(name: &'static str, id: u32, sign: &'static str, hover: Rgba) -> Sta
         .justify_center()
         .size(px(24.0))
         .flex_none()
-        .rounded(corners(6.0))
+        .rounded(paper_corners(BAR_LIES))
         .hover(move |key| key.bg(hover))
         // A press here doesn't take the pane in the hand.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1272,14 +1290,14 @@ fn paper() -> Div {
         .relative()
         .flex_1()
         .min_h_0()
-        .rounded(corners(frame_rim()))
+        .rounded(paper_corners(0.0))
         .overflow_hidden()
         .bg(sheet().paper())
         .text_color(sheet().ink)
 }
 
 fn key(id: &'static str) -> Stateful<Div> {
-    row().id(id).justify_center().h(px(KEY)).rounded(corners(4.0)).hover(|key| key.bg(colours().hover))
+    row().id(id).justify_center().h(px(KEY)).rounded(corners(0.0)).hover(|key| key.bg(colours().hover))
 }
 
 fn window_key(sign: &'static str, does: WindowControlArea, hover: Rgba) -> Stateful<Div> {
@@ -1289,7 +1307,7 @@ fn window_key(sign: &'static str, does: WindowControlArea, hover: Rgba) -> State
         .occlude()
         .w(px(PLACE))
         .h(px(KEY))
-        .rounded(corners(4.0))
+        .rounded(corners(0.0))
         .font_family(WINDOWS_ICONS)
         .text_color(colours().ink)
         .hover(move |key| key.bg(hover))

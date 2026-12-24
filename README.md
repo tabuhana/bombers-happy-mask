@@ -45,6 +45,6 @@ What takes the keys for words on a picture, `src/field.rs`, follows GPUI's own `
 
 `vendor/gpui_renderer_d3d11` is GPUI's own Windows renderer (Apache-2.0) with two changes, which have to be made again at each GPUI update:
 - One word in `src/directx_renderer.rs` has it draw over the web view instead of under it.
-- It draws glass: `src/glass.rs` and `src/glass.hlsl`, with a few lines for them in `build.rs`, `src/directx_renderer.rs` and `src/shaders.hlsl`.
+- It draws glass, and gives the window its own corners: `src/glass.rs` and `src/glass.hlsl`, with a few lines for them in `build.rs`, `src/directx_renderer.rs` and `src/shaders.hlsl`.
   How the glass bends and catches light follows [liquid-glass-studio](https://github.com/iyinchao/liquid-glass-studio) (MIT,
   `vendor/gpui_renderer_d3d11/LICENSE-liquid-glass-studio`), by way of today's Bombers.

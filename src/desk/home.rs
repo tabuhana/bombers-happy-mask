@@ -1445,7 +1445,7 @@ impl Desk {
                 .justify_center()
                 .gap(em(0.35))
                 .size(px(RAIL_KEY))
-                .rounded(corners(4.0))
+                .rounded(corners(border() + RAIL_AIR))
                 .when(!home.shelf.on || tab != home.tab, |key| key.hover(|key| key.bg(colours().hover)))
                 .child(icon(sign, 1.5, colours().ink))
                 .child(words(name, 0.74))
@@ -1467,7 +1467,7 @@ impl Desk {
             .child(
                 div().absolute().inset_0().overflow_hidden().when(out > 0.0, |inside| {
                     let plate = Rect { x: RAIL_AIR, y: RAIL_AIR + step * slid, w: RAIL_KEY, h: RAIL_KEY };
-                    inside.child(at_rect(div(), plate).rounded(corners(4.0)).bg(colours().on).opacity(out)).child(
+                    inside.child(at_rect(div(), plate).rounded(corners(border() + RAIL_AIR)).bg(colours().on).opacity(out)).child(
                         div()
                             .id("shelf")
                             .absolute()
@@ -1914,7 +1914,7 @@ fn bare_tool(id: &'static str) -> Stateful<Div> {
         .justify_center()
         .size(px(TOOLS - RAIL_AIR * 2.0 - 2.0))
         .flex_none()
-        .rounded(corners(5.0))
+        .rounded(corners(border() + RAIL_AIR))
         .hover(|key| key.bg(colours().on))
 }
 
@@ -1929,7 +1929,7 @@ fn token(screen: Screen, sheet: Sheet, sign: f32, name: f32) -> Div {
                 .flex_1()
                 .min_h_0()
                 .justify_center()
-                .rounded(corners(frame_rim()))
+                .rounded(paper_corners(0.0))
                 .bg(sheet.paper())
                 .child(icon(screen.icon(), sign, sheet.ink)),
         )

@@ -66,7 +66,7 @@ use windows::{
 use crate::FontRenderingParams;
 use crate::directx_atlas::DirectXAtlas;
 use crate::directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
-use crate::glass::{Glass, GlassPipeline, Target};
+use crate::glass::{Glass, GlassPipeline, Target, shape_of};
 use crate::directx_renderer::shader_resources::{ShaderModule, ShaderStage, shader_bytes};
 
 pub(crate) const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -475,11 +475,7 @@ impl D3D11Renderer {
                 PrimitiveBatch::Shadows(range) => self.draw_shadows(range.start, range.len()),
                 PrimitiveBatch::Quads(range) => {
                     quad_cursor += range.len() as u32;
-                    if has_glass {
-                        self.draw_quads_and_glass(&scene.quads, range)
-                    } else {
-                        self.draw_quads(range.start, range.len())
-                    }
+                    self.draw_quads_and_glass(&scene.quads, range)
                 }
                 PrimitiveBatch::Paths(range) => {
                     let tiles_start = path_tile_cursor;
@@ -806,7 +802,10 @@ impl D3D11Renderer {
     fn draw_quads_and_glass(&mut self, quads: &[Quad], range: Range<usize>) -> Result<()> {
         let mut from = range.start;
         for at in range.clone() {
-            let Some(glass) = Glass::of(&quads[at]) else { continue };
+            let (glass, shape) = (Glass::of(&quads[at]), shape_of(&quads[at]));
+            if glass.is_none() && shape.is_none() {
+                continue;
+            }
             self.draw_quads(from, at - from)?;
             from = at + 1;
             let devices = self.devices.as_ref().context("devices missing")?;
@@ -816,19 +815,19 @@ impl D3D11Renderer {
                 _ => GlassPipeline::new(&devices.device, self.width, self.height).context("Creating glass")?,
             };
             let pipeline = self.glass.insert(pipeline);
-            pipeline.draw(
-                &devices.device_context,
-                &Target {
-                    texture: resources.render_target.as_ref().context("render target missing")?,
-                    view: &resources.render_target_view,
-                    depth: resources.depth_stencil_view.as_ref(),
-                    viewport: resources.viewport,
-                    sampler: &self.globals.sampler,
-                    hwnd: self.hwnd,
-                },
-                &quads[at],
-                &glass,
-            )?;
+            let target = Target {
+                texture: resources.render_target.as_ref().context("render target missing")?,
+                view: &resources.render_target_view,
+                depth: resources.depth_stencil_view.as_ref(),
+                viewport: resources.viewport,
+                sampler: &self.globals.sampler,
+                hwnd: self.hwnd,
+            };
+            if let Some(glass) = glass {
+                pipeline.draw(&devices.device_context, &target, &quads[at], &glass)?;
+            } else if let Some(round) = shape {
+                pipeline.cut(&devices.device_context, &target, &quads[at], round)?;
+            }
         }
         self.draw_quads(from, range.end - from)
     }
@@ -1826,6 +1825,7 @@ pub(crate) mod shader_resources {
         PolychromeSprite,
         Glass,
         GlassSmear,
+        GlassShape,
     }
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1874,6 +1874,8 @@ pub(crate) mod shader_resources {
             (ShaderModule::Glass, ShaderStage::Fragment) => compiled_shader!("glass_ps"),
             (ShaderModule::GlassSmear, ShaderStage::Vertex) => compiled_shader!("glass_smear_vs"),
             (ShaderModule::GlassSmear, ShaderStage::Fragment) => compiled_shader!("glass_smear_ps"),
+            (ShaderModule::GlassShape, ShaderStage::Vertex) => compiled_shader!("glass_shape_vs"),
+            (ShaderModule::GlassShape, ShaderStage::Fragment) => compiled_shader!("glass_shape_ps"),
         };
         // The build script emits empty placeholders when it cannot run fxc.exe.
         anyhow::ensure!(

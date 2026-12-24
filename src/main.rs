@@ -16,6 +16,10 @@ use std::path::{Path, PathBuf};
 use futures::channel::mpsc::unbounded;
 use gpui::{App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
+};
 
 use crate::desk::{Desk, RIM, Ready};
 use crate::studio::Studio;
@@ -84,6 +88,7 @@ fn open_window(ready: Ready, cx: &mut App) -> anyhow::Result<()> {
     };
     cx.open_window(options, move |window, cx| {
         let hwnd = handle_of(window).expect("the window has a handle");
+        square_corners(hwnd);
         let (tell, news) = unbounded();
         play::start(hwnd, RIM, games, saves(), checking, tell).expect("the web view's window opens");
         let carried = drops::start(hwnd).expect("the window takes drops");
@@ -96,6 +101,19 @@ fn open_window(ready: Ready, cx: &mut App) -> anyhow::Result<()> {
     })
     .detach_and_log_err(cx);
     Ok(())
+}
+
+// Windows rounds a window its own way, always the same, and draws a line round it. Ours has the corners of what is in it.
+fn square_corners(window: isize) {
+    let window = HWND(window as *mut _);
+    let set = |what: DWMWINDOWATTRIBUTE, to: u32| {
+        let done = unsafe { DwmSetWindowAttribute(window, what, (&raw const to).cast(), size_of_val(&to) as u32) };
+        if let Err(error) = done {
+            eprintln!("the window's own corners stay: {error}");
+        }
+    };
+    set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0 as u32);
+    set(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
 }
 
 fn main() {

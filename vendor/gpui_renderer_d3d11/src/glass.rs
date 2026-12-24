@@ -32,6 +32,12 @@ pub struct Glass {
     pub hole: Option<(f32, f32)>,
 }
 
+/// Cuts the corners off the window, that round. It goes on a box over the whole window, after everything else.
+pub fn window_shape(round: f32) -> Background {
+    let black = Hsla { h: 0.0, s: 0.0, l: 0.0, a: 1.0 };
+    linear_gradient(-1.0 - pack([round, 0.0, 0.0]), linear_color_stop(black, SHAPES), linear_color_stop(black, 0.0))
+}
+
 /// The colour for a shadow that glass casts, which falls that many of the app's pixels, whole ones. It isn't drawn under
 /// the glass, where it would be seen through it.
 pub fn shadow_of_glass(colour: Hsla, falls: f32) -> Hsla {
@@ -56,8 +62,24 @@ struct Parts {
     pad: u32,
 }
 
+impl Parts {
+    fn of_ours(fill: &Background) -> Option<Parts> {
+        // SAFETY: both are plain numbers, the same size, and laid out alike (`repr(C)`), which the shader relies on too.
+        let parts: Parts = unsafe { std::mem::transmute_copy(fill) };
+        (parts.tag == GRADIENT && parts.angle <= -1.0).then_some(parts)
+    }
+}
+
+/// How round the window is to be, if that is what this is for.
+pub(crate) fn shape_of(quad: &Quad) -> Option<f32> {
+    let parts = Parts::of_ours(&quad.background)?;
+    (parts.first[4] == SHAPES).then(|| unpack(-1.0 - parts.angle)[0])
+}
+
 const _: () = assert!(size_of::<Parts>() == size_of::<Background>());
 const GRADIENT: u32 = 1;
+/// Where a pane has how strong its colour is, which is never over 1.
+const SHAPES: f32 = 2.0;
 const FROSTS: f32 = 32.0;
 const GRAIN: f32 = 0.045;
 
@@ -86,12 +108,11 @@ impl Glass {
     }
 
     fn read(fill: &Background) -> Option<(Glass, f32)> {
-        // SAFETY: both are plain numbers, the same size, and laid out alike (`repr(C)`), which the shader relies on too.
-        let parts: Parts = unsafe { std::mem::transmute_copy(fill) };
-        if parts.tag != GRADIENT || parts.angle > -1.0 {
+        let parts = Parts::of_ours(fill)?;
+        let [h, s, l, shows, strength] = parts.first;
+        if strength == SHAPES {
             return None;
         }
-        let [h, s, l, shows, strength] = parts.first;
         let [bend, frost, darkest, _, lightest] = parts.second;
         let [round, top, sides] = unpack(-1.0 - parts.angle);
         let tint = Rgba { a: strength, ..Rgba::from(Hsla { h, s, l, a: 1.0 }) };
@@ -110,7 +131,7 @@ pub(crate) struct Pane {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct GlassParams {
     place: [f32; 4],
     part: [f32; 4],
@@ -204,6 +225,7 @@ pub(crate) struct GlassPipeline {
     smears: [Sheet; 2],
     glass: Shaders,
     smear: Shaders,
+    shape: Shaders,
     glass_params: Option<ID3D11Buffer>,
     smear_params: Option<ID3D11Buffer>,
 }
@@ -217,6 +239,7 @@ impl GlassPipeline {
             smears: [sheet()?, sheet()?],
             glass: Shaders::new(device, ShaderModule::Glass, create_blend_state(device)?)?,
             smear: Shaders::new(device, ShaderModule::GlassSmear, create_opaque_blend_state(device)?)?,
+            shape: Shaders::new(device, ShaderModule::GlassShape, create_cutting_blend_state(device)?)?,
             glass_params: create_constant_buffer::<GlassParams>(device)?,
             smear_params: create_constant_buffer::<SmearParams>(device)?,
         })
@@ -300,6 +323,29 @@ impl GlassPipeline {
         Ok(())
     }
 
+    pub fn cut(&self, context: &ID3D11DeviceContext, on: &Target, quad: &Quad, round: f32) -> Result<()> {
+        let place = quad.bounds;
+        let place = [place.origin.x, place.origin.y, place.size.width, place.size.height].map(|side| side.as_f32());
+        let params = GlassParams {
+            place,
+            part: place,
+            window_size: [self.size.0 as f32, self.size.1 as f32],
+            scale: scale_of(on.hwnd),
+            corner: round,
+            ..GlassParams::default()
+        };
+        let buffer = self.glass_params.as_ref().context("no buffer for glass")?;
+        update_buffer(context, buffer, &[params])?;
+        unsafe {
+            context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            context.RSSetViewports(Some(&[on.viewport]));
+            context.VSSetConstantBuffers(2, Some(std::slice::from_ref(&self.glass_params)));
+            context.PSSetConstantBuffers(2, Some(std::slice::from_ref(&self.glass_params)));
+        }
+        self.paint(context, &self.shape, &self.behind);
+        Ok(())
+    }
+
     fn spread(&self, context: &ID3D11DeviceContext, on: &Target, pass: SmearPass) -> Result<()> {
         let from = if pass.params.sigma <= 0.0 { &self.behind } else { &self.smears[1 - pass.to] };
         let buffer = self.smear_params.as_ref().context("no buffer for frost")?;
@@ -324,6 +370,20 @@ impl GlassPipeline {
             context.PSSetShaderResources(0, Some(&[None]));
         }
     }
+}
+
+/// Keeps of what is there as much as it is told, and adds nothing.
+fn create_cutting_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
+    let mut desc = D3D11_BLEND_DESC::default();
+    let target = &mut desc.RenderTarget[0];
+    target.BlendEnable = true.into();
+    (target.BlendOp, target.BlendOpAlpha) = (D3D11_BLEND_OP_ADD, D3D11_BLEND_OP_ADD);
+    (target.SrcBlend, target.SrcBlendAlpha) = (D3D11_BLEND_ZERO, D3D11_BLEND_ZERO);
+    (target.DestBlend, target.DestBlendAlpha) = (D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_SRC_ALPHA);
+    target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8;
+    let mut state = None;
+    unsafe { device.CreateBlendState(&desc, Some(&mut state))? };
+    state.context("no blend state")
 }
 
 struct SmearPass {
@@ -351,6 +411,7 @@ mod tests {
         assert_eq!((back.bend, back.frost, back.reads, back.round, back.hole), (0.8, 0.4, (0.2, 0.9), 12.25, Some((48.5, 6.0))));
         assert!((back.tint.r - 0.2).abs() < 0.01 && (back.tint.b - 0.6).abs() < 0.01 && back.tint.a == 0.3);
         assert_eq!(shows, 0.5);
+        assert!(Glass::read(&window_shape(26.0)).is_none());
         assert!(Glass::read(&linear_gradient(165.0, linear_color_stop(glass.tint, 0.0), linear_color_stop(glass.tint, 1.0))).is_none());
     }
 }

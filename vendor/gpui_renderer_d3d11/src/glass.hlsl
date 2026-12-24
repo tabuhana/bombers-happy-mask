@@ -184,6 +184,18 @@ float grain_at(float2 at) {
     return frac((p.x + p.y) * p.z) - 0.5;
 }
 
+// What is left of the window: all but its corners.
+float4 glass_shape_vertex(uint id: SV_VertexID): SV_Position {
+    return corner_of(id, part, window_size);
+}
+
+float4 glass_shape_fragment(float4 at: SV_Position): SV_Target {
+    float2 size = place.zw / scale;
+    float2 normal;
+    float depth = depth_of((at.xy - place.xy) / scale - size * 0.5, size * 0.5, corner, normal);
+    return float4(0.0, 0.0, 0.0, saturate(depth * scale + 0.5));
+}
+
 float4 glass_vertex(uint id: SV_VertexID): SV_Position {
     return corner_of(id, part, window_size);
 }

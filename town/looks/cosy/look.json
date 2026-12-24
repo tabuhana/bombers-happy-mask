@@ -1,0 +1,15 @@
+{
+  "name": "Cosy",
+  "parts": [
+    "desk",
+    "television",
+    "record-player",
+    "notebook",
+    "health",
+    "money",
+    "clock",
+    "calendar",
+    "weather",
+    "moods"
+  ]
+}

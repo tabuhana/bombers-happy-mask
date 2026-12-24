@@ -58,11 +58,20 @@ pub(super) enum Tab {
     Pictures,
     Wallpaper,
     Theme,
+    // In 3D.
+    Models,
+    Time,
 }
 
 const TABS: [(Tab, &str, &str); 4] = [
     (Tab::Widgets, "widgets", "Widgets"),
     (Tab::Pictures, "picture", "Pictures"),
+    (Tab::Wallpaper, "wall", "Wallpaper"),
+    (Tab::Theme, "theme", "Theme"),
+];
+const TABS_IN_3D: [(Tab, &str, &str); 4] = [
+    (Tab::Models, "cube", "Models"),
+    (Tab::Time, "sun", "Time"),
     (Tab::Wallpaper, "wall", "Wallpaper"),
     (Tab::Theme, "theme", "Theme"),
 ];
@@ -400,6 +409,10 @@ impl Desk {
 
     // Whether there was a step to take.
     pub(super) fn step_back(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        if self.in_3d() {
+            cx.notify();
+            return self.town.step(forward);
+        }
         self.stop_writing(cx);
         let home = &mut self.home;
         let Some(board) = (if forward { home.after.pop() } else { home.before.pop() }) else { return false };
@@ -448,6 +461,10 @@ impl Desk {
 
     pub fn arrange_home(&mut self, on: bool, cx: &mut Context<Self>) {
         self.home.arranging.go(on);
+        if on && !self.tabs().iter().any(|(tab, ..)| *tab == self.home.tab) {
+            self.home.tab = self.tabs()[0].0;
+            self.home.tab_was = self.home.tab;
+        }
         if !on {
             self.home.shelf.go(false);
             self.pick(Vec::new(), cx);
@@ -949,6 +966,12 @@ impl Desk {
             return;
         }
         let (key, keys) = (press.keystroke.key.as_str(), press.keystroke.modifiers);
+        if self.in_3d() {
+            if self.home.arranging.on && keys.control && matches!(key, "z" | "y") {
+                self.step_back(keys.shift || key == "y", cx);
+            }
+            return;
+        }
         let on_board = self.home.writing.is_none();
         if keys.control && key == "v" && on_board {
             self.paste_picture(cx);
@@ -1255,7 +1278,7 @@ impl Desk {
                 board.child(over).children(self.draw_marks(cx))
             })
             .children((landing > 0.0).then(|| self.draw_carried(landing)).into_iter().flatten())
-            .children((arranging > 0.0).then(|| self.draw_shelf(cx)))
+            .children((arranging > 0.0 && !self.in_3d()).then(|| self.draw_shelf(cx)))
             .children((home.tools.now() > 0.0).then(|| self.draw_tools(cx)).flatten());
         div().absolute().size_full().opacity(shown).child(board).into_any_element()
     }
@@ -1488,13 +1511,28 @@ impl Desk {
 
     // ---- the shelf, on the left ----
 
-    fn draw_shelf(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn tabs(&self) -> &'static [(Tab, &'static str, &'static str); 4] {
+        if self.in_3d() { &TABS_IN_3D } else { &TABS }
+    }
+
+    pub(super) fn rail_shows(&self) -> bool {
+        self.home.arranging.now() > 0.0
+    }
+
+    // How much of the width is behind the rail, and the shelf while it is out.
+    pub(super) fn rail_takes(&self) -> f32 {
+        RAIL + INSET + if self.home.shelf.on { SHELF } else { 0.0 }
+    }
+
+    pub(super) fn draw_shelf(&self, cx: &mut Context<Self>) -> AnyElement {
         let (page, home) = (self.page(), &self.home);
         let comes = home.arranging.now() * (1.0 - home.tucked.now());
         let out = home.shelf.now();
         let step = RAIL_KEY + BETWEEN;
-        let slid = mix(home.tab_was as usize as f32, home.tab as usize as f32, ease(share(home.tab_since, SLIDES)));
-        let keys = TABS.map(|(tab, sign, name)| {
+        let tabs = self.tabs();
+        let nth = |wanted: Tab| tabs.iter().position(|(tab, ..)| *tab == wanted).unwrap_or_default() as f32;
+        let slid = mix(nth(home.tab_was), nth(home.tab), ease(share(home.tab_since, SLIDES)));
+        let keys = tabs.map(|(tab, sign, name)| {
             column()
                 .id(name)
                 .items_center()
@@ -1512,9 +1550,11 @@ impl Desk {
             Tab::Pictures => self.shelf_pictures(cx),
             Tab::Wallpaper => self.shelf_wallpapers(cx),
             Tab::Theme => self.shelf_themes(cx),
+            Tab::Models => self.shelf_looks(cx),
+            Tab::Time => self.shelf_times(cx),
         };
         // One piece: the shelf grows out of the rail, whose keys stay where they are.
-        let (w, short) = (RAIL + SHELF * out, step * TABS.len() as f32 - BETWEEN + RAIL_AIR * 2.0 + 2.0);
+        let (w, short) = (RAIL + SHELF * out, step * tabs.len() as f32 - BETWEEN + RAIL_AIR * 2.0 + 2.0);
         let at = Rect { x: INSET - (w + INSET + 40.0) * (1.0 - comes), y: INSET, w, h: mix(short, page.h - INSET * 2.0, out) };
         at_rect(panel(), at)
             .occlude()
@@ -1556,7 +1596,8 @@ impl Desk {
 
     // The rail with that page out, wherever the user was.
     pub(super) fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        self.to_board(cx);
+        let is_here = self.in_3d() && TABS_IN_3D.iter().any(|(there, ..)| *there == tab);
+        self.to_board(is_here, cx);
         if !self.home.shelf.on || self.home.tab != tab {
             self.press_rail(tab, cx);
         }
@@ -1828,12 +1869,13 @@ impl Desk {
                     .on_click(cx.listener(|desk, _, _, cx| desk.arrange_home(true, cx))),
             );
         }
+        let (back, forward) = if self.in_3d() { self.town.steps() } else { (!home.before.is_empty(), !home.after.is_empty()) };
         let step = |sign: &'static str, can: bool| {
             key(sign).w(px(PLACE)).child(icon(sign, 1.2, colours().ink).opacity(if can { 1.0 } else { 0.35 }))
         };
         keys.opacity(home.arranging.now())
-            .child(step("undo", !home.before.is_empty()).on_click(cx.listener(|desk, _, _, cx| _ = desk.step_back(false, cx))))
-            .child(step("redo", !home.after.is_empty()).on_click(cx.listener(|desk, _, _, cx| _ = desk.step_back(true, cx))))
+            .child(step("undo", back).on_click(cx.listener(|desk, _, _, cx| _ = desk.step_back(false, cx))))
+            .child(step("redo", forward).on_click(cx.listener(|desk, _, _, cx| _ = desk.step_back(true, cx))))
             .child(
                 key("done")
                     .px(em(0.95))
@@ -1912,11 +1954,11 @@ impl Desk {
     }
 
     pub fn show_shelf(&mut self, nth: usize, cx: &mut Context<Self>) {
-        self.show_tab(TABS[nth].0, cx);
+        self.show_tab(self.tabs()[nth].0, cx);
     }
 
     pub fn shelf_shows(&self) -> Option<&'static str> {
-        TABS.iter().find(|(tab, ..)| self.home.shelf.on && *tab == self.home.tab).map(|(.., name)| *name)
+        self.tabs().iter().find(|(tab, ..)| self.home.shelf.on && *tab == self.home.tab).map(|(.., name)| *name)
     }
 
     pub fn noted(&self) -> Option<String> {

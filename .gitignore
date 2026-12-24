@@ -2,3 +2,10 @@
 /saves
 /shots
 /*.log
+__pycache__/
+# The first test of Home in 3D. Version 14 still reads these; delete them, and these lines, once nobody uses it.
+/town/index.html
+/town/town.js
+/town/models.js
+/town/live.js
+/town/town.glb

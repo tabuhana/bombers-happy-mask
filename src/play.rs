@@ -444,7 +444,7 @@ fn follow(order: Order) -> webview2_com::Result<()> {
             let is_new = inside(|inside| inside.town.controller.is_none() && inside.town.wanted.is_none());
             show(Web::Town, on);
             if on && is_new == Some(true) {
-                inside(|inside| inside.town.wanted = Some(format!("https://{TOWN_ADDRESS}/index.html")));
+                inside(|inside| inside.town.wanted = Some(format!("https://{TOWN_ADDRESS}/page/index.html")));
                 make_view(Web::Town)?;
             }
         }

@@ -3,6 +3,7 @@
 mod does;
 mod dress;
 mod home;
+mod stands;
 pub mod town;
 
 use std::time::{Duration, Instant};
@@ -882,7 +883,7 @@ impl Desk {
                 row()
                     .occlude()
                     .gap(px(BETWEEN))
-                    .when(in_bombers && self.view == View::Home && !self.in_3d(), |keys| keys.child(self.home_keys(cx)))
+                    .when(in_bombers && self.view == View::Home, |keys| keys.child(self.home_keys(cx)))
                     .when(in_bombers, |keys| {
                         keys.child(
                             key("view")

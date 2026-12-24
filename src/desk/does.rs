@@ -137,7 +137,7 @@ impl Desk {
                 None => return no("Open something first"),
             },
             "arrange" if self.is_arranging() => self.arrange_home(false, cx),
-            "arrange" => self.to_board(cx),
+            "arrange" => self.to_board(self.in_3d(), cx),
             "widgets" => self.show_tab(Tab::Widgets, cx),
             "pictures" => self.show_tab(Tab::Pictures, cx),
             "wallpaper" => self.show_tab(Tab::Wallpaper, cx),
@@ -180,11 +180,11 @@ impl Desk {
         }
     }
 
-    // The flat Home, unlocked.
-    pub(super) fn to_board(&mut self, cx: &mut Context<Self>) {
+    // Home, unlocked: the flat one, unless it is said to stay in 3D.
+    pub(super) fn to_board(&mut self, stays: bool, cx: &mut Context<Self>) {
         self.look_at(View::Home);
         self.back(false, cx);
-        if self.in_3d() {
+        if self.in_3d() && !stays {
             self.see_home(false, cx);
         }
         self.arrange_home(true, cx);

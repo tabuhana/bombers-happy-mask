@@ -40,7 +40,7 @@ fn handle_of(window: &gpui::Window) -> anyhow::Result<isize> {
     }
 }
 
-fn here() -> &'static Path {
+pub fn here() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 

@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use bombers_shared::{Ask, Do, Heard, Talk, Tell};
@@ -578,17 +578,118 @@ impl Check<'_> {
     async fn point_at(&mut self, part: Part) -> anyhow::Result<(f32, f32)> {
         let (w, h) = self.cx.update(|window, _| (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height)))?;
         // From the middle outwards.
-        let mut spots: Vec<_> = (0..200).map(|nth| (w * (0.27 + 0.5 * (nth % 20) as f32 / 20.0), h * (0.14 + 0.7 * (nth / 20) as f32 / 10.0))).collect();
+        let mut spots: Vec<_> = (0..420).map(|nth| (w * (0.08 + 0.86 * (nth % 28) as f32 / 28.0), h * (0.12 + 0.86 * (nth / 28) as f32 / 15.0))).collect();
         spots.sort_by(|a, b| (a.0 - w / 2.0).hypot(a.1 - h / 2.0).total_cmp(&(b.0 - w / 2.0).hypot(b.1 - h / 2.0)));
         for (x, y) in spots {
             play::order(Order::Mouse(Mouse::Move, x, y));
-            self.wait(45).await;
+            self.wait(24).await;
             if self.ask(|desk, _| desk.over_in_town())? == Some(part) {
-                self.wait(250).await;
+                self.wait(300).await;
                 return Ok((x, y));
             }
         }
         anyhow::bail!("{part:?} is nowhere")
+    }
+
+    // Moving things, the models and the hours.
+    async fn town_moves(&mut self) -> anyhow::Result<()> {
+        let first = self.ask(|desk, _| desk.town.stands.clone())?;
+        self.ask(|desk, cx| desk.arrange_home(true, cx))?;
+        self.until("the town shows its free places", 3000, |desk| desk.is_arranging() && desk.town.rests).await?;
+        self.both("x1-arranging").await?;
+        self.point_at(Part::Notebook).await?;
+        let there = self.ask(|desk, _| desk.named_at())?;
+        // At its lower edge, where being lifted takes it out from under the mouse.
+        let mut restless = Vec::new();
+        for up in (1..=22).step_by(3) {
+            play::order(Order::Mouse(Mouse::Move, there.0, there.1 - up as f32));
+            self.wait(100).await;
+            let since = Instant::now();
+            // The sun moves on once a minute, which takes a moment too.
+            while since.elapsed() < Duration::from_millis(3000) && !self.ask(|desk, _| desk.town.rests)? {
+                self.wait(50).await;
+            }
+            if !self.ask(|desk, _| desk.town.rests)? {
+                restless.push(up);
+            }
+        }
+        self.tell(&format!("it rests wherever on an edge the mouse is {restless:?}"), restless.is_empty());
+        let money = self.point_at(Part::Money).await?;
+        let here = self.ask(|desk, _| desk.named_at())?;
+        let notebook = (money.0 + there.0 - here.0, money.1 + there.1 - here.1);
+        self.click(money).await;
+        self.now("a click on a tile opens nothing while arranging", |desk| desk.panes().is_empty())?;
+        self.drag(money, notebook).await;
+        self.both("x2-carrying").await?;
+        self.keys("escape")?;
+        self.wait(400).await;
+        self.now("escape puts back what was carried", |desk| desk.town.stands == first)?;
+        self.point_at(Part::Money).await?;
+        self.drag(money, notebook).await;
+        self.release(notebook).await;
+        let swapped = |desk: &Desk| {
+            let tiles = &desk.town.stands.tiles;
+            tiles[&Part::Money] == first.tiles[&Part::Notebook] && tiles[&Part::Notebook] == first.tiles[&Part::Money]
+        };
+        self.now("a tile dropped on another changes places with it", swapped)?;
+        self.keys("ctrl-z")?;
+        self.now("that can be undone", |desk| desk.town.stands == first)?;
+        self.keys("ctrl-y")?;
+        self.now("and done again", swapped)?;
+        self.keys("ctrl-z")?;
+        self.wait(1200).await;
+        let weather = self.point_at(Part::Weather).await?;
+        let clock = self.point_at(Part::Clock).await?;
+        self.drag(clock, weather).await;
+        self.release(weather).await;
+        self.now("the clock went to the other wall", |desk| desk.town.stands.wall[&Part::Clock] == first.wall[&Part::Weather])?;
+        self.until("and it rests", 4000, |desk| desk.town.rests).await?;
+        let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(crate::saves().join("town.json"))?)?;
+        self.tell("that is kept", kept["wall"]["clock"][0] == "right");
+        self.keys("ctrl-z")?;
+
+        self.ask(|desk, cx| desk.show_shelf(0, cx))?;
+        self.wait(900).await;
+        self.both("x3-models").await?;
+        self.ask(|desk, cx| desk.change_town(cx, |stands| stands.look = "first".into()))?;
+        self.wait(1500).await;
+        self.until("the first models come in their place", 6000, |desk| desk.town.rests).await?;
+        self.both("x4-first").await?;
+        self.ask(|desk, cx| desk.change_town(cx, |stands| stands.look = "cosy".into()))?;
+        self.wait(1500).await;
+        self.until("and go again", 6000, |desk| desk.town.rests).await?;
+
+        self.ask(|desk, cx| desk.show_shelf(1, cx))?;
+        for (name, hour) in [("x5-evening", 17.5), ("x6-night", 22.0)] {
+            self.ask(|desk, cx| desk.change_town(cx, |stands| stands.hour = Some(hour)))?;
+            self.wait(1200).await;
+            self.until("the hour changes, and it rests", 4000, |desk| desk.town.rests).await?;
+            self.both(name).await?;
+        }
+        self.ask(|desk, cx| desk.show_shelf(2, cx))?;
+        self.ask(|desk, cx| desk.take_wallpaper("wall-meadow", cx))?;
+        self.wait(1200).await;
+        self.both("x8-wallpaper").await?;
+        self.ask(|desk, cx| desk.take_wallpaper("wall-dusk", cx))?;
+        self.now("the wallpaper can be changed without leaving 3D", |desk| desk.in_3d() && desk.is_arranging())?;
+        self.keys("escape escape")?;
+        self.until("escape ends arranging", 3000, |desk| !desk.is_arranging() && desk.town.rests).await?;
+        self.ask(|desk, cx| desk.change_town(cx, |stands| stands.hour = Some(16.0)))?;
+        self.wait(1200).await;
+        let sun = self.point_at(Part::Sun).await?;
+        self.both("x7-sun").await?;
+        // It can be the moon, which is across from it.
+        self.drag(sun, (sun.0 - 60.0, sun.1 + 60.0)).await;
+        self.release((sun.0 - 60.0, sun.1 + 60.0)).await;
+        let hour = self.ask(|desk, _| desk.town.stands.hour)?;
+        self.tell(&format!("dragging the sun changes the hour: {hour:?}"), hour.is_some_and(|hour| (hour - 16.0).abs() > 0.4));
+        let sun = self.point_at(Part::Sun).await?;
+        self.click(sun).await;
+        self.now("a click on it goes back to the time it is", |desk| desk.town.stands.hour.is_none())?;
+        self.until("and it rests", 5000, |desk| desk.town.rests).await?;
+        self.now("nothing else has moved", |desk| desk.town.stands == first)?;
+        self.ask(|desk, _| desk.frames())?;
+        self.paced("moving things")
     }
 
     async fn town(&mut self) -> anyhow::Result<()> {
@@ -619,6 +720,8 @@ impl Check<'_> {
         self.paced("turning")?;
         let panes = self.ask(|desk, _| desk.panes().len())?;
         self.tell("turning it opens nothing", panes == 0);
+        self.wait(700).await;
+        self.town_moves().await?;
 
         let at = self.point_at(Part::Desk).await?;
         self.click(at).await;

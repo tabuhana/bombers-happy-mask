@@ -40,14 +40,19 @@ Home, Alt+T for the themes, Alt+N for the notebook, Alt+C for the calendar, and 
 quotes when it has to be, and a picture from a web page is kept in `saves/dropped/` first so it has one. Ctrl+C copies when something is chosen, Ctrl+V
 pastes, a right click does either, and the wheel or Shift+Page Up goes back through what was said. Hold Shift to choose text in a program that uses the mouse.
 
-The cube in the bar shows Home in 3D: a desk, a television and a record player on floating tiles, with a clock and a calendar that show the
-real time and date. Drag to turn it, scroll to come closer, and click a thing to open what it stands for: the desk is the terminal. It is a page, in `town/`, made with Fuse,
-Bombers' games engine, which it looks for in `../games/engines/3d` and which isn't in this repo. It draws only while something moves.
+The cube in the bar shows Home in 3D: six small scenes on floating tiles, and a clock, a calendar, a window and a shelf hanging behind them. The clock and
+the calendar show the real time and date. Drag to turn it, scroll to come closer, and click a thing to open what it stands for: the desk is the terminal.
+The ring around it is the day. The sun follows the real time; drag it to pick an hour, and click it to go back. After dark the lamps are lit.
+Arrange lets you pick things up and drop them on another place, and change the models, the time, the wallpaper and the theme.
 
-Its models are made by a script, `town/models.py`, in Blender 5.3:
+It is a page, in `town/page/`, made with Fuse, Bombers' games engine, which it looks for in `../games/engines/3d` and which isn't in this repo. It draws
+only while something moves. A set of models is a folder in `town/looks/` with a `look.json`; what it doesn't have comes from `cosy`.
+
+The models are made by scripts, in Blender 5.3. Name the parts to make only those:
 
 ```
-blender -b --factory-startup --python town/models.py -- town/town.glb
+blender -b --factory-startup --python town/blender/make.py -- town/looks/cosy desk
+blender -b --factory-startup --python town/blender/first.py -- town/looks/first
 ```
 
 In a game, touch the top edge for the bar, or press F10 to go between the game and the panes. The other keys are the game's.

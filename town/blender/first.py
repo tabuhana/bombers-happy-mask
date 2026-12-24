@@ -1,15 +1,19 @@
-# Makes town.glb, the models of Home in 3D. Blender runs it without a window:
-#   blender -b --factory-startup --python town/models.py -- town/town.glb
-# Every top object is one part. Those named hour-hand, minute-hand and page are moved or drawn on by live.js.
+# The first look of Home in 3D, from before the models had their detail. Blender runs it without a window:
+#   blender -b --factory-startup --python town/blender/first.py -- <folder for the .glb files>
+# Things named hour-hand, minute-hand and page are moved or drawn on by live.js.
 # Written the way they stand in the town: x to the right, y up, z to the front.
 
 import math
+import os
 import random
 import sys
 
 import bmesh
 import bpy
 from mathutils import Matrix, Vector
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from squeeze import squeeze
 
 random.seed(7)
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -474,7 +478,16 @@ for name, build in (('desk', desk), ('television', television), ('record-player'
         sheet.location = (0, -0.03, -0.26)
     print(f'[town] {name}: {len(made.data.polygons)} faces')
 
-bpy.ops.export_scene.gltf(
-    filepath=sys.argv[sys.argv.index('--') + 1], export_format='GLB', export_yup=True, export_apply=True,
-    export_animations=False, export_vertex_color='ACTIVE', export_all_vertex_colors=False, export_active_vertex_color_when_no_material=True,
-)
+for made in [thing for thing in bpy.data.objects if not thing.parent]:
+    bpy.ops.object.select_all(action='DESELECT')
+    for thing in (made, *made.children):
+        thing.select_set(True)
+        # Nothing has a picture round it but what live.js draws on.
+        while thing.name != 'page' and thing.data.uv_layers:
+            thing.data.uv_layers.remove(thing.data.uv_layers[0])
+    file = os.path.join(sys.argv[sys.argv.index('--') + 1], f'{made.name}.glb')
+    bpy.ops.export_scene.gltf(
+        filepath=file, export_format='GLB', export_yup=True, export_apply=True, use_selection=True,
+        export_animations=False, export_vertex_color='ACTIVE', export_all_vertex_colors=False, export_active_vertex_color_when_no_material=True,
+    )
+    squeeze(file)

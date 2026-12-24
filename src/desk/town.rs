@@ -1,16 +1,20 @@
 // Home in 3D. Its page draws in a web view under the window. Here is what it is told, and what lies over it.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
     AnyElement, Context, CursorStyle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
-    RenderImage, ScrollEvent, StatefulInteractiveElement, Styled, div, px,
+    Div, ObjectFit, RenderImage, ScrollEvent, Stateful, StatefulInteractiveElement, Styled, StyledImage, div, img, prelude::FluentBuilder, px, rgba,
 };
 use bombers_shared::Do;
 use serde::Deserialize;
 
-use super::{BAR_SLIDES, Desk, Fade, Hand, MARKER_MOVES, Stage, View, inside};
+use super::home::TILE;
+use super::stands::{Look, Stands, looks};
+use super::{BAR_SLIDES, Desk, Fade, Hand, MARKER_MOVES, Stage, UNDER_BAR, View, inside};
+pub use super::stands::Part;
 use crate::look::*;
 use crate::play::{self, Mouse, Order};
 use crate::screens::Screen;
@@ -18,16 +22,9 @@ use crate::tree::Rect;
 
 // How much of the width stays the town's while panes are open beside it.
 const BESIDE: f32 = 0.44;
-
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Part {
-    Desk,
-    Television,
-    RecordPlayer,
-    Clock,
-    Calendar,
-}
+const UNDOS: usize = 100;
+// Times to pick without dragging the sun there. The first is the time it is.
+const TIMES: [(&str, Option<f32>); 5] = [("Live", None), ("Morning", Some(7.5)), ("Noon", Some(12.0)), ("Evening", Some(17.5)), ("Night", Some(22.0))];
 
 enum Opens {
     Screen(Screen),
@@ -44,6 +41,12 @@ impl Part {
             Part::RecordPlayer => "Music",
             Part::Clock => "Clock",
             Part::Calendar => "Calendar",
+            Part::Notebook => "Notebook",
+            Part::Health => "Health",
+            Part::Money => "Money",
+            Part::Weather => "Weather",
+            Part::Moods => "Moods",
+            Part::Sun => "Time",
         }
     }
 
@@ -52,7 +55,12 @@ impl Part {
             Part::Desk => Opens::Screen(Screen::Terminal),
             Part::Television => Opens::Game,
             Part::Calendar => Opens::Screen(Screen::Calendar),
-            Part::RecordPlayer | Part::Clock => Opens::Nothing,
+            Part::Notebook => Opens::Screen(Screen::Notebook),
+            // Health is one part one day. Food is what there is of it.
+            Part::Health => Opens::Screen(Screen::Food),
+            Part::Weather => Opens::Screen(Screen::Weather),
+            Part::Moods => Opens::Screen(Screen::Moods),
+            Part::RecordPlayer | Part::Clock | Part::Money | Part::Sun => Opens::Nothing,
         }
     }
 }
@@ -60,9 +68,13 @@ impl Part {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "says", rename_all = "kebab-case")]
 enum Says {
+    // It waits to hear where everything stands.
+    Hello,
     Drew,
-    // What is under the mouse, and the middle of its lower side.
-    Over { part: Option<Part>, x: f32, y: f32 },
+    // What is under the mouse, and the middle of its lower side. The sun says what time it is.
+    Over { part: Option<Part>, x: f32, y: f32, #[serde(default)] words: Option<String> },
+    // Something was moved, or another hour picked.
+    Stands(Stands),
     Open { part: Part, x: f32, y: f32, w: f32, h: f32 },
     Rests { on: bool },
     Pace { words: String },
@@ -71,8 +83,10 @@ enum Says {
 
 #[derive(Clone, PartialEq)]
 struct Told {
-    // How wide it is to the left of the panes.
+    // What the rail takes on the left, and where the panes begin.
+    left: f32,
     free: f32,
+    arranging: bool,
     // Nothing of it can be seen.
     covered: bool,
     ground: String,
@@ -86,7 +100,13 @@ pub struct Town {
     pub(super) board: Fade,
     asked: bool,
     drew: bool,
-    over: Option<(Part, (f32, f32))>,
+    // With the words for it, if it isn't just its name.
+    over: Option<(Part, (f32, f32), Option<String>)>,
+    file: PathBuf,
+    looks: Vec<Look>,
+    pub stands: Stands,
+    before: Vec<Stands>,
+    after: Vec<Stands>,
     name: Fade,
     told: Option<Told>,
     ground: Option<(Arc<RenderImage>, String)>,
@@ -96,7 +116,13 @@ pub struct Town {
 
 impl Town {
     pub(super) fn new(in_3d: bool) -> Town {
+        let (file, looks) = (crate::saves().join("town.json"), looks(&crate::here().join("town/looks")));
         Town {
+            stands: Stands::load(&file, &looks),
+            file,
+            looks,
+            before: Vec::new(),
+            after: Vec::new(),
             broke: false,
             shows: Fade::still(false, BAR_SLIDES),
             board: Fade::still(!in_3d, BAR_SLIDES),
@@ -109,6 +135,44 @@ impl Town {
             rests: false,
             paces: Vec::new(),
         }
+    }
+
+    pub(super) fn tell_stands(&self) {
+        play::order(Order::TellTown(serde_json::json!({ "stands": self.stands }).to_string()));
+    }
+
+    fn keep(&mut self, stands: Stands) {
+        let stands = stands.mended(&self.looks);
+        if !stands.is_laid_out_as(&self.stands) {
+            self.after.clear();
+            self.before.push(self.stands.clone());
+            if self.before.len() > UNDOS {
+                self.before.remove(0);
+            }
+        }
+        self.stands = stands;
+        self.save();
+    }
+
+    fn save(&self) {
+        if let Err(error) = crate::settings::write(&self.file, &self.stands) {
+            eprintln!("the town could not be saved: {error}");
+        }
+    }
+
+    pub(super) fn steps(&self) -> (bool, bool) {
+        (!self.before.is_empty(), !self.after.is_empty())
+    }
+
+    // Whether there was a step to take. The time isn't one.
+    pub(super) fn step(&mut self, forward: bool) -> bool {
+        let Some(stands) = (if forward { self.after.pop() } else { self.before.pop() }) else { return false };
+        let hour = self.stands.hour;
+        let was = std::mem::replace(&mut self.stands, Stands { hour, ..stands });
+        if forward { self.before.push(was) } else { self.after.push(was) }
+        self.save();
+        self.tell_stands();
+        true
     }
 
     pub(super) fn is_moving(&self) -> bool {
@@ -134,9 +198,7 @@ impl Desk {
 
     pub(super) fn home_is_seen(&mut self, cx: &mut Context<Self>) {
         self.town.broke = false;
-        if self.in_3d() {
-            self.arrange_home(false, cx);
-        }
+        self.arrange_home(false, cx);
         self.arrange(false);
         cx.notify();
     }
@@ -174,12 +236,16 @@ impl Desk {
         let panes = self.view == View::Panes && self.tree.is_some();
         let settled = !self.panes.iter().any(|pane| pane.glide.is_moving());
         let told = Told {
+            left: if self.is_arranging() { self.rail_takes() } else { 0.0 },
+            arranging: self.is_arranging(),
             free: if panes { self.all().x } else { self.space.0 },
             covered: panes && self.expanded.is_some() && settled,
             ground: self.ground(),
         };
         if self.town.told.as_ref() != Some(&told) {
-            let words = serde_json::json!({ "free": told.free, "covered": told.covered, "ground": told.ground });
+            let words = serde_json::json!({
+                "left": told.left, "free": told.free, "covered": told.covered, "ground": told.ground, "arranging": told.arranging,
+            });
             play::order(Order::TellTown(words.to_string()));
             self.town.told = Some(told);
         }
@@ -204,9 +270,11 @@ impl Desk {
             Err(error) => return eprintln!("the town said {words}: {error}"),
         };
         match says {
+            Says::Hello => return self.town.tell_stands(),
             Says::Drew => self.town.drew = true,
-            Says::Over { part: Some(part), x, y } => {
-                self.town.over = Some((part, (x, y)));
+            Says::Stands(stands) => self.town.keep(stands),
+            Says::Over { part: Some(part), x, y, words } => {
+                self.town.over = Some((part, (x, y), words));
                 self.town.name.go(true);
             }
             // Its name fades where it was.
@@ -246,10 +314,12 @@ impl Desk {
     }
 
     pub(super) fn draw_town(&self, cx: &mut Context<Self>) -> AnyElement {
-        let on = self.town.over.filter(|_| self.town.name.on);
+        let on = self.town.over.as_ref().filter(|_| self.town.name.on);
+        let arranging = self.is_arranging();
         let cursor = match (&self.hand, on) {
             (Some(Hand::Town), _) => CursorStyle::ClosedHand,
-            (_, Some((part, _))) if !matches!(part.opens(), Opens::Nothing) => CursorStyle::PointingHand,
+            (_, Some((part, ..))) if arranging || *part == Part::Sun => CursorStyle::OpenHand,
+            (_, Some((part, ..))) if !matches!(part.opens(), Opens::Nothing) => CursorStyle::PointingHand,
             _ => CursorStyle::Arrow,
         };
         div()
@@ -273,7 +343,7 @@ impl Desk {
                     play::order(Order::TellTown(r#"{"mouse":"away"}"#.into()));
                 }
             }))
-            .children(self.town.over.filter(|_| self.town.name.now() > 0.0).map(|(part, at)| {
+            .children(self.town.over.as_ref().filter(|_| self.town.name.now() > 0.0).map(|(part, at, words)| {
                 // A box as wide as any name, so it stays under the middle of what it names.
                 div()
                     .absolute()
@@ -291,15 +361,61 @@ impl Desk {
                             .h(px(30.0))
                             .px(em(0.9))
                             .text_color(colours().ink)
-                            .child(strong(part.name(), 0.86)),
+                            .child(strong(words.clone().unwrap_or_else(|| part.name().into()), 0.86)),
                     )
+            }))
+            .children((self.in_3d() && self.rail_shows()).then(|| {
+                div().absolute().top(px(UNDER_BAR)).left_0().right_0().bottom_0().child(self.draw_shelf(cx))
             }))
             .into_any_element()
     }
 
+    pub fn change_town(&mut self, cx: &mut Context<Self>, does: impl FnOnce(&mut Stands)) {
+        let mut stands = self.town.stands.clone();
+        does(&mut stands);
+        self.town.keep(stands);
+        self.town.tell_stands();
+        cx.notify();
+    }
+
+    pub(super) fn shelf_looks(&self, cx: &mut Context<Self>) -> Div {
+        let looks = self.town.looks.iter().enumerate().map(|(nth, look)| {
+            let id = look.id.clone();
+            choice(("look", nth), look.id == self.town.stands.look)
+                .w_full()
+                .h(px(152.0))
+                .child(img(look.picture.clone()).w_full().h(px(122.0)).rounded(corners(5.0)).object_fit(ObjectFit::Cover))
+                .child(strong(look.name.clone(), 0.82).py(px(4.0)))
+                .on_click(cx.listener(move |desk, _, _, cx| {
+                    let id = id.clone();
+                    desk.change_town(cx, |stands| stands.look = id);
+                }))
+        });
+        let looks: Vec<_> = looks.collect();
+        column().w(px(TILE * 2.0 + 8.0)).gap(px(8.0)).children(looks)
+    }
+
+    pub(super) fn shelf_times(&self, cx: &mut Context<Self>) -> Div {
+        let is = self.town.stands.hour;
+        let times = TIMES.into_iter().enumerate().map(|(nth, (name, hour))| {
+            choice(("time", nth), hour == is)
+                .when(hour.is_none(), |time| time.w_full())
+                .h(px(44.0))
+                .child(strong(name, 0.86))
+                .on_click(cx.listener(move |desk, _, _, cx| desk.change_town(cx, |stands| stands.hour = hour)))
+        });
+        let times: Vec<_> = times.collect();
+        div().flex().flex_wrap().w(px(TILE * 2.0 + 8.0)).gap(px(8.0)).children(times)
+    }
+
     // What is under the mouse, for the self-check.
     pub fn over_in_town(&self) -> Option<Part> {
-        self.town.over.filter(|_| self.town.name.on).map(|(part, _)| part)
+        self.town.over.as_ref().filter(|_| self.town.name.on).map(|(part, ..)| *part)
+    }
+
+    // The middle of its lower side.
+    pub fn named_at(&self) -> (f32, f32) {
+        self.town.over.as_ref().map_or((0.0, 0.0), |(_, at, _)| *at)
     }
 
     pub fn town_is_there(&self) -> bool {
@@ -326,6 +442,20 @@ impl Desk {
             }
         }
     }
+}
+
+fn choice(id: (&'static str, usize), is_on: bool) -> Stateful<Div> {
+    column()
+        .id(id)
+        .items_center()
+        .justify_center()
+        .w(px(TILE))
+        .rounded(corners(2.0))
+        .border(px(2.0))
+        .border_color(if is_on { colours().accent } else { rgba(0).into() })
+        .bg(colours().well)
+        .cursor_pointer()
+        .hover(|choice| choice.bg(colours().on))
 }
 
 // The middle of all its colours, made neither bright nor loud.
@@ -363,6 +493,8 @@ mod tests {
     #[test]
     fn it_understands_the_page() {
         let says = serde_json::from_str(r#"{"says":"over","part":"record-player","x":1,"y":2.5}"#).unwrap();
+        let stood = r#"{"says":"stands","look":"first","hour":null,"tiles":{"desk":[2,1]},"wall":{"clock":["right",2]}}"#;
+        assert!(matches!(serde_json::from_str(stood).unwrap(), Says::Stands(Stands { hour: None, tiles, .. }) if tiles[&Part::Desk] == (2, 1)));
         assert!(matches!(says, Says::Over { part: Some(Part::RecordPlayer), .. }));
         let says = serde_json::from_str(r#"{"says":"over","part":null,"x":0,"y":0}"#).unwrap();
         assert!(matches!(says, Says::Over { part: None, .. }));

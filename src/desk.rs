@@ -3,6 +3,7 @@
 mod does;
 mod dress;
 mod home;
+mod sound;
 mod stands;
 pub mod town;
 
@@ -237,6 +238,10 @@ pub struct Desk {
     stage: Stage,
     game_is_open: bool,
     game_drew: bool,
+    // Anything of it can be heard, its page can be told how loud it may be, and what it was told.
+    game_plays: bool,
+    game_hears: bool,
+    game_told: Option<String>,
     // What is under the window can be seen through it.
     sees_through: bool,
     pub paces: Vec<String>,
@@ -330,6 +335,9 @@ impl Desk {
             stage: Stage::Bombers,
             game_is_open: false,
             game_drew: false,
+            game_plays: false,
+            game_hears: false,
+            game_told: None,
             sees_through: false,
             paces: Vec::new(),
             times: None,
@@ -741,7 +749,7 @@ impl Desk {
             play::order(Order::Show);
             return;
         }
-        self.game_is_open = true;
+        self.game_opens(true);
         play::order(Order::Open(GAME));
         cx.spawn(async move |desk, cx| {
             cx.background_executor().timer(LONGEST_WAIT).await;
@@ -767,7 +775,7 @@ impl Desk {
             }
             Stage::Waiting => {
                 self.stage = Stage::Bombers;
-                self.game_is_open &= !ends_game && self.game_drew;
+                self.game_opens(self.game_is_open && !ends_game && self.game_drew);
                 play::order(if self.game_is_open { Order::Hide } else { Order::Close });
             }
             Stage::Bombers | Stage::Returning { .. } => {}
@@ -788,6 +796,8 @@ impl Desk {
                 self.game_drew = true;
                 cx.notify();
             }
+            News::WantsLevel => self.game_wants_level(),
+            News::Plays(plays) => self.game_plays(plays),
             News::Pictured => {}
             News::Town(words) => self.hear_town(&words, cx),
             News::TownBroke(why) => self.town_broke(&why, cx),
@@ -828,7 +838,7 @@ impl Desk {
                 let along = share(began, GAME_FADES);
                 if along >= 1.0 {
                     self.stage = Stage::Bombers;
-                    self.game_is_open &= !ends_game;
+                    self.game_opens(self.game_is_open && !ends_game);
                     play::order(if ends_game { Order::Close } else { Order::Hide });
                 }
                 ease(along)

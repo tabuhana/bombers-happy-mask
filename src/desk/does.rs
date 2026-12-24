@@ -26,6 +26,12 @@ impl Desk {
         match self.brain.hear(heard) {
             Said::Changed => {}
             Said::Do(n, what) => return self.answer(n, &what, cx),
+            Said::Mixed => {
+                self.tell_level();
+                self.brain.keep_copy(cx.background_executor());
+                return cx.notify();
+            }
+            Said::Press(id, press) => return self.press_sound(&id, press),
             Said::Show => return self.with_window(cx, |window| window.activate_window()),
             Said::Quit => return leave(cx),
             Said::Done(trouble) => {
@@ -40,6 +46,7 @@ impl Desk {
             // It says so every second.
             Said::Lost(_) => return,
         }
+        self.tell_level();
         self.follow(cx);
         cx.notify();
     }

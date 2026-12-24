@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use bombers_shared::{Ask, Choice, Do, Heard, Home, Key, Look, OPEN, State, Takes, Talk, Tell};
+use bombers_shared::{Ask, Choice, Do, Heard, Home, Key, Look, Mixer, OPEN, Press, Sound, State, Takes, Talk, Tell};
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use futures::future::{Either, select};
 use futures::{FutureExt, StreamExt};
@@ -34,6 +34,8 @@ pub struct Brain {
     unanswered: Vec<(u64, Do)>,
     // Asked of the window before it was there.
     pub early: Vec<(u64, Do)>,
+    // What it was told can be heard here.
+    sounds: Vec<Sound>,
     copying: Option<Task<()>>,
 }
 
@@ -42,6 +44,9 @@ pub enum News {
     Changed,
     Do(u64, Do),
     Done(Option<String>),
+    Mixed,
+    // The play key, and the ones beside it, for a sound of ours.
+    Press(String, Press),
     Lost(String),
     // Come to the front.
     Show,
@@ -78,14 +83,14 @@ pub fn program() -> PathBuf {
 
 impl Brain {
     fn new(state: State) -> Brain {
-        Brain { talk: None, state, is_here: false, last: 0, unanswered: Vec::new(), early: Vec::new(), copying: None }
+        Brain { talk: None, state, is_here: false, last: 0, unanswered: Vec::new(), early: Vec::new(), sounds: Vec::new(), copying: None }
     }
 
     // Comes back once it is known what everything looks like, or that it takes too long.
     pub async fn open(executor: BackgroundExecutor) -> (Brain, UnboundedReceiver<Heard>) {
         let saved = std::fs::read(copy()).ok().and_then(|saved| serde_json::from_slice(&saved).ok());
         let longest = if saved.is_some() { WAITS } else { WAITS_LONGEST };
-        let nothing = State { list: Vec::new(), chosen: Default::default(), themes: Vec::new() };
+        let nothing = State { list: Vec::new(), chosen: Default::default(), themes: Vec::new(), mixer: Mixer::default() };
         let mut brain = Brain::new(saved.unwrap_or(nothing));
         let (tell, mut heard) = unbounded();
         let hears = move |heard| drop(tell.unbounded_send(heard));
@@ -106,7 +111,7 @@ impl Brain {
                     }
                     // There is no window yet to close.
                     News::Quit => std::process::exit(0),
-                    News::Changed | News::Done(None) | News::Show => {}
+                    News::Changed | News::Done(None) | News::Mixed | News::Press(..) | News::Show => {}
                 },
                 _ => break,
             }
@@ -133,10 +138,16 @@ impl Brain {
                 for (n, what) in &self.unanswered {
                     self.send(Ask::Do { n: *n, what: what.clone() });
                 }
+                self.send(Ask::Sounds(self.sounds.clone()));
             }
             Tell::List(list) => self.state.list = list,
             Tell::Themes(themes) => self.state.themes = themes,
             Tell::Chosen(chosen) => self.state.chosen = chosen,
+            Tell::Mixer(mixer) => {
+                self.state.mixer = mixer;
+                return News::Mixed;
+            }
+            Tell::Press { id, press } => return News::Press(id, press),
             Tell::Do { n, what } => return News::Do(n, what),
             Tell::Done { n, trouble } => {
                 self.unanswered.retain(|(asked, _)| *asked != n);
@@ -163,6 +174,19 @@ impl Brain {
         if self.is_here {
             self.send(Ask::Do { n: self.last, what });
         }
+    }
+
+    pub fn say_sounds(&mut self, sounds: Vec<Sound>) {
+        if self.sounds != sounds {
+            self.sounds = sounds;
+            self.send(Ask::Sounds(self.sounds.clone()));
+        }
+    }
+
+    // How loud to play it, from 0 to 1. None is not known yet: the brain is there, and hasn't heard of it.
+    pub fn level(&self, id: &str) -> Option<f64> {
+        let mixer = &self.state.mixer;
+        (!self.is_here || mixer.level(id).is_some()).then(|| mixer.plays_at(id))
     }
 
     pub fn answer(&self, n: u64, trouble: Option<String>) {
@@ -220,7 +244,7 @@ mod tests {
     }
 
     fn brain() -> Brain {
-        Brain::new(State { list: Vec::new(), chosen: chosen("happy-mask"), themes: Vec::new() })
+        Brain::new(State { list: Vec::new(), chosen: chosen("happy-mask"), themes: Vec::new(), mixer: Mixer::default() })
     }
 
     #[test]
@@ -254,6 +278,29 @@ mod tests {
         assert_eq!((brain.is_here, brain.state.chosen.word("theme")), (false, Some("happy-mask")));
         brain.choose(Do::new("theme").with("nord"));
         assert!(!brain.is_settled());
+    }
+
+    #[test]
+    fn a_game_is_never_louder_than_the_user_wants() {
+        let mut brain = brain();
+        assert_eq!(brain.level("game"), Some(1.0));
+        brain.state.mixer.main = 0.0;
+        assert_eq!(brain.level("game"), Some(0.0));
+        brain.is_here = true;
+        assert_eq!(brain.level("game"), None);
+        let sound = Sound {
+            id: "game".into(),
+            name: "Game".into(),
+            kind: bombers_shared::SoundKind::Game,
+            is_playing: false,
+            has_music: false,
+            song: None,
+            can: Vec::new(),
+        };
+        brain.state.mixer.sounds.push(bombers_shared::Level { sound, volume: 50.0, is_muted: false, level: 0.25 });
+        assert_eq!(brain.level("game"), Some(0.25));
+        brain.is_here = false;
+        assert_eq!(brain.level("game"), Some(0.25));
     }
 
     #[test]

@@ -8,11 +8,12 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 
 use futures::channel::mpsc::UnboundedSender;
+use bombers_shared::sound::{FromPage, IN_PAGE, SPEAKERS_LEAVE, from_page};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    CapturePreviewCompletedHandler, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler, NavigationCompletedEventHandler,
+    CallDevToolsProtocolMethodCompletedHandler, CapturePreviewCompletedHandler, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler, IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NewWindowRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::*;
@@ -53,7 +54,7 @@ pub enum Order {
     GameKey(Option<Key>),
     Hide,
     Close,
-    Run(&'static str),
+    Run(String),
     PressBack,
     TouchTop,
     Mouse(Mouse, f32, f32),
@@ -139,6 +140,9 @@ pub enum News {
     // The mouse came to the top of the game, or left the game there.
     Top,
     OverTop,
+    // Its page asks how loud it may be, and whether anything of it can be heard.
+    WantsLevel,
+    Plays(bool),
     // The window is being dragged or resized, or that has ended.
     Held(bool),
     Pace(String),
@@ -519,8 +523,9 @@ fn make_environment() -> webview2_com::Result<()> {
     let Some(saves) = inside(|inside| inside.folders.saves.clone()) else { return Ok(()) };
     let options = CoreWebView2EnvironmentOptions::default();
     unsafe {
+        // The play key on the keyboard is Bombers' own to hand on.
         options.set_additional_browser_arguments(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required"
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,HardwareMediaKeyHandling --autoplay-policy=no-user-gesture-required"
                 .into(),
         );
         CreateCoreWebView2EnvironmentWithOptions(
@@ -629,6 +634,8 @@ fn prepare(web: Web, controller: ICoreWebView2Controller) -> webview2_com::Resul
                     say(News::Top);
                 } else if words == "bombers:over-top" {
                     say(News::OverTop);
+                } else if from_page(&words) == Some(FromPage::Wants) {
+                    say(News::WantsLevel);
                 } else if let Some(pace) = words.strip_prefix("bombers:pace ") {
                     say(News::Pace(pace.into()));
                 }
@@ -686,6 +693,33 @@ fn prepare(web: Web, controller: ICoreWebView2Controller) -> webview2_com::Resul
             ready();
             return Ok(());
         }
+        view.cast::<ICoreWebView2_8>()?.add_IsDocumentPlayingAudioChanged(
+            &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(|view, _| {
+                let mut plays = BOOL::default();
+                if let Some(view) = view {
+                    view.cast::<ICoreWebView2_8>()?.IsDocumentPlayingAudio(&mut plays)?;
+                }
+                say(News::Plays(plays.as_bool()));
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        // Without it the page stays on the speakers Windows uses.
+        let (method, with) = SPEAKERS_LEAVE;
+        view.CallDevToolsProtocolMethod(
+            &HSTRING::from(method),
+            &HSTRING::from(with),
+            &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|result, _| {
+                if let Err(error) = result {
+                    eprintln!("a game can't be given other speakers: {error}");
+                }
+                Ok(())
+            })),
+        )?;
+        view.AddScriptToExecuteOnDocumentCreated(
+            &HSTRING::from(IN_PAGE),
+            &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|result, _| result.map(drop))),
+        )?;
         view.AddScriptToExecuteOnDocumentCreated(
             &HSTRING::from(include_str!("watch.js")),
             &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |result, _| {

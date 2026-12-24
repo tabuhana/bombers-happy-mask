@@ -414,6 +414,7 @@ impl Check<'_> {
             let is_there = self.where_is(screen).is_ok();
             self.tell(&format!("asked there, {line} opens it {trouble:?}"), trouble.is_none() && is_there);
         }
+        self.game_sound().await?;
         self.elsewhere("home").await?;
         self.until("home goes there", 1000, Desk::is_at_home).await?;
         let trouble = self.elsewhere("close").await?;
@@ -500,6 +501,34 @@ impl Check<'_> {
         Ok(())
     }
 
+    // Its level goes from the brain to the game's own page. The web view is muted, so nothing is heard.
+    async fn game_sound(&mut self) -> anyhow::Result<()> {
+        let hears = |desk: &Desk, level: f64| desk.game_sound().0.is_some_and(|told| told.contains(&format!(r#""level":{level:?},"#)));
+        self.elsewhere("volume 50").await?;
+        self.elsewhere("play apex-burn").await?;
+        self.until("a game is told how loud it may be, once the brain knows of it", 9000, |desk| hears(desk, 0.25)).await?;
+        self.until("the game opened", 8000, Desk::is_in_game).await?;
+        self.now("the brain has it on its list", |desk| desk.brain().state.mixer.level(crate::desk::GAME).is_some())?;
+        // A note without an end, made the way a game does.
+        play::order(Order::Run("{ const all = new AudioContext(), note = all.createOscillator(); note.connect(all.destination); note.start(); }".into()));
+        self.until("the brain hears when it plays", 4000, |desk| {
+            desk.brain().state.mixer.level(crate::desk::GAME).is_some_and(|level| level.sound.is_playing)
+        })
+        .await?;
+        let trouble = self.elsewhere("volume 50 for apex-burn").await?;
+        self.tell(&format!("it can have a volume of its own {trouble:?}"), trouble.is_none());
+        self.until("and is told", 1000, |desk| hears(desk, 0.0625)).await?;
+        self.elsewhere("mute on").await?;
+        self.until("mute makes it silent", 1000, |desk| hears(desk, 0.0)).await?;
+        self.until("and then nothing of it plays", 8000, |desk| !desk.game_sound().1).await?;
+        self.elsewhere("mute off").await?;
+        self.until("it plays again", 4000, |desk| desk.game_sound().1 && hears(desk, 0.0625)).await?;
+        self.ask(|desk, cx| desk.back(true, cx))?;
+        self.until("an ended game is off the list", 3000, |desk| desk.is_home() && desk.brain().state.mixer.sounds.is_empty()).await?;
+        self.elsewhere("volume 100").await?;
+        Ok(())
+    }
+
     async fn alone(&mut self) -> anyhow::Result<()> {
         std::fs::create_dir_all(shots())?;
         let copied = crate::saves().join("bombers.json").exists();
@@ -519,6 +548,8 @@ impl Check<'_> {
         self.ask(|desk, cx| desk.open(Screen::Moods, None, cx))?;
         self.wait(600).await;
         self.now("and everything else goes on", |desk| desk.panes().len() == 1)?;
+        self.ask(|desk, cx| desk.swap(cx))?;
+        self.until("a game isn't left silent", 9000, |desk| desk.game_sound().0.is_some_and(|told| told.contains(r#""level":1.0,"#))).await?;
         Ok(())
     }
 
@@ -1500,7 +1531,7 @@ impl Check<'_> {
         self.picture("6-over-the-game")?;
         self.until("the bar goes away from the game", 2000, Desk::bar_is_away).await?;
         self.whose_mouse(false)?;
-        play::order(Order::Run("dispatchEvent(new PointerEvent('pointermove', { clientX: 300, clientY: 3 }))"));
+        play::order(Order::Run("dispatchEvent(new PointerEvent('pointermove', { clientX: 300, clientY: 3 }))".into()));
         self.until("the mouse at the game's own top brings the bar too", 2000, Desk::bar_is_out).await?;
         self.wait(1000).await;
         self.now("the bar stays while the mouse is at the game's top", Desk::bar_is_out)?;
@@ -1530,7 +1561,7 @@ impl Check<'_> {
         self.ask(|desk, cx| desk.swap(cx))?;
         self.until("going back to the running game", 2000, Desk::is_in_game).await?;
 
-        play::order(Order::Run("setTimeout(() => { for (;;); }, 0)"));
+        play::order(Order::Run("setTimeout(() => { for (;;); }, 0)".into()));
         self.wait(2500).await;
         play::order(Order::PressBack);
         self.until("F10 works while the game is frozen", 2000, Desk::is_home).await?;

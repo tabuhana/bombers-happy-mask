@@ -1,17 +1,17 @@
 // What the window and each app wear: a theme, and what things are made of. The rail's Theme page changes it.
 
+use bombers_shared::{Do, SAME};
 use gpui::FontWeight;
 
 use super::home::{Dial, TILE};
 use super::*;
-use crate::settings::{GAPS, ROUNDEST, THICKEST};
 use crate::theme::{Font, Made, Theme, Worn};
 
 const CHANGES: Duration = Duration::from_millis(360);
 const WIDE: f32 = TILE * 2.0 + 8.0;
 
 pub(super) struct Dress {
-    themes: Vec<Theme>,
+    pub(super) themes: Vec<Theme>,
     // For the window first, and then for every app.
     was: Vec<Worn>,
     is: Vec<Worn>,
@@ -22,14 +22,14 @@ pub(super) struct Dress {
 
 fn put_on(themes: &[Theme], settings: &Settings) -> Vec<Worn> {
     let find = |id: &String| themes.iter().find(|theme| theme.id == *id).unwrap_or(&themes[0]);
-    let shape = settings.shape();
+    let shape = settings.shape;
     let dress = |screen: Option<Screen>| {
         let own = screen.and_then(|screen| settings.own_themes.get(&screen));
         let theme = find(own.unwrap_or(&settings.theme));
         // An app's own theme can say what its frame is made of, and then the rest of the window doesn't.
         let says = own.and(theme.says);
         let made = says.map_or(settings.made, |says| says.made);
-        let (glass, frost) = says.map_or((shape.glass, shape.frost), |says| (says.glass(), says.frost()));
+        let (glass, frost) = says.map_or((shape.glass, shape.frost), |says| (says.glass, says.frost));
         let is_glass = made == Made::Glass;
         Worn {
             colours: theme.palette.colours(made),
@@ -37,12 +37,12 @@ fn put_on(themes: &[Theme], settings: &Settings) -> Vec<Worn> {
                 Some(screen) if theme.has_own_sheets() => screen.sheet(),
                 _ => theme.palette.sheet(made),
             },
-            round: shape.round,
+            round: shape.corners,
             border: shape.border,
-            gap: shape.gap,
+            gap: shape.gaps,
             casts: if made == Made::Terminal { 0.0 } else { 1.0 },
-            glass: if is_glass { glass } else { 0.0 },
-            frost: if is_glass { frost } else { 0.0 },
+            glass: if is_glass { glass / 100.0 } else { 0.0 },
+            frost: if is_glass { frost / 100.0 } else { 0.0 },
             reads: theme.palette.reads(),
             font: shape.font,
         }
@@ -51,8 +51,7 @@ fn put_on(themes: &[Theme], settings: &Settings) -> Vec<Worn> {
 }
 
 impl Dress {
-    pub fn new(settings: &Settings) -> Dress {
-        let themes = Theme::all(&crate::saves().join("themes"));
+    pub fn new(themes: Vec<Theme>, settings: &Settings) -> Dress {
         let is = put_on(&themes, settings);
         Dress { themes, was: is.clone(), is, since: Instant::now() - CHANGES, whose: None }
     }
@@ -72,58 +71,47 @@ impl Desk {
     }
 
     pub(super) fn gap(&self) -> f32 {
-        self.settings.shape().gap
+        self.settings.shape.gaps
     }
 
-    // Everything fades to it at once. A slider has it follow the hand instead, and is saved when it is let go.
-    fn change_dress(&mut self, cx: &mut Context<Self>, by_hand: bool, does: impl FnOnce(&mut Settings)) {
+    // Everything fades to what is chosen now. For a slider it is there at once, to follow the hand.
+    pub(super) fn dress_up(&mut self, cx: &mut Context<Self>, by_hand: bool) {
         let worn: Vec<Worn> = (0..self.dress.is.len()).map(|nth| self.dress.now(nth)).collect();
-        does(&mut self.settings);
         self.dress.is = put_on(&self.dress.themes, &self.settings);
         if by_hand {
             self.dress.since = Instant::now() - CHANGES;
         } else {
             (self.dress.was, self.dress.since) = (worn, Instant::now());
-            self.settings.save();
         }
         self.arrange(by_hand);
         cx.notify();
     }
 
-    // No theme is the same one as the rest.
-    pub fn choose_theme(&mut self, whose: Option<Screen>, id: Option<String>, cx: &mut Context<Self>) {
-        let theme = id.as_ref().and_then(|id| self.dress.themes.iter().find(|theme| theme.id == *id)).unwrap_or(&self.dress.themes[0]).clone();
-        self.change_dress(cx, false, |settings| match (whose, id) {
-            (Some(screen), Some(id)) => {
-                settings.own_themes.insert(screen, id);
-            }
-            (Some(screen), None) => {
-                settings.own_themes.remove(&screen);
-            }
-            (None, _) => settings.wear_theme(&theme),
-        });
+    // No theme is the same one as the rest, which only an app can have.
+    pub fn choose_theme(&mut self, whose: Option<Screen>, id: Option<&str>, cx: &mut Context<Self>) {
+        let what = Do::new("theme").with(id.unwrap_or(SAME));
+        self.choose_it(whose.map_or(what.clone(), |screen| what.for_app(screen.id())), cx);
     }
 
     pub fn make_of(&mut self, made: Made, cx: &mut Context<Self>) {
-        self.change_dress(cx, false, |settings| settings.make_of(made));
+        self.choose_it(Do::new("items").with(made.id()), cx);
     }
 
-    pub(super) fn turn_shape(&mut self, dial: Dial, along: f32, cx: &mut Context<Self>) {
-        self.change_dress(cx, true, |settings| {
-            let shape = settings.shape_mut();
-            match dial {
-                Dial::Round => shape.round = (along * ROUNDEST).round(),
-                Dial::Thick => shape.border = (along * THICKEST * 2.0).round() / 2.0,
-                Dial::Gap => shape.gap = mix(GAPS.0, GAPS.1, along).round(),
-                Dial::Glass => shape.glass = (along * 100.0).round() / 100.0,
-                Dial::Frost => shape.frost = (along * 100.0).round() / 100.0,
-                _ => {}
-            }
-        });
+    // It is worn before the brain has heard of it.
+    pub(super) fn turn_shape(&mut self, id: &'static str, along: f32, cx: &mut Context<Self>) {
+        let Some((least, most)) = self.brain.range(id) else { return };
+        let step = if id == "border" { 0.5 } else { 1.0 };
+        let to = (mix(least, most, along) / step).round() * step;
+        match self.settings.shape.number(id) {
+            Some(number) if *number != to => *number = to,
+            _ => return,
+        }
+        self.dress_up(cx, true);
+        self.choose_it(Do::new(id).with(&to.to_string()), cx);
     }
 
     pub fn is_dressed(&self) -> bool {
-        !self.dress.is_changing()
+        self.brain.is_settled() && !self.dress.is_changing()
     }
 
     // ---- the Theme page on the rail ----
@@ -176,12 +164,12 @@ impl Desk {
                 .rounded(corners(7.0))
                 .child(div().w(px(20.0)).h(px(4.0)).rounded_full().bg(palette.accent))
                 .child(row().gap(px(3.0)).children(dots));
-            let name = one_line(strong(theme.name(), 0.76)).text_color(palette.foreground);
+            let name = one_line(strong(theme.name.clone(), 0.76)).text_color(palette.foreground);
             let card = card(("theme", nth), chosen == Some(&theme.id));
             let card = match theme.says.filter(|says| says.made == Made::Glass) {
                 // One that is glass is shown as glass.
                 Some(says) => {
-                    let glassy = Worn { colours: palette.colours(Made::Glass), glass: says.glass(), frost: says.frost(), reads: palette.reads(), ..worn() };
+                    let glassy = Worn { colours: palette.colours(Made::Glass), glass: says.glass / 100.0, frost: says.frost / 100.0, reads: palette.reads(), ..worn() };
                     let pane = wearing(glassy, || glass(palette.background, corners(6.0)).fill());
                     card.p(px(4.0)).child(self.wall_behind()).child(
                         column().relative().size_full().justify_between().p(px(3.0)).child(div().absolute().inset_0().bg(pane)).child(bar).child(name),
@@ -191,7 +179,7 @@ impl Desk {
             };
             cards.push(
                 card
-                    .on_click(cx.listener(move |desk, _, _, cx| desk.choose_theme(whose, Some(id.clone()), cx)))
+                    .on_click(cx.listener(move |desk, _, _, cx| desk.choose_theme(whose, Some(&id), cx)))
                     .into_any_element(),
             );
         }
@@ -199,14 +187,14 @@ impl Desk {
     }
 
     fn shape_keys(&self, page: Div, cx: &mut Context<Self>) -> Div {
-        let shape = self.settings.shape();
+        let shape = self.settings.shape;
         let made = [("Solid", Made::Solid), ("Glass", Made::Glass), ("Terminal", Made::Terminal)].map(|(name, made)| {
             half(name, self.settings.made == made).w(px((WIDE - 12.0) / 3.0)).child(strong(name, 0.86)).on_click(cx.listener(move |desk, _, _, cx| desk.make_of(made, cx)))
         });
-        let fonts = [("Plain", Font::Plain, "Segoe UI Variable Text", 0.86), ("Mono", Font::Mono, "Cascadia Mono", 0.86)].map(|(name, font, face, size)| {
+        let fonts = [("Plain", "plain", Font::Plain, "Segoe UI Variable Text"), ("Mono", "mono", Font::Mono, "Cascadia Mono")].map(|(name, id, font, face)| {
             half(name, shape.font == font)
-                .child(div().font_family(face).font_weight(FontWeight::SEMIBOLD).text_size(em(size)).child(name))
-                .on_click(cx.listener(move |desk, _, _, cx| desk.change_dress(cx, false, |settings| settings.shape_mut().font = font)))
+                .child(div().font_family(face).font_weight(FontWeight::SEMIBOLD).text_size(em(0.86)).child(name))
+                .on_click(cx.listener(move |desk, _, _, cx| desk.choose_it(Do::new("font").with(id), cx)))
         });
         // A little of the panes as they will be, at their real size.
         let pane = |in_use| surface(in_use).p(px(frame_rim())).child(paper().size_full());
@@ -223,16 +211,21 @@ impl Desk {
             .map(|behind| if is_glass() { behind.child(self.wall_behind()) } else { behind.bg(colours().plate) })
             .child(pane(true).flex_1())
             .child(column().flex_1().gap(px(gap)).child(pane(false).flex_1()).child(pane(false).flex_1()));
-        let mut dials = Vec::new();
-        if self.settings.made == Made::Glass {
-            dials.push(self.dial("Glass", Dial::Glass, shape.glass, cx));
-            dials.push(self.dial("Frost", Dial::Frost, shape.frost, cx));
-        }
-        dials.extend([
-            self.dial("Corners", Dial::Round, shape.round / ROUNDEST, cx),
-            self.dial("Border", Dial::Thick, shape.border / THICKEST, cx),
-            self.dial("Gaps", Dial::Gap, (shape.gap - GAPS.0) / (GAPS.1 - GAPS.0), cx),
-        ]);
+        let is_glass = self.settings.made == Made::Glass;
+        let dials = [
+            ("Glass", Dial::Glass, shape.glass),
+            ("Frost", Dial::Frost, shape.frost),
+            ("Corners", Dial::Round, shape.corners),
+            ("Border", Dial::Thick, shape.border),
+            ("Gaps", Dial::Gap, shape.gaps),
+        ];
+        let dials = dials.into_iter().skip(if is_glass { 0 } else { 2 });
+        let dials: Vec<_> = dials
+            .filter_map(|(name, dial, is)| {
+                let (least, most) = self.brain.range(dial.id()?)?;
+                Some(self.dial(name, dial, (is - least) / (most - least), cx))
+            })
+            .collect();
         page.child(row().w(px(WIDE)).justify_between().children(made))
             .child(panes)
             .children(dials.into_iter().map(|dial| dial.w(px(WIDE)).justify_between()))

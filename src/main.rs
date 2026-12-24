@@ -1,9 +1,11 @@
 mod board;
+mod brain;
 mod check;
 mod desk;
 mod drops;
 mod field;
 mod look;
+mod old;
 mod play;
 mod screens;
 mod settings;
@@ -13,7 +15,9 @@ mod tree;
 
 use std::path::{Path, PathBuf};
 
-use futures::channel::mpsc::unbounded;
+use bombers_shared::Heard;
+use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use futures::future::join;
 use gpui::{App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
@@ -21,6 +25,7 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
 };
 
+use crate::brain::Brain;
 use crate::desk::{Desk, RIM, Ready};
 use crate::play::Folders;
 use crate::studio::Studio;
@@ -54,7 +59,7 @@ fn folders() -> anyhow::Result<Folders> {
 }
 
 // The self-check stays quiet, leaves the keyboard where it is, and has a Home of its own.
-fn is_checking() -> bool {
+pub fn is_checking() -> bool {
     std::env::args().any(|word| word.starts_with("--check"))
 }
 
@@ -65,24 +70,19 @@ pub fn saves() -> PathBuf {
 fn open(cx: &mut App) {
     desk::bind(cx);
     if is_checking() {
-        for file in ["home.json", "settings.json"] {
-            let _ = std::fs::remove_file(saves().join(file));
-        }
-        // A theme of the user's own, made for Omarchy before it had `colors.toml`.
-        let mine = saves().join("themes/mine");
-        let made = std::fs::create_dir_all(&mine).and_then(|()| std::fs::write(mine.join("alacritty.toml"), check::A_THEME));
-        made.expect("the check can write its theme");
+        check::begin().expect("the check can write what it needs");
     }
     let studio = Studio::new(cx.svg_renderer(), saves().join("pictures"));
     cx.spawn(async move |cx| {
-        let ready = cx.background_spawn(async move { Ready::make(studio, saves().join("home.json"), SIZE) }).await?;
-        cx.update(|cx| open_window(ready, cx))
+        let ready = cx.background_spawn(async move { Ready::make(studio, saves().join("home.json"), SIZE) });
+        let (ready, brain) = join(ready, Brain::open(cx.background_executor().clone())).await;
+        cx.update(|cx| open_window(ready?, brain, cx))
     })
     .detach_and_log_err(cx);
     cx.on_window_closed(|cx, _| cx.quit()).detach();
 }
 
-fn open_window(ready: Ready, cx: &mut App) -> anyhow::Result<()> {
+fn open_window(ready: Ready, brain: (Brain, UnboundedReceiver<Heard>), cx: &mut App) -> anyhow::Result<()> {
     let folders = folders()?;
     let checking = is_checking();
     let usual = WindowOptions::default();
@@ -105,7 +105,8 @@ fn open_window(ready: Ready, cx: &mut App) -> anyhow::Result<()> {
         let (tell, news) = unbounded();
         play::start(hwnd, RIM, folders, checking, tell).expect("the web views' windows open");
         let carried = drops::start(hwnd).expect("the window takes drops");
-        let desk = cx.new(|cx| Desk::new(ready, news, carried, cx));
+        let handle = gpui::Window::window_handle(window);
+        let desk = cx.new(|cx| Desk::new(brain, ready, news, carried, handle, cx));
         desk.read(cx).focus.clone().focus(window, cx);
         if checking {
             check::run(desk.clone(), window, cx);

@@ -79,6 +79,7 @@ struct Told {
 }
 
 pub struct Town {
+    pub(super) view: HomeView,
     pub(super) shows: Fade,
     // The flat board, which stays until the town is there to take its place.
     pub(super) board: Fade,
@@ -95,6 +96,7 @@ pub struct Town {
 impl Town {
     pub(super) fn new(view: HomeView) -> Town {
         Town {
+            view,
             shows: Fade::still(false, BAR_SLIDES),
             board: Fade::still(view == HomeView::Flat, BAR_SLIDES),
             asked: false,
@@ -115,12 +117,12 @@ impl Town {
 
 impl Desk {
     pub fn in_3d(&self) -> bool {
-        self.settings.view == HomeView::Town
+        self.town.view == HomeView::Town
     }
 
     pub fn change_view(&mut self, cx: &mut Context<Self>) {
-        self.settings.view = if self.in_3d() { HomeView::Flat } else { HomeView::Town };
-        self.settings.save();
+        self.town.view = if self.in_3d() { HomeView::Flat } else { HomeView::Town };
+        self.town.view.save();
         self.arrange_home(false, cx);
         self.arrange(false);
         cx.notify();
@@ -144,7 +146,7 @@ impl Desk {
             play::order(Order::ShowTown(true));
         }
         town.shows.go(wanted && town.drew);
-        town.board.go(self.settings.view == HomeView::Flat || (town.board.on && !town.shows.on));
+        town.board.go(town.view == HomeView::Flat || (town.board.on && !town.shows.on));
         if !wanted && town.asked && town.shows.now() == 0.0 {
             town.asked = false;
             play::order(Order::ShowTown(false));
@@ -216,7 +218,6 @@ impl Desk {
     // The flat Home is always there.
     pub(super) fn town_broke(&mut self, why: &str, cx: &mut Context<Self>) {
         eprintln!("Home in 3D stopped: {why}");
-        self.settings.view = HomeView::Flat;
         self.town = Town { shows: Fade::still(false, BAR_SLIDES), ..Town::new(HomeView::Flat) };
         play::order(Order::CloseTown);
         self.arrange(false);

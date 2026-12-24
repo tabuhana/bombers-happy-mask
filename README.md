@@ -7,11 +7,18 @@ It is early. What the panes say is made up.
 
 ## Run it
 
-Windows 11, with Rust from `rust-toolchain.toml` (rustup gets it by itself).
+Windows 11, with Rust from `rust-toolchain.toml` (rustup gets it by itself). [Bombers' brain](https://github.com/tabuhana/bombers-notebook) has to lie
+beside this folder, as `../brain`. It is the program that keeps the settings, the themes and the keys, and the window starts it by itself when it
+finds `bomb.exe` beside its own program:
 
 ```
+cargo build --release --manifest-path ../brain/Cargo.toml --target-dir target/brain
+mkdir target/release
+copy target\brain\release\bomb.exe target\release
 cargo run --release
 ```
+
+Without the brain the window looks as it did last, and what is chosen waits until the brain is back.
 
 The controller key in the bar opens a three.js game from `../../../../game-vibes-kit/games`, which isn't part of this repo.
 The key beside the window's own three switches between two looks: bars that float inside, or bars on the outside.
@@ -23,8 +30,11 @@ How new pictures come in is set there too, under Pictures. Home and copies of it
 
 **Theme** on the same rail changes the colours, for everything or for one app, and what things are made of: solid, glass, or terminal,
 which is flat with a drawn border. Glass goes from matte to clear, and from clear to frosted. **Glass** and **Acrylic** are two themes to show it.
-[Omarchy](https://omarchy.org)'s themes are built in. To add another, put its folder, with the `colors.toml` in it, in `saves/themes/`. A
-`happy-mask.toml` beside that can say what it is made of, as in `themes/glass/`. Nothing in a theme is run.
+The themes come from the brain, which has all of [Omarchy](https://omarchy.org)'s. To add another, put its folder in `.config/bombers/themes` in your
+own folder, and it shows at once.
+
+Keys are the brain's too. It comes with Alt+H for Home, Alt+W to close a pane, Alt+S to split it, Alt+F to have it fill the window, Alt+A to arrange
+Home, Alt+T for the themes, Alt+N for the notebook, Alt+C for the calendar, and F10 for the game and back.
 
 The cube in the bar shows Home in 3D: a desk, a television and a record player on floating tiles, with a clock and a calendar that show the
 real time and date. Drag to turn it, scroll to come closer, and click a thing to open what it stands for. It is a page, in `town/`, made with Fuse,
@@ -36,20 +46,19 @@ Its models are made by a script, `town/models.py`, in Blender 5.3:
 blender -b --factory-startup --python town/models.py -- town/town.glb
 ```
 
-In a game, touch the top edge for the bar, or press F10 to go between the game and the panes.
+In a game, touch the top edge for the bar, or press F10 to go between the game and the panes. The other keys are the game's.
 
 ```
 cargo run --release --features pictures -- --check
 ```
 
-tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, `--check-glass` tries glass, `--check-town` tries Home in 3D and says how smooth it is, and each saves what it drew in `shots/`.
+tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, `--check-glass` tries glass, `--check-town` tries Home in 3D and says how smooth it is, `--check-brain` tries the brain, typed commands and keys, and `--check-alone` doing without it. Each has
+a Home and a brain of its own, and saves what it drew in `shots/`.
 
 ## Good to know
 
 Most icons in `art/` are [Lucide](https://lucide.dev) icons, the same ones today's Bombers uses (ISC, some from Feather, MIT). Their licence is
 `art/LICENSE-lucide.txt`.
-
-The themes in `themes/` are [Omarchy](https://github.com/omacom/omarchy)'s, as they come (MIT, `themes/LICENSE-omarchy.txt`), except for `happy-mask`, `glass` and `acrylic`.
 
 What takes the keys for words on a picture, `src/field.rs`, follows GPUI's own `examples/input.rs` (Apache-2.0).
 

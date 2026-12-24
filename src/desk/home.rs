@@ -53,7 +53,7 @@ const CARD_PHOTO: u32 = 0xE6DFD6;
 const CARD_INK: u32 = 0x8D8478;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tab {
+pub(super) enum Tab {
     Widgets,
     Pictures,
     Wallpaper,
@@ -87,7 +87,7 @@ pub(super) enum Whose {
 pub(super) enum Dial {
     Border(Whose),
     TapeWidth,
-    // The window's own: its corners, borders and gaps.
+    // The window's own, which the brain keeps.
     Round,
     Thick,
     Gap,
@@ -106,6 +106,18 @@ impl Dial {
             Dial::Gap => 5,
             Dial::Glass => 6,
             Dial::Frost => 7,
+        }
+    }
+
+    // The setting it turns, if it is one.
+    pub(super) fn id(self) -> Option<&'static str> {
+        match self {
+            Dial::Border(_) | Dial::TapeWidth => None,
+            Dial::Round => Some("corners"),
+            Dial::Thick => Some("border"),
+            Dial::Gap => Some("gaps"),
+            Dial::Glass => Some("glass"),
+            Dial::Frost => Some("frost"),
         }
     }
 }
@@ -386,10 +398,11 @@ impl Desk {
         cx.notify();
     }
 
-    fn step_back(&mut self, forward: bool, cx: &mut Context<Self>) {
+    // Whether there was a step to take.
+    pub(super) fn step_back(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
         self.stop_writing(cx);
         let home = &mut self.home;
-        let Some(board) = (if forward { home.after.pop() } else { home.before.pop() }) else { return };
+        let Some(board) = (if forward { home.after.pop() } else { home.before.pop() }) else { return false };
         let was = std::mem::replace(&mut home.ready.board, board);
         home.set_off(&was);
         if forward { home.before.push(was.clone()) } else { home.after.push(was.clone()) }
@@ -398,6 +411,7 @@ impl Desk {
         self.follow_wallpaper(&was, cx);
         self.follow_picks();
         cx.notify();
+        true
     }
 
     fn follow_wallpaper(&mut self, was: &Board, cx: &mut Context<Self>) {
@@ -591,7 +605,11 @@ impl Desk {
                     });
                 }
             }
-            Dial::Round | Dial::Thick | Dial::Gap | Dial::Glass | Dial::Frost => self.turn_shape(dial, along, cx),
+            _ => {
+                if let Some(id) = dial.id() {
+                    self.turn_shape(id, along, cx);
+                }
+            }
         }
     }
 
@@ -839,9 +857,6 @@ impl Desk {
             let ids: Vec<u32> = were.iter().map(|(id, _)| *id).collect();
             self.board().keep_in(&ids);
         }
-        if let Grip::Dial(Dial::Round | Dial::Thick | Dial::Gap | Dial::Glass | Dial::Frost) = grip {
-            self.settings.save();
-        }
         if let Some(was) = self.home.was.take() {
             self.home.commit(was);
         }
@@ -915,6 +930,11 @@ impl Desk {
     }
 
     pub(super) fn press_key(&mut self, press: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(what) = self.brain.does(&press.keystroke).cloned() {
+            cx.stop_propagation();
+            // Held down it would close every pane there is.
+            return if press.is_held { () } else { self.press_for(what, cx) };
+        }
         if self.view != View::Home || self.stage != Stage::Bombers {
             return;
         }
@@ -928,8 +948,7 @@ impl Desk {
         }
         match key {
             "enter" => self.stop_writing(cx),
-            "z" if keys.control => self.step_back(keys.shift, cx),
-            "y" if keys.control => self.step_back(true, cx),
+            "z" | "y" if keys.control => _ = self.step_back(keys.shift || key == "y", cx),
             "d" if keys.control => self.copy_picked(cx),
             "a" if keys.control && on_board => {
                 let all = self.home.ready.board.things.iter().map(|thing| thing.id).collect();
@@ -1026,7 +1045,7 @@ impl Desk {
         cx.notify();
     }
 
-    fn say(&mut self, what: &'static str) {
+    pub(super) fn say(&mut self, what: impl Into<SharedString>) {
         self.home.note = Some((what.into(), Instant::now()));
     }
 
@@ -1204,9 +1223,13 @@ impl Desk {
             })
             .children((landing > 0.0).then(|| self.draw_carried(landing)).into_iter().flatten())
             .children((arranging > 0.0).then(|| self.draw_shelf(cx)))
-            .children((home.tools.now() > 0.0).then(|| self.draw_tools(cx)).flatten())
-            .children(home.note.as_ref().map(|(text, since)| note(text, *since, home.tools.now())));
+            .children((home.tools.now() > 0.0).then(|| self.draw_tools(cx)).flatten());
         div().absolute().size_full().opacity(shown).child(board).into_any_element()
+    }
+
+    // Over whatever is there.
+    pub(super) fn draw_note(&self) -> Option<Div> {
+        self.home.note.as_ref().map(|(text, since)| note(text, *since, self.home.tools.now()))
     }
 
     // An empty card for every picture on its way in, right where it will be.
@@ -1498,6 +1521,14 @@ impl Desk {
         cx.notify();
     }
 
+    // The rail with that page out, wherever the user was.
+    pub(super) fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.to_board(cx);
+        if !self.home.shelf.on || self.home.tab != tab {
+            self.press_rail(tab, cx);
+        }
+    }
+
     // A press on the shelf adds it. A drag carries it out.
     fn fresh(what: What, cx: &mut Context<Self>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
         cx.listener(move |desk, press: &MouseDownEvent, _, cx| {
@@ -1768,8 +1799,8 @@ impl Desk {
             key(sign).w(px(PLACE)).child(icon(sign, 1.2, colours().ink).opacity(if can { 1.0 } else { 0.35 }))
         };
         keys.opacity(home.arranging.now())
-            .child(step("undo", !home.before.is_empty()).on_click(cx.listener(|desk, _, _, cx| desk.step_back(false, cx))))
-            .child(step("redo", !home.after.is_empty()).on_click(cx.listener(|desk, _, _, cx| desk.step_back(true, cx))))
+            .child(step("undo", !home.before.is_empty()).on_click(cx.listener(|desk, _, _, cx| _ = desk.step_back(false, cx))))
+            .child(step("redo", !home.after.is_empty()).on_click(cx.listener(|desk, _, _, cx| _ = desk.step_back(true, cx))))
             .child(
                 key("done")
                     .px(em(0.95))
@@ -1848,9 +1879,15 @@ impl Desk {
     }
 
     pub fn show_shelf(&mut self, nth: usize, cx: &mut Context<Self>) {
-        if !self.home.shelf.on || self.home.tab != TABS[nth].0 {
-            self.press_rail(TABS[nth].0, cx);
-        }
+        self.show_tab(TABS[nth].0, cx);
+    }
+
+    pub fn shelf_shows(&self) -> Option<&'static str> {
+        TABS.iter().find(|(tab, ..)| self.home.shelf.on && *tab == self.home.tab).map(|(.., name)| *name)
+    }
+
+    pub fn noted(&self) -> Option<String> {
+        self.home.note.as_ref().map(|(text, _)| text.to_string())
     }
 
     pub fn take_wallpaper(&mut self, name: &str, cx: &mut Context<Self>) {

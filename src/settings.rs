@@ -1,155 +1,94 @@
-// What the user has chosen for the whole of Happy Mask.
+// What the user has chosen, as the window needs it. Bombers' brain keeps it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use bombers_shared::Chosen;
 use serde::{Deserialize, Serialize};
 
 use crate::screens::Screen;
-use crate::theme::{FIRST, Font, Made, Theme};
+use crate::theme::{FIRST, Font, Made};
 
-pub const ROUNDEST: f32 = 20.0;
-pub const THICKEST: f32 = 4.0;
-pub const GAPS: (f32, f32) = (2.0, 24.0);
-
-// Corners, borders, gaps and font. Solid, glass and terminal each remember their own.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+// In the brain's own numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
-    pub round: f32,
+    pub corners: f32,
     pub border: f32,
-    pub gap: f32,
-    pub font: Font,
-    // How much it is glass and how frosted that is, from 0 to 1.
-    #[serde(default)]
+    pub gaps: f32,
+    // How much it is glass and how frosted that is, from 0 to 100.
     pub glass: f32,
-    #[serde(default)]
     pub frost: f32,
+    pub font: Font,
 }
 
-// The two ways to see Home.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub enum HomeView {
-    Flat,
-    Town,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
-    pub view: HomeView,
     // Bars sit on the outside, on the frames, with what they belong to starting under them. Otherwise they float inside.
     pub bars_outside: bool,
     pub theme: String,
     // Apps with a theme of their own.
     pub own_themes: BTreeMap<Screen, String>,
     pub made: Made,
-    solid: Shape,
-    glass: Shape,
-    terminal: Shape,
-    // What things were made of before a theme said so, for when a theme that doesn't is chosen.
-    before: Option<(Made, Shape)>,
+    pub shape: Shape,
 }
 
-const FLAT: Shape = Shape { round: 0.0, border: 1.0, gap: 8.0, font: Font::Plain, glass: 0.0, frost: 0.0 };
+impl Shape {
+    pub fn number(&mut self, id: &str) -> Option<&mut f32> {
+        match id {
+            "corners" => Some(&mut self.corners),
+            "border" => Some(&mut self.border),
+            "gaps" => Some(&mut self.gaps),
+            "glass" => Some(&mut self.glass),
+            "frost" => Some(&mut self.frost),
+            _ => None,
+        }
+    }
+}
 
-impl Default for Settings {
-    fn default() -> Settings {
+impl Settings {
+    // Without a word from the brain, ever, it is the look Happy Mask came with.
+    pub fn of(chosen: &Chosen) -> Settings {
+        let mut shape = Shape { corners: 12.0, border: 1.0, gaps: 8.0, glass: 100.0, frost: 8.0, font: Font::Plain };
+        for id in ["corners", "border", "gaps", "glass", "frost"] {
+            if let (Some(number), Some(is)) = (shape.number(id), chosen.number(id)) {
+                *number = is as f32;
+            }
+        }
+        if chosen.word("font") == Some("mono") {
+            shape.font = Font::Mono;
+        }
+        let own = chosen.themes.iter().filter_map(|(app, theme)| Some((Screen::of(app)?, theme.clone())));
         Settings {
-            view: HomeView::Flat,
-            bars_outside: false,
-            theme: FIRST.into(),
-            own_themes: BTreeMap::new(),
-            made: Made::Solid,
-            solid: Shape { round: 12.0, ..FLAT },
-            glass: Shape { round: 18.0, glass: 1.0, frost: 0.08, ..FLAT },
-            terminal: Shape { border: 2.0, font: Font::Mono, ..FLAT },
-            before: None,
+            bars_outside: chosen.word("bars") == Some("outside"),
+            theme: chosen.word("theme").unwrap_or(FIRST).into(),
+            own_themes: own.collect(),
+            made: chosen.word("items").and_then(Made::of).unwrap_or_default(),
+            shape,
         }
     }
 }
 
-fn file() -> PathBuf {
-    crate::saves().join("settings.json")
+// The two ways to see Home. The 3D one is still being tried, so the brain doesn't have it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum HomeView {
+    #[default]
+    Flat,
+    Town,
 }
 
-impl Settings {
-    pub fn load() -> Settings {
-        let Ok(saved) = std::fs::read(file()) else { return Settings::default() };
-        serde_json::from_slice(&saved).unwrap_or_else(|error| {
-            eprintln!("the settings could not be read: {error}");
-            Settings::default()
-        })
-    }
-
-    pub fn save(&self) {
-        if let Err(error) = write(&file(), self) {
-            eprintln!("the settings could not be saved: {error}");
-        }
-    }
-
-    pub fn shape(&self) -> Shape {
-        match self.made {
-            Made::Solid => self.solid,
-            Made::Glass => self.glass,
-            Made::Terminal => self.terminal,
-        }
-    }
-
-    pub fn shape_mut(&mut self) -> &mut Shape {
-        match self.made {
-            Made::Solid => &mut self.solid,
-            Made::Glass => &mut self.glass,
-            Made::Terminal => &mut self.terminal,
-        }
-    }
-
-    // The user's own choice stays, whatever theme comes next.
-    pub fn make_of(&mut self, made: Made) {
-        self.made = made;
-        self.before = None;
-    }
-
-    pub fn wear_theme(&mut self, theme: &Theme) {
-        self.theme = theme.id.clone();
-        if let Some(says) = &theme.says {
-            self.before.get_or_insert((self.made, self.glass));
-            self.made = says.made;
-            (self.glass.glass, self.glass.frost) = (says.glass(), says.frost());
-        } else if let Some((made, glass)) = self.before.take() {
-            (self.made, self.glass) = (made, glass);
-        }
-    }
+fn view() -> PathBuf {
+    crate::saves().join("view.json")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn settings_from_before_themes_still_open() {
-        let old: Settings = serde_json::from_str(r#"{"bars_outside":true}"#).unwrap();
-        assert_eq!(old, Settings { bars_outside: true, ..Settings::default() });
-        // From before glass.
-        let old = r#"{"made":"Terminal","terminal":{"round":3.0,"border":2.0,"gap":8.0,"font":"Mono"}}"#;
-        assert_eq!(serde_json::from_str::<Settings>(old).unwrap().shape().round, 3.0);
+impl HomeView {
+    pub fn load() -> HomeView {
+        std::fs::read(view()).ok().and_then(|saved| serde_json::from_slice(&saved).ok()).unwrap_or_default()
     }
 
-    #[test]
-    fn a_glass_theme_leaves_no_glass_behind() {
-        let all = Theme::all(Path::new("no such folder"));
-        let find = |id: &str| all.iter().find(|theme| theme.id == id).unwrap();
-        let mut settings = Settings::default();
-        for id in ["glass", "acrylic"] {
-            settings.wear_theme(find(id));
-            assert_eq!(settings.made, Made::Glass);
+    pub fn save(self) {
+        if let Err(error) = write(&view(), &self) {
+            eprintln!("the way Home is seen could not be saved: {error}");
         }
-        settings.wear_theme(find("nord"));
-        assert_eq!(settings, Settings { theme: "nord".into(), ..Settings::default() });
-        // Chosen by the user, it stays.
-        settings.wear_theme(find("glass"));
-        settings.make_of(Made::Glass);
-        settings.wear_theme(find("nord"));
-        assert_eq!(settings.made, Made::Glass);
     }
 }
 
@@ -161,4 +100,20 @@ pub fn write(file: &Path, what: &impl Serialize) -> anyhow::Result<()> {
     let beside = file.with_extension("new");
     std::fs::write(&beside, serde_json::to_vec_pretty(what)?)?;
     Ok(std::fs::rename(beside, file)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_brain_says_is_what_is_worn() {
+        let chosen = r#"{"values":{"theme":"nord","items":"terminal","corners":3,"border":1.5,"font":"mono","bars":"outside"},
+            "themes":{"food":"white","an-app-from-later":"nord"},"keys":{},"troubles":[]}"#;
+        let settings = Settings::of(&serde_json::from_str(chosen).unwrap());
+        assert_eq!((settings.theme.as_str(), settings.made, settings.bars_outside), ("nord", Made::Terminal, true));
+        assert_eq!((settings.shape.corners, settings.shape.border, settings.shape.font), (3.0, 1.5, Font::Mono));
+        assert_eq!(settings.shape.gaps, 8.0);
+        assert_eq!(settings.own_themes, BTreeMap::from([(Screen::Food, "white".into())]));
+    }
 }

@@ -1,11 +1,16 @@
-// `happy-mask.exe --check` tries the swap by itself, `--check-panes` the panes, `--check-home` Home, `--check-looks` the two looks, `--check-themes` the themes, `--check-glass` glass, `--check-town` Home in 3D, and then the window closes.
+// `happy-mask.exe --check` tries the swap by itself, `--check-panes` the panes, `--check-home` Home, `--check-looks` the two looks, `--check-themes` the themes, `--check-glass` glass, `--check-town` Home in 3D,
+// `--check-brain` Bombers' brain, `--check-alone` doing without it, and then the window closes.
 // The real mouse and keys are left alone.
 
+use std::io::{BufRead, BufReader};
 use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use gpui::{App, AsyncWindowContext, Entity, Keystroke, Window};
 
+use crate::brain;
 use crate::board::{Cut, Look, Print, Side, Source, Spot, Style, What};
 use crate::desk::Desk;
 use crate::desk::town::Part;
@@ -13,11 +18,10 @@ use crate::desk::town::Part;
 use crate::drops::by_hand::{self, Step};
 use crate::play::{self, Mouse, Order};
 use crate::screens::Screen;
-use crate::settings::{GAPS, ROUNDEST, Settings, THICKEST};
-use crate::theme::Made;
+use crate::theme::{Made, Theme, too_faint};
 use crate::tree::Rect;
 
-pub const A_THEME: &str = r##"
+const A_THEME: &str = r##"
 [colors.primary]
 background = "#102a2e"
 foreground = "#d8ece6"
@@ -33,6 +37,53 @@ cyan = "#86d3c8"
 white = "#d8ece6"
 "##;
 
+// Settings from before the brain kept them, with a glass theme over what was terminal.
+const BEFORE: &str = r#"{"bars_outside":true,"theme":"glass","own_themes":{"Food":"white"},"made":"Glass",
+    "terminal":{"round":4.0,"border":2.0,"gap":13.0,"font":"Mono"},
+    "glass":{"round":18.0,"border":1.0,"gap":8.0,"font":"Plain","glass":1.0,"frost":0.07},
+    "before":["Terminal",{"round":18.0,"border":1.0,"gap":8.0,"font":"Plain","glass":1.0,"frost":0.08}]}"#;
+
+// The brain `--check-brain` starts itself, to be able to stop it.
+static OURS: Mutex<Option<Child>> = Mutex::new(None);
+
+pub fn asked() -> String {
+    std::env::args().find(|word| word.starts_with("--check")).unwrap_or_default()
+}
+
+fn bomb(words: &[&str]) -> anyhow::Result<Command> {
+    let mut bomb = Command::new(brain::program());
+    bomb.args(words).env(bombers_shared::FOLDER, brain::home()?.folder).stdin(Stdio::null());
+    Ok(bomb)
+}
+
+// A Home and a brain of its own.
+pub fn begin() -> anyhow::Result<()> {
+    let saves = crate::saves();
+    std::fs::create_dir_all(&saves)?;
+    for file in ["home.json", "settings.json", "settings-before-bombers.json", "view.json", "bombers.json"] {
+        // `--check-alone` has what the brain said to the check before it, if there is any.
+        if file != "bombers.json" || asked() != "--check-alone" {
+            let _ = std::fs::remove_file(saves.join(file));
+        }
+    }
+    for old in std::fs::read_dir(&saves)?.flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with("bombers-")) {
+        let _ = std::fs::remove_dir_all(old.path());
+    }
+    // A theme of the user's own, made for Omarchy before it had `colors.toml`.
+    let mine = brain::home()?.folder.join("themes/mine");
+    std::fs::create_dir_all(&mine)?;
+    std::fs::write(mine.join("alacritty.toml"), A_THEME)?;
+    if asked() == "--check-brain" {
+        std::fs::write(saves.join("settings.json"), BEFORE)?;
+        let mut ours = bomb(&["stay"])?.stdout(Stdio::piped()).spawn()?;
+        let mut said = String::new();
+        BufReader::new(ours.stdout.take().expect("it was asked for")).read_line(&mut said)?;
+        anyhow::ensure!(said.trim() == bombers_shared::BEGAN, "the brain didn't start: {said}");
+        *OURS.lock().expect("nobody broke it") = Some(ours);
+    }
+    Ok(())
+}
+
 struct Check<'a> {
     desk: Entity<Desk>,
     cx: &'a mut AsyncWindowContext,
@@ -43,14 +94,15 @@ pub fn run(desk: Entity<Desk>, window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             let mut check = Check { desk, cx, failed: 0 };
-            let asked = std::env::args().find(|word| word.starts_with("--check")).unwrap_or_default();
-            let done = match asked.as_str() {
+            let done = match asked().as_str() {
                 "--check-panes" => check.panes().await,
                 "--check-home" => check.home().await,
                 "--check-looks" => check.looks().await,
                 "--check-themes" => check.themes().await,
                 "--check-glass" => check.glass().await,
                 "--check-town" => check.town().await,
+                "--check-brain" => check.brain().await,
+                "--check-alone" => check.alone().await,
                 _ => check.swap().await,
             };
             if let Err(error) = done {
@@ -172,16 +224,15 @@ impl Check<'_> {
             let from = self.ask(|desk, _| desk.slider(nth, 0.5))?;
             self.drag((from, y), (x, y)).await;
             self.release((x, y)).await;
-            let shape = self.ask(|desk, _| desk.settings.shape())?;
-            let (is, wanted) = [(shape.round, ROUNDEST), (shape.border, THICKEST * 0.75), (shape.gap, GAPS.1)][nth - 3];
+            let shape = self.ask(|desk, _| desk.settings.shape)?;
+            let (is, wanted) = [(shape.corners, 20.0), (shape.border, 3.0), (shape.gaps, 24.0)][nth - 3];
             self.tell(&format!("the slider sets the {name} to {is}"), (is - wanted).abs() <= 1.0);
         }
         self.wait(100).await;
         self.picture("t2-rounder")?;
-        let kept = Settings::load() == self.ask(|desk, _| desk.settings.clone())?;
-        self.tell("and that is kept", kept);
+        self.until("and that is kept", 1000, Desk::is_kept).await?;
 
-        self.ask(|desk, cx| desk.choose_theme(None, Some("tokyo-night".into()), cx))?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("tokyo-night"), cx))?;
         self.wait(120).await;
         self.picture("t3-fading")?;
         self.dressed("t4-tokyo-night").await?;
@@ -193,25 +244,29 @@ impl Check<'_> {
             self.wait(450).await;
         }
         self.dressed("t6-terminal-panes").await?;
-        self.ask(|desk, cx| desk.choose_theme(Some(Screen::Food), Some("catppuccin-latte".into()), cx))?;
+        self.ask(|desk, cx| desk.choose_theme(Some(Screen::Food), Some("catppuccin-latte"), cx))?;
         self.dressed("t7-one-with-its-own").await?;
         self.ask(|desk, cx| desk.change_look(cx))?;
         self.wait(500).await;
         self.picture("t7b-bars-outside")?;
         self.ask(|desk, cx| desk.change_look(cx))?;
         self.wait(500).await;
-        self.ask(|desk, cx| desk.choose_theme(None, Some("mine".into()), cx))?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("mine"), cx))?;
         self.dressed("t8-from-a-folder").await?;
         self.ask(|desk, cx| desk.make_of(Made::Solid, cx))?;
         self.ask(|desk, cx| desk.choose_theme(Some(Screen::Food), None, cx))?;
         for theme in ["rose-pine", "gruvbox", "white", "last-horizon"] {
-            self.ask(|desk, cx| desk.choose_theme(None, Some(theme.into()), cx))?;
+            self.ask(|desk, cx| desk.choose_theme(None, Some(theme), cx))?;
             self.dressed(&format!("t9-{theme}")).await?;
         }
-        self.ask(|desk, cx| desk.choose_theme(None, None, cx))?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("happy-mask"), cx))?;
         self.dressed("t9-happy-mask").await?;
-        let kept = Settings::load() == self.ask(|desk, _| desk.settings.clone())?;
-        self.tell("the last of it is kept too", kept);
+        self.until("the last of it is kept too", 1000, Desk::is_kept).await?;
+
+        let themes = self.ask(|desk, _| desk.themes().to_vec())?;
+        let faint: Vec<String> = themes.iter().filter(|theme| theme.id != "mine").flat_map(too_faint).collect();
+        self.tell(&format!("everything can be read in all {} themes {faint:?}", themes.len()), themes.len() > 26 && faint.is_empty());
+        self.tell("the look for when there is no brain is still its Happy Mask", themes.contains(&Theme::first()));
         Ok(())
     }
 
@@ -236,14 +291,14 @@ impl Check<'_> {
         std::fs::create_dir_all(shots())?;
         self.wait(900).await;
         let solid = self.draws_in()?;
-        self.ask(|desk, cx| desk.choose_theme(None, Some("glass".into()), cx))?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("glass"), cx))?;
         self.wait(120).await;
         self.picture("g0-fading")?;
         self.dressed("g1-glass").await?;
         let is_glass = self.ask(|desk, _| desk.settings.made == Made::Glass)?;
         self.tell("the Glass theme makes things glass", is_glass);
         let glass = self.draws_in()?;
-        self.ask(|desk, cx| desk.choose_theme(None, Some("acrylic".into()), cx))?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("acrylic"), cx))?;
         self.dressed("g2-acrylic").await?;
         let acrylic = self.draws_in()?;
         eprintln!("[check] the window draws in {solid:.2} ms solid, {glass:.2} ms glass, {acrylic:.2} ms acrylic");
@@ -257,11 +312,11 @@ impl Check<'_> {
             let from = self.ask(|desk, _| desk.slider(nth, 0.5))?;
             self.drag((from, y), (x, y)).await;
             self.release((x, y)).await;
-            let shape = self.ask(|desk, _| desk.settings.shape())?;
+            let shape = self.ask(|desk, _| desk.settings.shape)?;
             let is = if name == "frost" { shape.frost } else { shape.glass };
-            self.tell(&format!("the slider sets {name} to {is}"), (is - along).abs() < 0.05);
+            self.tell(&format!("the slider sets {name} to {is}"), (is - along * 100.0).abs() < 5.0);
         }
-        self.ask(|desk, cx| desk.choose_theme(None, Some("glass".into()), cx))?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("glass"), cx))?;
         self.dressed("g4-glass-page").await?;
         self.ask(|desk, cx| desk.show_shelf(1, cx))?;
         self.wait(500).await;
@@ -269,7 +324,7 @@ impl Check<'_> {
         self.ask(|desk, cx| desk.arrange_home(false, cx))?;
         for (wall, id) in [("wall-meadow", "glass"), ("wall-paper", "glass"), ("wall-paper", "acrylic")] {
             self.ask(|desk, cx| desk.take_wallpaper(wall, cx))?;
-            self.ask(|desk, cx| desk.choose_theme(None, Some(id.into()), cx))?;
+            self.ask(|desk, cx| desk.choose_theme(None, Some(id), cx))?;
             self.wait(700).await;
             self.dressed(&format!("g5-{id}-{wall}")).await?;
         }
@@ -279,26 +334,170 @@ impl Check<'_> {
             self.wait(450).await;
         }
         self.dressed("g6-acrylic-panes").await?;
-        self.ask(|desk, cx| desk.choose_theme(None, Some("glass".into()), cx))?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("glass"), cx))?;
         self.dressed("g7-glass-panes").await?;
         self.ask(|desk, cx| desk.change_look(cx))?;
         self.wait(600).await;
         self.picture("g8-glass-outside")?;
-        self.ask(|desk, cx| desk.choose_theme(None, Some("acrylic".into()), cx))?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("acrylic"), cx))?;
         self.dressed("g8-acrylic-outside").await?;
         self.ask(|desk, cx| desk.make_of(Made::Glass, cx))?;
-        self.ask(|desk, cx| desk.choose_theme(None, Some("white".into()), cx))?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("white"), cx))?;
         self.dressed("g9-white-in-acrylic").await?;
-        self.ask(|desk, cx| desk.choose_theme(None, Some("glass".into()), cx))?;
-        self.ask(|desk, cx| desk.choose_theme(None, Some("tokyo-night".into()), cx))?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("glass"), cx))?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("tokyo-night"), cx))?;
         self.dressed("g9-tokyo-night").await?;
-        let kept = Settings::load() == self.ask(|desk, _| desk.settings.clone())?;
-        self.tell("and that is kept", kept);
+        self.until("and that is kept", 1000, Desk::is_kept).await?;
         // A game shows through the window, and glass never lets it.
-        self.ask(|desk, cx| desk.choose_theme(None, Some("glass".into()), cx))?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("glass"), cx))?;
         self.ask(|desk, cx| desk.swap(cx))?;
         self.wait(6000).await;
         self.picture("g10-over-a-game")?;
+        Ok(())
+    }
+
+    // Typed in a terminal, with what it answered when it couldn't be done.
+    async fn typed(&mut self, line: &'static str) -> anyhow::Result<Option<String>> {
+        let done = self.cx.background_executor().spawn(async move {
+            let words: Vec<&str> = line.split(' ').collect();
+            anyhow::Ok(bomb(&words)?.output()?)
+        });
+        let done = done.await?;
+        let said = [done.stdout, done.stderr].map(|said| String::from_utf8_lossy(&said).trim().to_owned()).concat();
+        Ok((!done.status.success()).then_some(said))
+    }
+
+    async fn brain(&mut self) -> anyhow::Result<()> {
+        std::fs::create_dir_all(shots())?;
+        let first = self.ask(|desk, _| desk.settings.clone())?;
+        let came = first.theme == "glass" && first.made == Made::Glass && first.bars_outside && first.shape.frost == 7.0;
+        let own = first.own_themes.get(&Screen::Food).is_some_and(|theme| theme == "white");
+        self.tell("the first frame has what was chosen before the brain kept it", came && own);
+        let moved = !crate::saves().join("settings.json").exists() && crate::saves().join("settings-before-bombers.json").exists();
+        self.tell("which is handed over once, and kept", moved);
+        self.wait(900).await;
+        self.picture("b1-brought")?;
+
+        self.ask(|desk, cx| desk.choose_theme(None, Some("nord"), cx))?;
+        self.dressed("b2-nord").await?;
+        let is = self.ask(|desk, _| desk.settings.clone())?;
+        self.tell("a theme that isn't glass brings back what things were made of", is.theme == "nord" && is.made == Made::Terminal && is.shape.gaps == 13.0);
+
+        let trouble = self.typed("theme gruvbox").await?;
+        self.tell(&format!("a theme typed in a terminal {trouble:?}"), trouble.is_none());
+        self.until("shows here", 1000, |desk| desk.settings.theme == "gruvbox").await?;
+        self.typed("bars inside").await?;
+        self.until("so do the bars", 1000, |desk| !desk.settings.bars_outside).await?;
+        for (line, screen) in [("open weather", Screen::Weather), ("open gifts", Screen::Gifts)] {
+            let trouble = self.typed(line).await?;
+            let is_there = self.where_is(screen).is_ok();
+            self.tell(&format!("typed, {line} opens it {trouble:?}"), trouble.is_none() && is_there);
+        }
+        self.typed("home").await?;
+        self.until("home goes there", 1000, Desk::is_at_home).await?;
+        let trouble = self.typed("close").await?;
+        self.tell(&format!("what can't be done says why: {trouble:?}"), trouble.is_some_and(|why| why.contains("Nothing is open")));
+        for (line, page) in [("pictures", "Pictures"), ("wallpaper", "Wallpaper"), ("widgets", "Widgets")] {
+            self.typed(line).await?;
+            self.until(&format!("{line} is on the rail"), 1000, |desk| desk.is_arranging() && desk.shelf_shows() == Some(page)).await?;
+        }
+
+        self.keys("escape escape")?;
+        self.now("escape puts Home away again", |desk| !desk.is_arranging())?;
+        self.keys("alt-c")?;
+        self.until("Alt+C opens the calendar", 500, |desk| desk.panes().len() == 3 && !desk.is_at_home()).await?;
+        self.wait(500).await;
+        self.keys("alt-f")?;
+        self.wait(600).await;
+        self.picture("b3-by-key")?;
+        self.keys("alt-f alt-s")?;
+        self.now("Alt+S splits it, and asks what to open", |desk| desk.panes().len() == 4 && desk.panes()[3].1.is_none())?;
+        self.keys("alt-w alt-w")?;
+        self.now("Alt+W closes one at a time", |desk| desk.panes().len() == 2)?;
+        self.keys("alt-t")?;
+        self.now("Alt+T shows the themes", |desk| desk.is_arranging() && desk.shelf_shows() == Some("Theme"))?;
+        self.wait(700).await;
+        self.picture("b4-themes-by-key")?;
+
+        // The brain answers a step behind the hand, and that never shows.
+        let y = self.ask(|desk, _| desk.slider_line(3))?;
+        let at = |desk: &Desk, step: usize| desk.slider(3, step as f32 / 120.0);
+        let from = self.ask(|desk, _| at(desk, 0))?;
+        play::order(Order::Mouse(Mouse::Press, from, y));
+        let (mut last, mut went_back) = (0.0, false);
+        for step in 0..=120 {
+            let x = self.ask(|desk, _| at(desk, step))?;
+            play::order(Order::Mouse(Mouse::Drag, x, y));
+            self.wait(4).await;
+            let is = self.ask(|desk, _| desk.settings.shape.corners)?;
+            went_back |= is < last;
+            last = is;
+        }
+        let to = self.ask(|desk, _| at(desk, 120))?;
+        play::order(Order::Mouse(Mouse::Release, to, y));
+        for _ in 0..40 {
+            self.wait(10).await;
+            went_back |= self.ask(|desk, _| desk.settings.shape.corners)? < last;
+        }
+        self.tell(&format!("a slider goes to {last} and never jumps back"), last == 20.0 && !went_back);
+        self.until("and that is kept", 1000, Desk::is_kept).await?;
+
+        let fresh = brain::home()?.folder.join("themes/fresh");
+        std::fs::create_dir_all(&fresh)?;
+        std::fs::write(fresh.join("alacritty.toml"), A_THEME)?;
+        self.until("a theme put in the folder is there at once", 3000, |desk| desk.themes().iter().any(|theme| theme.id == "fresh")).await?;
+
+        self.typed("theme kanagawa").await?;
+        self.wait(900).await;
+        let ours = OURS.lock().expect("nobody broke it").take();
+        ours.expect("it was started").kill()?;
+        self.until("the brain is stopped, and the window hears of it", 2000, |desk| !desk.brain().is_here).await?;
+        let note = self.ask(|desk, _| desk.noted())?;
+        self.tell(&format!("it says so: {note:?}"), note.is_some());
+        self.wait(150).await;
+        self.picture("b5-without-it")?;
+        self.now("everything stays as it was", |desk| desk.settings.theme == "kanagawa")?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("everforest"), cx))?;
+        self.until("it is started again", 6000, |desk| desk.brain().is_here).await?;
+        self.until("with what was chosen meanwhile", 2000, |desk| desk.settings.theme == "everforest" && desk.is_kept()).await?;
+        self.now("and the rest as it was", |desk| desk.settings.shape.corners == 20.0 && desk.settings.own_themes.len() == 1)?;
+        self.dressed("b6-back").await?;
+        for filled in [true, false] {
+            self.typed("maximize").await?;
+            self.wait(500).await;
+            let is = self.cx.update(|window, _| window.is_maximized())?;
+            self.tell(if filled { "maximize fills the screen" } else { "and again, it is as it was" }, is == filled);
+        }
+        self.typed("minimize").await?;
+        self.wait(300).await;
+        self.tell("minimize puts it away", play::is_minimized());
+        play::minimize(false);
+        // Its copy of all that is for `--check-alone`.
+        self.wait(900).await;
+        let trouble = self.typed("quit").await?;
+        self.tell(&format!("quit answers before it goes {trouble:?}"), trouble.is_none());
+        Ok(())
+    }
+
+    async fn alone(&mut self) -> anyhow::Result<()> {
+        std::fs::create_dir_all(shots())?;
+        let copied = crate::saves().join("bombers.json").exists();
+        let (theme, themes) = self.ask(|desk, _| (desk.settings.theme.clone(), desk.themes().len()))?;
+        if copied {
+            self.tell(&format!("without the brain it looks as it did last: {theme}, {themes} themes"), theme == "everforest" && themes > 26);
+        } else {
+            self.tell(&format!("without the brain, ever, it looks as it came: {theme}"), theme == "happy-mask" && themes == 1);
+        }
+        self.ask(|desk, cx| desk.show_shelf(3, cx))?;
+        self.wait(900).await;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("nord"), cx))?;
+        self.wait(300).await;
+        self.picture(if copied { "a1-with-a-copy" } else { "a2-with-nothing" })?;
+        let note = self.ask(|desk, _| desk.noted())?;
+        self.tell(&format!("a choice waits, and it says so: {note:?}"), note.is_some());
+        self.ask(|desk, cx| desk.open(Screen::Moods, None, cx))?;
+        self.wait(600).await;
+        self.now("and everything else goes on", |desk| desk.panes().len() == 1)?;
         Ok(())
     }
 
@@ -441,13 +640,13 @@ impl Check<'_> {
         self.both("w7-back").await?;
 
         // Glass has nothing to bend here, but must never be see-through.
-        self.ask(|desk, cx| desk.choose_theme(None, Some("glass".into()), cx))?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("glass"), cx))?;
         self.ask(|desk, cx| desk.open(Screen::Calendar, None, cx))?;
         self.wait(1500).await;
         self.both("w9-glass").await?;
         let last = self.ask(|desk, _| desk.panes().last().map(|pane| pane.0))?.unwrap_or_default();
         self.ask(|desk, cx| desk.close(last, cx))?;
-        self.ask(|desk, cx| desk.choose_theme(None, Some("happy-mask".into()), cx))?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("happy-mask"), cx))?;
         self.wait(1200).await;
 
         let at = self.point_at(Part::Television).await?;
@@ -482,7 +681,7 @@ impl Check<'_> {
         self.picture("l1-on-its-way")?;
         self.until("the key in the bar puts them outside", 1000, outside).await?;
         self.picture("l2-home-outside")?;
-        self.tell("and that is kept", crate::settings::Settings::load().bars_outside);
+        self.until("and that is kept", 1000, |desk| desk.is_kept() && desk.settings.bars_outside).await?;
 
         for screen in [Screen::Moods, Screen::Food, Screen::Calendar] {
             self.ask(|desk, cx| desk.open(screen, None, cx))?;

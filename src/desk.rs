@@ -1,25 +1,28 @@
 // The whole window: the inner screen area that holds Home, the panes over it, or a game, and the bar that slides over it.
 
+mod does;
 mod dress;
 mod home;
 pub mod town;
 
 use std::time::{Duration, Instant};
 
+use bombers_shared::{Do, Heard};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
-    AnyElement, App, AppContext, Context, CursorStyle, DispatchPhase, Div, FocusHandle, InteractiveElement, IntoElement, ObjectFit,
+    AnyElement, AnyWindowHandle, App, AppContext, Context, CursorStyle, DispatchPhase, Div, FocusHandle, InteractiveElement, IntoElement, ObjectFit,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Rgba, ScrollHandle, Stateful, StatefulInteractiveElement, Styled, StyledImage, Task,
     Window, WindowBackgroundAppearance, WindowControlArea, actions, canvas, div, img, point, prelude::FluentBuilder, px, rgb, rgba,
 };
 
+use crate::brain::Brain;
 use crate::drops::{self, Carried};
 use crate::look::*;
 use crate::play::{self, News, Order};
 use crate::screens::{Said, Screen, choose};
-use crate::settings::Settings;
-use crate::theme::faint;
+use crate::settings::{HomeView, Settings};
+use crate::theme::{Theme, faint};
 use gpui_renderer_d3d11::{Glass, window_shape};
 use crate::tree::{Aim, Along, Rect, Side, Tree, way_to_split};
 
@@ -28,10 +31,10 @@ pub use home::Ready;
 use home::{Grip, Home};
 use town::Town;
 
-actions!(bombers, [Swap, LetGo]);
+actions!(bombers, [LetGo]);
 
-const GAME: &str = "apex-burn";
-const GAME_NAME: &str = "Apex Burn";
+pub const GAME: &str = "apex-burn";
+pub const GAME_NAME: &str = "Apex Burn";
 
 const PANE_MOVES: Duration = Duration::from_millis(460);
 const PANE_FADES: Duration = Duration::from_millis(300);
@@ -195,6 +198,10 @@ enum Stage {
 }
 
 pub struct Desk {
+    window: AnyWindowHandle,
+    brain: Brain,
+    // What the brain couldn't read, once it has been said.
+    troubles: Vec<String>,
     home: Home,
     pub town: Town,
     pub said: Said,
@@ -235,7 +242,24 @@ pub struct Desk {
 }
 
 impl Desk {
-    pub fn new(ready: Ready, mut news: UnboundedReceiver<News>, mut carried: UnboundedReceiver<Carried>, cx: &mut Context<Desk>) -> Desk {
+    pub fn new(
+        (mut brain, mut heard): (Brain, UnboundedReceiver<Heard>),
+        ready: Ready,
+        mut news: UnboundedReceiver<News>,
+        mut carried: UnboundedReceiver<Carried>,
+        window: AnyWindowHandle,
+        cx: &mut Context<Desk>,
+    ) -> Desk {
+        let early = std::mem::take(&mut brain.early);
+        cx.spawn(async move |desk, cx| {
+            let _ = desk.update(cx, |desk, cx| early.iter().for_each(|(n, what)| desk.answer(*n, what, cx)));
+            while let Some(heard) = heard.next().await {
+                if desk.update(cx, |desk, cx| desk.hear_brain(heard, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |desk, cx| {
             while let Some(news) = news.next().await {
                 if desk.update(cx, |desk, cx| desk.hear(news, cx)).is_err() {
@@ -262,10 +286,13 @@ impl Desk {
             }
         })
         .detach();
-        let settings = Settings::load();
-        Desk {
+        let settings = Settings::of(&brain.state.chosen);
+        brain.keep_copy(cx.background_executor());
+        let desk = Desk {
+            window,
+            troubles: Vec::new(),
             home: Home::new(ready, cx),
-            town: Town::new(settings.view),
+            town: Town::new(HomeView::load()),
             said: Said::default(),
             focus: cx.focus_handle(),
             tree: None,
@@ -291,10 +318,11 @@ impl Desk {
                 held: false,
                 has_mouse: false,
             },
-            dress: Dress::new(&settings),
+            dress: Dress::new(Theme::all(&brain.state.themes), &settings),
             outside: Fade::still(settings.bars_outside, BAR_SLIDES),
             strips_outside: Fade::still(settings.bars_outside, BAR_SLIDES),
             settings,
+            brain,
             mouse_was_here: false,
             stage: Stage::Bombers,
             game_is_open: false,
@@ -302,7 +330,9 @@ impl Desk {
             sees_through: false,
             paces: Vec::new(),
             times: None,
-        }
+        };
+        play::order(Order::GameKey(desk.game_key()));
+        desk
     }
 
     fn all(&self) -> Rect {
@@ -606,9 +636,8 @@ impl Desk {
     }
 
     pub fn change_look(&mut self, cx: &mut Context<Self>) {
-        self.settings.bars_outside = !self.settings.bars_outside;
-        self.settings.save();
-        cx.notify();
+        let to = if self.settings.bars_outside { "inside" } else { "outside" };
+        self.choose_it(Do::new("bars").with(to), cx);
     }
 
     // How far the window's bar and the bars inside have gone outside, for the self-check.
@@ -1107,6 +1136,7 @@ impl Desk {
             .when(self.town.shows.on, |desk| desk.child(self.draw_town(cx)))
             .when(home > 0.0 && board > 0.0, |desk| desk.child(div().absolute().size_full().opacity(board).child(self.draw_home(home, cx))))
             .when(home < 1.0, |desk| desk.child(div().absolute().size_full().opacity(1.0 - home).children(panes)))
+            .children(self.draw_note())
     }
 
     // How round the window is, and then the inner area. Each is as far outside the next as it lies from it, so what is between
@@ -1188,7 +1218,8 @@ impl Render for Desk {
         let (outer, inner) = self.rounds(window, cover);
         self.keep_bar(cx);
         drops::welcome(self.view == View::Home && self.stage == Stage::Bombers && !self.in_3d());
-        if self.is_arranging() && (self.view != View::Home || self.stage != Stage::Bombers) {
+        let is_away = self.view != View::Home || matches!(self.stage, Stage::Waiting | Stage::Leaving(_) | Stage::Game);
+        if self.is_arranging() && is_away {
             self.arrange_home(false, cx);
         }
         self.draw_pictures(window, cx);
@@ -1212,7 +1243,6 @@ impl Render for Desk {
             .size_full()
             .relative()
             .track_focus(&self.focus)
-            .on_action(cx.listener(|desk, _: &Swap, _, cx| desk.swap(cx)))
             .on_action(cx.listener(|desk, _: &LetGo, _, cx| desk.let_go(cx)))
             .on_key_down(cx.listener(Self::press_key))
             .font_family(sans())
@@ -1388,5 +1418,5 @@ fn day() -> String {
 
 pub fn bind(cx: &mut App) {
     crate::field::bind(cx);
-    cx.bind_keys([gpui::KeyBinding::new("f10", Swap, None), gpui::KeyBinding::new("escape", LetGo, None)]);
+    cx.bind_keys([gpui::KeyBinding::new("escape", LetGo, None)]);
 }

@@ -57,6 +57,23 @@ impl Screen {
         self != Screen::Notebook
     }
 
+    // What Bombers knows it by.
+    pub fn id(self) -> &'static str {
+        match self {
+            Screen::Gifts => "gifts",
+            Screen::Piranesi => "piranesi",
+            Screen::Food => "food",
+            Screen::Weather => "weather",
+            Screen::Moods => "moods",
+            Screen::Calendar => "calendar",
+            Screen::Notebook => "notebook",
+        }
+    }
+
+    pub fn of(id: &str) -> Option<Screen> {
+        Screen::ALL.into_iter().find(|screen| screen.id() == id)
+    }
+
     // For where there is little room.
     pub fn short_name(self) -> &'static str {
         match self {

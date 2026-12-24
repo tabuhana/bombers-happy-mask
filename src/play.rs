@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{STGM_CREATE, STGM_READWRITE};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, VK_F10};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetKeyState, VK_CONTROL, VK_F10, VK_MENU, VK_SHIFT, VkKeyScanW};
 use windows::Win32::UI::Shell::{DefSubclassProc, SHCreateStreamOnFileEx, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
@@ -49,6 +49,8 @@ pub enum Order {
     Leave,
     // The mouse is on the bar, so the game doesn't get it, or it is the game's again.
     Bar(bool),
+    // The one that leaves a game, from inside it.
+    GameKey(Option<Key>),
     Hide,
     Close,
     Run(&'static str),
@@ -62,6 +64,56 @@ pub enum Order {
     TownMouse(Mouse, f32, f32),
     CloseTown,
     PictureTown(PathBuf),
+}
+
+// A key as Windows numbers it, and whether Ctrl, Alt and Shift are held.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Key {
+    number: u32,
+    held: [bool; 3],
+}
+
+impl Key {
+    // Written as GPUI does: `alt-shift-left`.
+    pub fn read(said: &str) -> Option<Key> {
+        let mut rest = said;
+        let held = ["ctrl-", "alt-", "shift-"].map(|name| match rest.strip_prefix(name) {
+            Some(after) => {
+                rest = after;
+                true
+            }
+            None => false,
+        });
+        let number = match rest {
+            "backspace" => 0x08,
+            "tab" => 0x09,
+            "enter" => 0x0D,
+            "escape" => 0x1B,
+            "space" => 0x20,
+            "pageup" => 0x21,
+            "pagedown" => 0x22,
+            "end" => 0x23,
+            "home" => 0x24,
+            "left" => 0x25,
+            "up" => 0x26,
+            "right" => 0x27,
+            "down" => 0x28,
+            "insert" => 0x2D,
+            "delete" => 0x2E,
+            _ => {
+                let mut letters = rest.encode_utf16();
+                match (letters.next()?, letters.next()) {
+                    (letter, None) => u32::try_from(unsafe { VkKeyScanW(letter) }).ok()? & 0xFF,
+                    _ => rest.strip_prefix('f')?.parse::<u32>().ok().filter(|nth| (1..=24).contains(nth))? + 0x6F,
+                }
+            }
+        };
+        Some(Key { number, held })
+    }
+
+    fn is_pressed(self, number: u32) -> bool {
+        self.number == number && self.held == [VK_CONTROL, VK_MENU, VK_SHIFT].map(|key| unsafe { GetKeyState(key.0.into()) } < 0)
+    }
 }
 
 pub struct Folders {
@@ -111,6 +163,7 @@ struct Inside {
     backing: HWND,
     rim: f32,
     bar: bool,
+    game_key: Option<Key>,
     minimized: bool,
     folders: Folders,
     checking: bool,
@@ -192,6 +245,7 @@ pub fn start(
             backing,
             rim,
             bar: false,
+            game_key: None,
             minimized: false,
             folders,
             checking,
@@ -379,6 +433,7 @@ fn follow(order: Order) -> webview2_com::Result<()> {
                 take_keys();
             }
         }
+        Order::GameKey(key) => drop(inside(|inside| inside.game_key = key)),
         Order::Hide => show(Web::Game, false),
         Order::Close => {
             show(Web::Game, false);
@@ -550,7 +605,7 @@ fn prepare(web: Web, controller: ICoreWebView2Controller) -> webview2_com::Resul
                 let (mut key, mut kind) = (0, COREWEBVIEW2_KEY_EVENT_KIND::default());
                 args.VirtualKey(&mut key)?;
                 args.KeyEventKind(&mut kind)?;
-                if key == VK_F10.0 as u32 {
+                if inside(|inside| inside.game_key).flatten().is_some_and(|game| game.is_pressed(key)) {
                     args.SetHandled(true)?;
                     if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN {
                         say(News::Back);
@@ -709,11 +764,23 @@ pub fn drags_window(x: f32, y: f32) -> Option<bool> {
     Some(hit.0 == HTCAPTION as isize)
 }
 
+// The whole screen, or as big as it was.
+pub fn fill_screen(window: isize) {
+    let window = HWND(window as *mut c_void);
+    unsafe {
+        let _ = ShowWindowAsync(window, if IsZoomed(window).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
+    }
+}
+
 // For the self-check.
 pub fn minimize(on: bool) {
     if let Some(parent) = inside(|inside| inside.parent) {
         let _ = unsafe { ShowWindow(parent, if on { SW_SHOWMINNOACTIVE } else { SW_SHOWNOACTIVATE }) };
     }
+}
+
+pub fn is_minimized() -> bool {
+    inside(|inside| inside.parent).is_some_and(|parent| unsafe { IsIconic(parent) }.as_bool())
 }
 
 // Whose the mouse is at a point of the window: Bombers' own, or the game's.

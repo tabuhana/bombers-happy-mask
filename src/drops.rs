@@ -23,6 +23,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{PCWSTR, Ref, implement};
 
+use crate::studio::is_drawing;
 use crate::tree::Rect;
 
 // A picture bigger than this is let go of.
@@ -54,7 +55,8 @@ fn file_name(name: &str, bytes: &[u8]) -> String {
     // Room is left for the folder, and for a number.
     let stem: String = stem.chars().take(100).collect();
     let stem = if stem.is_empty() { "picture".into() } else { stem };
-    let found = || image::guess_format(bytes).ok().and_then(|format| format.extensions_str().first().copied());
+    let photo = || image::guess_format(bytes).ok().and_then(|format| format.extensions_str().first().copied());
+    let found = || photo().or_else(|| is_drawing(bytes).then_some("svg"));
     match kind.or_else(found) {
         Some(kind) => format!("{stem}.{kind}"),
         None => stem,

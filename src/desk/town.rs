@@ -86,6 +86,8 @@ struct Told {
     // What the rail takes on the left, and where the panes begin.
     left: f32,
     free: f32,
+    // What the row at the bottom takes.
+    under: f32,
     arranging: bool,
     // Nothing of it can be seen.
     covered: bool,
@@ -238,13 +240,14 @@ impl Desk {
         let told = Told {
             left: if self.is_arranging() { self.rail_takes() } else { 0.0 },
             arranging: self.is_arranging(),
+            under: self.dock_takes(),
             free: if panes { self.all().x } else { self.space.0 },
             covered: panes && self.expanded.is_some() && settled,
             ground: self.ground(),
         };
         if self.town.told.as_ref() != Some(&told) {
             let words = serde_json::json!({
-                "left": told.left, "free": told.free, "covered": told.covered, "ground": told.ground, "arranging": told.arranging,
+                "left": told.left, "free": told.free, "under": told.under, "covered": told.covered, "ground": told.ground, "arranging": told.arranging,
             });
             play::order(Order::TellTown(words.to_string()));
             self.town.told = Some(told);

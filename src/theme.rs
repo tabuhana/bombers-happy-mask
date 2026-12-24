@@ -398,7 +398,7 @@ pub fn faint(colour: Rgba, shows: f32) -> Rgba {
 }
 
 // How light a colour is to the eye, from 0 to 1.
-fn light(colour: Rgba) -> f32 {
+pub fn light(colour: Rgba) -> f32 {
     let part = |part: f32| if part <= 0.04045 { part / 12.92 } else { ((part + 0.055) / 1.055).powf(2.4) };
     0.2126 * part(colour.r) + 0.7152 * part(colour.g) + 0.0722 * part(colour.b)
 }

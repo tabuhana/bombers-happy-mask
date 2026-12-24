@@ -193,6 +193,11 @@ impl Brain {
         self.send(Ask::Done { n, trouble });
     }
 
+    // What was last chosen for that, while the brain hasn't said so back.
+    pub fn waits(&self, id: &str, for_app: Option<&str>) -> Option<&str> {
+        self.unanswered.iter().find(|(_, what)| what.id == id && what.for_app.as_deref() == for_app)?.1.with.as_deref()
+    }
+
     // While something is unanswered, what it says is chosen can be a step behind the hand.
     pub fn is_settled(&self) -> bool {
         self.unanswered.is_empty()
@@ -268,6 +273,8 @@ mod tests {
         brain.choose(Do::new("theme").with("nord"));
         brain.choose(Do::new("theme").with("white").for_app("food"));
         assert_eq!(brain.unanswered.len(), 2);
+        assert_eq!((brain.waits("theme", None), brain.waits("theme", Some("food"))), (Some("nord"), Some("white")));
+        assert_eq!(brain.waits("theme", Some("moods")), None);
     }
 
     #[test]

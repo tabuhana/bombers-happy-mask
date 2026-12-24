@@ -148,6 +148,10 @@ impl Desk {
             "widgets" => self.show_tab(Tab::Widgets, cx),
             "pictures" => self.show_tab(Tab::Pictures, cx),
             "wallpaper" => self.show_tab(Tab::Wallpaper, cx),
+            "volume" | "mute" | "speakers" => {
+                self.back(false, cx);
+                self.show_volume(true, cx);
+            }
             "undo" | "redo" if !self.is_arranging() => return no("Arrange Home first"),
             "undo" | "redo" => {
                 if !self.step_back(what.id == "redo", cx) {

@@ -14,7 +14,7 @@ use crate::board::{
     Board, Cut, Extent, Guide, Look, Page, Place, Print, Side, Source, Spot, Style, TAPE_WIDTHS, Tape, Thing, WIDEST_BORDER, What, line_up,
     refit, turn_to,
 };
-use crate::drops::Given;
+use crate::drops::{self, Given};
 use crate::field::Field;
 use crate::theme::Sheet;
 use crate::studio::{ART, Card, Drawn, FRAMES, Kept, Studio, TAPES, WALLPAPERS, WRITE_HERE, letters, print_on};
@@ -886,7 +886,9 @@ impl Desk {
 
     // Escape takes back one thing at a time.
     pub(super) fn let_go(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.hand, Some(Hand::Board(_))) {
+        if self.hand.is_none() && self.volume.out.on {
+            self.show_volume(false, cx);
+        } else if matches!(self.hand, Some(Hand::Board(_))) {
             self.hand = None;
             self.home.tucked.go(false);
             self.home.guides.clear();
@@ -948,7 +950,7 @@ impl Desk {
 
     // Bombers' own keys come first, also when a terminal has the rest.
     pub(super) fn press_own_key(&mut self, press: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.hand.is_some() && press.keystroke.key == "escape" {
+        if (self.hand.is_some() || self.volume.out.on) && press.keystroke.key == "escape" {
             cx.stop_propagation();
             return self.let_go(cx);
         }
@@ -1108,9 +1110,13 @@ impl Desk {
         let studio = self.home.ready.studio.clone();
         cx.spawn(async move |desk, cx| {
             let kept = cx.background_spawn(async move {
-                let keep = |given: Given| match given {
-                    Given::Path(path) => studio.keep(&std::fs::read(path)?),
-                    Given::Bytes { bytes, .. } => studio.keep(&bytes),
+                let keep = |given: Given| {
+                    let kept = match &given {
+                        Given::Path(path) => studio.keep(&std::fs::read(path)?),
+                        Given::Bytes { bytes, .. } => studio.keep(bytes),
+                    }?;
+                    // What isn't a file yet becomes one, now that it is known to be a picture.
+                    anyhow::Ok((kept, drops::keep(given)?))
                 };
                 given.into_iter().map(keep).collect::<Vec<_>>()
             });
@@ -1119,7 +1125,7 @@ impl Desk {
                 // The empty card stayed where it was dropped until now.
                 desk.home.landing.go(false);
                 let failed = kept.iter().filter(|kept| kept.is_err()).count();
-                let pictures: Vec<Kept> = kept.into_iter().flatten().collect();
+                let pictures: Vec<(Kept, PathBuf)> = kept.into_iter().flatten().collect();
                 if failed > 0 {
                     desk.say("That isn’t a picture that can be opened here");
                 }
@@ -1129,7 +1135,8 @@ impl Desk {
                         let mut fresh = Vec::new();
                         desk.change(cx, |board, page| {
                             let (x, y) = at.unwrap_or((page.w / 2.0, page.h / 2.0));
-                            for (nth, Kept { source, shape, is_cut_out }) in pictures.into_iter().enumerate() {
+                            for (nth, (Kept { source, shape, is_cut_out }, path)) in pictures.into_iter().enumerate() {
+                                board.remember(&source, &path);
                                 let off = nth as f32 * APART;
                                 let style = if is_cut_out { Style::bare() } else { board.comes_in.clone() };
                                 fresh.push(board.put_new(What::Picture(Look::new(source, shape, style)), (x + off, y + off), page));
@@ -1138,15 +1145,18 @@ impl Desk {
                         desk.arrange_home(true, cx);
                         desk.pick(fresh, cx);
                     }
-                    Goes::Wall => {
-                        let source = pictures.into_iter().next().map(|kept| kept.source);
-                        desk.change(cx, |board, _| board.wallpaper = source.unwrap_or(board.wallpaper.clone()));
-                    }
+                    Goes::Wall => desk.change(cx, |board, _| {
+                        if let Some((kept, path)) = pictures.into_iter().next() {
+                            board.remember(&kept.source, &path);
+                            board.wallpaper = kept.source;
+                        }
+                    }),
                     Goes::Tape(id) => {
-                        let source = pictures.into_iter().next().map(|kept| kept.source);
+                        let Some((Kept { source, .. }, path)) = pictures.into_iter().next() else { return };
                         let was = desk.home.ready.board.clone();
+                        desk.board().remember(&source, &path);
                         desk.look_again(id, |look| {
-                            if let (Some(tape), Some(source)) = (&mut look.style.tape, source) {
+                            if let Some(tape) = &mut look.style.tape {
                                 tape.print = Print::Own(source);
                             }
                         });
@@ -1157,6 +1167,12 @@ impl Desk {
             });
         })
         .detach();
+    }
+
+    // Where one of the user's own pictures is: the file it was taken from, or our copy when that is gone.
+    pub fn path_of(&self, source: &Source) -> Option<PathBuf> {
+        let Ready { board, studio, .. } = &self.home.ready;
+        board.came_from(source).filter(|path| path.is_file()).map(Path::to_owned).or_else(|| studio.copy_of(source))
     }
 
     // ---- drawing ----
@@ -1285,7 +1301,7 @@ impl Desk {
 
     // Over whatever is there.
     pub(super) fn draw_note(&self) -> Option<Div> {
-        self.home.note.as_ref().map(|(text, since)| note(text, *since, self.home.tools.now()))
+        self.home.note.as_ref().map(|(text, since)| note(text, *since, self.home.tools.now().max(self.dock.takes())))
     }
 
     // An empty card for every picture on its way in, right where it will be.
@@ -1838,6 +1854,10 @@ impl Desk {
         if on_tape.is_none() && home.picked.iter().any(is_picture) {
             keys.push(tool("copy").on_click(cx.listener(|desk, _, _, cx| desk.copy_picked(cx))).into_any_element());
         }
+        // Its file, in the folder it is in.
+        if let Some(path) = look.filter(|_| on_tape.is_none()).and_then(|look| self.path_of(&look.source)) {
+            keys.push(tool("folder").on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&path))).into_any_element());
+        }
         keys.push(tool("trash").on_click(cx.listener(|desk, _, _, cx| desk.remove_picked(cx))).into_any_element());
         let off = TOOLS_AIR - 14.0 * (1.0 - shows);
         Some(
@@ -2063,7 +2083,7 @@ fn tile(id: (&'static str, usize), high: f32) -> Stateful<Div> {
         .hover(|tile| tile.bg(colours().on))
 }
 
-// Something to say, at the bottom, above the tools when they are out.
+// Something to say, at the bottom, above the tools or the row when they are out.
 fn note(text: &SharedString, since: Instant, tools: f32) -> Div {
     let along = share(since, NOTE_STAYS);
     let shows = ease((along * 12.0).min(1.0)) * ((1.0 - along) * 8.0).min(1.0);

@@ -26,7 +26,14 @@ The key beside the window's own three switches between two looks: bars that floa
 Drop a picture on Home from a folder or a web page, or paste one, and it comes out in a frame. A sticker of your own works too: an
 SVG or a PNG that is see-through at its corners comes in without a frame. **Arrange** in the bar unlocks Home: move, resize and turn
 things, write on a picture's edge, change its frame and its tape, and take widgets, pictures and wallpapers from the rail on the left.
-How new pictures come in is set there too, under Pictures. Home and copies of its pictures are kept in `saves/`.
+How new pictures come in is set there too, under Pictures. Home and copies of its pictures are kept in `saves/`. It remembers the file each came from,
+and the folder key in a picture's tools shows it. One that wasn't a file yet is saved in `saves/dropped/`.
+
+The row at the bottom opens what is used most: everything there is, the notebook, the terminal and the game. Over panes it hides until the mouse touches
+the bottom edge.
+
+The speaker in the bar has the volume of everything, of each thing that can be heard, and which speakers to use. The wheel over it turns everything up and
+down. Windows' own volume stays as it is.
 
 **Theme** on the same rail changes the colours, for everything or for one app, and what things are made of: solid, glass, or terminal,
 which is flat with a drawn border. Glass goes from matte to clear, and from clear to frosted. **Glass** and **Acrylic** are two themes to show it.

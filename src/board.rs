@@ -1,5 +1,8 @@
 // What is on Home and where. Places are shares of the page, so Home keeps its shape when the window changes size.
 
+use std::collections::BTreeMap;
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 use crate::screens::Screen;
@@ -510,13 +513,16 @@ pub struct Board {
     // How new pictures are dressed.
     #[serde(default)]
     pub comes_in: Style,
+    // Where the user's own pictures were taken from, by the name of our copy.
+    #[serde(default)]
+    came_from: BTreeMap<String, String>,
     made: u32,
 }
 
 impl Board {
     // Home as it is the first time.
     pub fn first() -> Board {
-        let mut board = Board { things: Vec::new(), wallpaper: Source::art("wall-dusk"), comes_in: Style::default(), made: 0 };
+        let mut board = Board { things: Vec::new(), wallpaper: Source::art("wall-dusk"), comes_in: Style::default(), came_from: BTreeMap::new(), made: 0 };
         let art = |name: &str, shape| What::Picture(Look::new(Source::art(name), shape, Style::bare()));
         let lake = Look { below: "lake day, august".into(), ..Look::new(Source::art("art-lake"), 1.0, Style::default()) };
         for (what, x, y, w, h, turn) in [
@@ -535,6 +541,20 @@ impl Board {
             board.add(what, Place { x, y, w, h, turn });
         }
         board
+    }
+
+    pub fn came_from(&self, source: &Source) -> Option<&Path> {
+        match source {
+            Source::File(name) => self.came_from.get(name).map(Path::new),
+            Source::Art(_) => None,
+        }
+    }
+
+    // The last place, if it was taken from several.
+    pub fn remember(&mut self, source: &Source, path: &Path) {
+        if let (Source::File(name), Some(path)) = (source, path.to_str()) {
+            self.came_from.insert(name.clone(), path.into());
+        }
     }
 
     fn add(&mut self, what: What, at: Place) -> u32 {
@@ -658,6 +678,19 @@ mod tests {
         let board = Board::first();
         let saved = serde_json::to_string(&board).unwrap();
         assert_eq!(serde_json::from_str::<Board>(&saved).unwrap(), board);
+    }
+
+    #[test]
+    fn a_picture_knows_the_file_it_came_from() {
+        let mut board = Board::first();
+        let (one, other) = (Source::File("a.png".into()), Source::File("b.png".into()));
+        for folder in ["C:/old/lake.png", "C:/photos/lake.png"] {
+            board.remember(&one, Path::new(folder));
+        }
+        board.remember(&Source::art("art-lake"), Path::new("C:/not/ours.png"));
+        let board: Board = serde_json::from_str(&serde_json::to_string(&board).unwrap()).unwrap();
+        assert_eq!(board.came_from(&one), Some(Path::new("C:/photos/lake.png")));
+        assert_eq!((board.came_from(&other), board.came_from(&Source::art("art-lake"))), (None, None));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 // The real mouse and keys are left alone.
 
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -12,11 +12,11 @@ use anyhow::Context as _;
 use bombers_shared::{Ask, Do, Heard, Talk, Tell};
 use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
-use gpui::{App, AsyncWindowContext, Entity, Keystroke, Window};
+use gpui::{App, AsyncWindowContext, Entity, Keystroke, ScrollDelta, ScrollEvent, Window, px};
 
 use crate::brain;
 use crate::board::{Cut, Look, Print, Side, Source, Spot, Style, What};
-use crate::desk::Desk;
+use crate::desk::{Desk, GAME, SoundSpot};
 use crate::desk::town::Part;
 #[cfg(feature = "pictures")]
 use crate::drops::by_hand::{self, Step};
@@ -518,6 +518,8 @@ impl Check<'_> {
         let trouble = self.elsewhere("volume 50 for apex-burn").await?;
         self.tell(&format!("it can have a volume of its own {trouble:?}"), trouble.is_none());
         self.until("and is told", 1000, |desk| hears(desk, 0.0625)).await?;
+        self.sound_in_a_game("b2b-sound-in-a-game").await?;
+        self.elsewhere("volume 50 for apex-burn").await?;
         self.elsewhere("mute on").await?;
         self.until("mute makes it silent", 1000, |desk| hears(desk, 0.0)).await?;
         self.until("and then nothing of it plays", 8000, |desk| !desk.game_sound().1).await?;
@@ -1177,6 +1179,19 @@ impl Check<'_> {
             self.until("a dropped photo is on Home", 3000, |desk| desk.things().len() == count).await?;
             let (.., landed) = self.thing(|what| matches!(what, What::Picture(look) if matches!(look.source, Source::File(_))))?;
             self.tell("right where it was dropped", near((landed.x, landed.y), (620.0, 300.0), 1.5));
+            let own = |desk: &Desk| {
+                let mut things = desk.things().into_iter().rev();
+                let source = things.find_map(|(_, what, _)| if let What::Picture(look) = what { matches!(look.source, Source::File(_)).then_some(look.source) } else { None });
+                source.and_then(|source| desk.path_of(&source))
+            };
+            let same = |path: Option<PathBuf>, file: &Path| path.is_some_and(|path| path.canonicalize().ok() == file.canonicalize().ok());
+            let is = self.ask(|desk, _| own(desk))?;
+            self.tell(&format!("it knows the file it came from: {is:?}"), same(is, &file));
+            let moved = file.with_file_name("moved.png");
+            std::fs::rename(&file, &moved)?;
+            let is = self.ask(|desk, _| own(desk))?;
+            self.tell(&format!("when that is gone there is our copy: {is:?}"), is.is_some_and(|path| path.is_file()));
+            std::fs::rename(&moved, &file)?;
             let carried = by_hand::file(&broken)?;
             for step in [Step::Enter, Step::Drop] {
                 by_hand::go(step, &carried, window, at)?;
@@ -1202,6 +1217,9 @@ impl Check<'_> {
                 }
                 self.until(&format!("{name} can be dropped too"), 3000, |desk| desk.things().len() == before + 1).await?;
                 self.until("and is drawn", 1500, Desk::is_drawn).await?;
+                let path = self.ask(|desk, _| own(desk))?;
+                let is_kept = path.as_ref().is_some_and(|path| path.is_file() && path.extension().is_some() && path.parent().is_some_and(|folder| folder.ends_with("dropped")));
+                self.tell(&format!("and is a file now: {path:?}"), is_kept);
                 let (_, what, _) = self.thing(is_own)?;
                 self.tell(if is_bare { "with no frame" } else { "with a frame" }, look(what).is_some_and(|look| look.style.frame.is_none() == is_bare));
                 if is_bare {
@@ -1396,9 +1414,145 @@ impl Check<'_> {
         self.picture("h14-calendar")
     }
 
+    // The real mouse is somewhere else, so Windows says at once that this one left. It says again that it is there, a little
+    // further on each time, since the same place twice isn't heard.
+    async fn hold(&mut self, at: (f32, f32), millis: u64) {
+        for step in 0..=millis / 40 {
+            play::order(Order::Mouse(Mouse::Move, at.0 - (step % 2) as f32 * 2.0, at.1));
+            self.wait(40).await;
+        }
+    }
+
+    async fn point(&mut self, at: (f32, f32)) {
+        self.hold(at, 0).await;
+    }
+
+    async fn click_and_stay(&mut self, at: (f32, f32)) {
+        self.hold(at, 200).await;
+        play::order(Order::Mouse(Mouse::Press, at.0, at.1));
+        play::order(Order::Mouse(Mouse::Release, at.0, at.1));
+        self.hold(at, 700).await;
+    }
+
+    async fn row(&mut self) -> anyhow::Result<()> {
+        let size = self.cx.update(|window, _| window.viewport_size())?;
+        let (w, h) = (f32::from(size.width), f32::from(size.height));
+        let [apps, book] = self.ask(|desk, _| [desk.dock_spot(0), desk.dock_spot(1)])?;
+        self.now("the row is out on Home", Desk::dock_is_out)?;
+        self.picture("d1-the-row")?;
+        self.hold(book, 240).await;
+        self.picture("d2-under-the-mouse")?;
+        self.click_and_stay(book).await;
+        self.now("Notebook in it opens the notebook", |desk| desk.panes().iter().map(|(_, screen, _)| *screen).eq([Some(Screen::Notebook)]))?;
+        self.now("the row stays while the mouse is on it", Desk::dock_is_out)?;
+        self.picture("d3-over-a-pane")?;
+        self.point((w / 2.0, 300.0)).await;
+        self.until("and goes when that leaves", 600, Desk::dock_is_away).await?;
+        self.hold((60.0, h - 2.0), 240).await;
+        self.now("the bottom edge brings it back", Desk::dock_is_out)?;
+        self.click_and_stay(book).await;
+        self.now("the one that is open isn't opened twice", |desk| desk.panes().len() == 1)?;
+        self.click_and_stay(apps).await;
+        self.now("Apps shows what there is to open", |desk| desk.panes().len() == 2 && desk.panes()[1].1.is_none())?;
+        self.click_and_stay(apps).await;
+        self.now("and only once", |desk| desk.panes().len() == 2)?;
+        self.point((w / 2.0, 300.0)).await;
+        self.wait(400).await;
+        self.keys("alt-w alt-w")?;
+        self.until("it is back on Home", 1000, |desk| desk.is_at_home() && desk.dock_is_out()).await?;
+        self.ask(|desk, cx| desk.arrange_home(true, cx))?;
+        self.until("while arranging it makes room", 600, Desk::dock_is_away).await?;
+        self.ask(|desk, cx| desk.arrange_home(false, cx))?;
+        self.until("and comes back after", 600, Desk::dock_is_out).await?;
+        Ok(())
+    }
+
+    async fn sound_spot(&mut self, spot: SoundSpot, of: Option<&str>, along: f32) -> anyhow::Result<(f32, f32)> {
+        self.wait(60).await;
+        let at = self.ask(|desk, _| desk.sound_spot(spot, of, along))?;
+        at.ok_or_else(|| anyhow::anyhow!("{spot:?} of {of:?} isn't shown"))
+    }
+
+    async fn sound_panel(&mut self) -> anyhow::Result<()> {
+        let mark = self.sound_spot(SoundSpot::Mark, None, 0.5).await?;
+        self.click(mark).await;
+        self.now("the mark in the bar brings the sound panel out", Desk::volume_is_out)?;
+        self.picture("s1-sound")?;
+        let (from, to) = (self.sound_spot(SoundSpot::Track, None, 1.0).await?, self.sound_spot(SoundSpot::Track, None, 0.4).await?);
+        self.drag(from, to).await;
+        self.picture("s2-sliding")?;
+        self.release(to).await;
+        let main = |desk: &Desk| (desk.brain().state.chosen.number("volume"), desk.brain().state.chosen.word("mute").map(str::to_owned));
+        self.until("the slider sets how loud everything is", 1000, |desk| main(desk).0 == Some(40.0)).await?;
+        let mute = self.sound_spot(SoundSpot::Mute, None, 0.5).await?;
+        self.click(mute).await;
+        self.until("a press mutes it", 1000, |desk| main(desk).1.as_deref() == Some("on")).await?;
+        self.picture("s3-muted")?;
+        self.click(from).await;
+        self.until("turned up, it can be heard again", 1000, |desk| main(desk) == (Some(100.0), Some("off".into()))).await?;
+        for (notches, wanted) in [(-1.0, 95.0), (-3.0, 80.0), (9.0, 100.0)] {
+            self.cx.update(|window, cx| {
+                let delta = ScrollDelta::Lines(gpui::point(0.0, notches * 3.0));
+                let wheel = ScrollEvent { position: gpui::point(px(mark.0), px(mark.1)), delta, ..Default::default() };
+                window.dispatch_event(gpui::PlatformInput::Scroll(wheel), cx);
+            })?;
+            self.until(&format!("the wheel over the mark goes to {wanted}"), 1000, |desk| main(desk).0 == Some(wanted)).await?;
+            self.wait(220).await;
+            self.picture("s4-the-wheel")?;
+        }
+        let list = self.ask(|desk, _| desk.brain().state.list.iter().find(|thing| thing.id == "speakers").map(|thing| thing.choices().to_vec()))?;
+        let speakers = list.unwrap_or_default();
+        self.tell(&format!("{} speakers to choose from", speakers.len()), !speakers.is_empty());
+        for one in [speakers.last(), speakers.first()].into_iter().flatten() {
+            let at = self.sound_spot(SoundSpot::Speakers, Some(&one.id), 0.5).await?;
+            self.click(at).await;
+            self.until("a press chooses them", 1000, |desk| desk.brain().state.chosen.word("speakers") == Some(&one.id)).await?;
+        }
+        self.keys("escape")?;
+        self.until("escape puts the panel away", 800, Desk::volume_is_away).await?;
+        self.click(mark).await;
+        self.now("and it comes again", Desk::volume_is_out)?;
+        self.click(mark).await;
+        self.now("the mark puts it away too", Desk::volume_is_away)?;
+        self.click(mark).await;
+        self.click(Desk::in_window((620.0, 420.0))).await;
+        self.now("a press beside it does only that", |desk| desk.volume_is_away() && desk.panes().is_empty())?;
+        Ok(())
+    }
+
+    // The panel over a game: its own row, and the mouse going from the bar to it.
+    async fn sound_in_a_game(&mut self, picture: &str) -> anyhow::Result<()> {
+        self.touch_top().await?;
+        let mark = self.sound_spot(SoundSpot::Mark, None, 0.5).await?;
+        self.click_and_stay(mark).await;
+        self.now("the sound panel comes out over a game", Desk::volume_is_out)?;
+        self.picture(picture)?;
+        let track = self.sound_spot(SoundSpot::Track, Some(GAME), 1.0).await?;
+        self.point((track.0, mark.1 + 24.0)).await;
+        self.hold(track, 1000).await;
+        self.now("it stays while the mouse is on it", |desk| desk.volume_is_out() && desk.bar_is_out())?;
+        self.whose_mouse(true)?;
+        self.click_and_stay(track).await;
+        let own = |desk: &Desk| desk.brain().state.mixer.level(GAME).map(|level| (level.volume, level.is_muted));
+        self.until("the game's own slider", 1000, |desk| own(desk) == Some((100.0, false))).await?;
+        let mute = self.sound_spot(SoundSpot::Mute, Some(GAME), 0.5).await?;
+        self.click_and_stay(mute).await;
+        self.until("and its own mute", 1000, |desk| own(desk) == Some((100.0, true))).await?;
+        self.now("which its page is told", |desk| desk.game_sound().0.is_some_and(|told| told.contains(r#""level":0.0,"#)))?;
+        self.picture(&format!("{picture}-muted"))?;
+        self.click_and_stay(mute).await;
+        self.until("and undone", 1000, |desk| own(desk) == Some((100.0, false))).await?;
+        self.point((300.0, 400.0)).await;
+        self.until("the mouse back on the game puts panel and bar away", 2000, |desk| desk.volume_is_away() && desk.bar_is_away()).await?;
+        self.whose_mouse(false)?;
+        Ok(())
+    }
+
     async fn panes(&mut self) -> anyhow::Result<()> {
         std::fs::create_dir_all(shots())?;
         self.wait(500).await;
+        self.row().await?;
+        self.sound_panel().await?;
         self.ask(|desk, cx| desk.open(Screen::Weather, None, cx))?;
         self.wait(520).await;
         self.now("the bar stays over a pane", Desk::bar_is_out)?;
@@ -1520,12 +1674,14 @@ impl Check<'_> {
         self.tell("a pane is scrolled down", before.iter().any(|(_, _, scrolled)| *scrolled < -50.0));
 
         self.now("the bar stays over the panes", Desk::bar_is_out)?;
-        self.ask(|desk, cx| desk.mouse_at(20.0, cx))?;
+        self.ask(|desk, cx| desk.mouse_at((300.0, 14.0), cx))?;
 
         self.ask(|desk, cx| desk.swap(cx))?;
         self.until("the game opened", 8000, Desk::is_in_game).await?;
         self.until("the bar made room at once, the mouse still on it", 200, Desk::bar_is_away).await?;
+        self.now("a game has the bottom to itself", Desk::dock_is_away)?;
         self.whose_mouse(false)?;
+        self.sound_in_a_game("s5-over-a-game").await?;
         self.touch_top().await?;
         self.whose_mouse(true)?;
         self.picture("6-over-the-game")?;
@@ -1535,7 +1691,7 @@ impl Check<'_> {
         self.until("the mouse at the game's own top brings the bar too", 2000, Desk::bar_is_out).await?;
         self.wait(1000).await;
         self.now("the bar stays while the mouse is at the game's top", Desk::bar_is_out)?;
-        self.ask(|desk, cx| desk.mouse_at(300.0, cx))?;
+        self.ask(|desk, cx| desk.mouse_at((300.0, 300.0), cx))?;
         self.until("and it goes again", 2000, Desk::bar_is_away).await?;
         self.ask(|desk, _| desk.paces.clear())?;
         self.wait(5_000).await;

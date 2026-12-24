@@ -128,7 +128,7 @@ fn by_windows(bytes: &[u8]) -> anyhow::Result<DynamicImage> {
     }
 }
 
-fn is_drawing(bytes: &[u8]) -> bool {
+pub fn is_drawing(bytes: &[u8]) -> bool {
     let start = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
     start.trim_start_matches('\u{FEFF}').trim_start().starts_with('<') && start.contains("<svg")
 }
@@ -207,6 +207,14 @@ impl Studio {
             std::fs::write(kept, bytes)?;
         }
         Ok(Kept { source: Source::File(name), shape: shape.clamp(0.2, 5.0), is_cut_out })
+    }
+
+    // Our own copy of the user's picture.
+    pub fn copy_of(&self, source: &Source) -> Option<PathBuf> {
+        match source {
+            Source::File(name) => Some(self.folder.join(name)),
+            Source::Art(_) => None,
+        }
     }
 
     pub fn wallpaper(&self, source: &Source) -> anyhow::Result<Arc<RenderImage>> {

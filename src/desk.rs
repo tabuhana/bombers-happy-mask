@@ -1,11 +1,13 @@
 // The whole window: the inner screen area that holds Home, the panes over it, or a game, and the bar that slides over it.
 
+mod dock;
 mod does;
 mod dress;
 mod home;
 mod sound;
 mod stands;
 pub mod town;
+mod volume;
 
 use std::time::{Duration, Instant};
 
@@ -29,10 +31,13 @@ use crate::theme::{Theme, faint};
 use gpui_renderer_d3d11::{Glass, window_shape};
 use crate::tree::{Aim, Along, Rect, Side, Tree, way_to_split};
 
+use dock::Dock;
 use dress::Dress;
 pub use home::Ready;
 use home::{Grip, Home};
 use town::Town;
+pub use volume::Spot as SoundSpot;
+use volume::Volume;
 
 actions!(bombers, [LetGo]);
 
@@ -158,6 +163,8 @@ enum Hand {
     Board(Grip),
     // Home in 3D, which turns.
     Town,
+    // How loud that is, or everything.
+    Volume(Option<String>),
 }
 
 fn share(began: Instant, of: Duration) -> f32 {
@@ -229,6 +236,8 @@ pub struct Desk {
     view_since: Instant,
     space: (f32, f32),
     bar: Bar,
+    volume: Volume,
+    dock: Dock,
     pub settings: Settings,
     dress: Dress,
     // How far the bars have gone outside. Over a game the window's bar always floats.
@@ -326,6 +335,8 @@ impl Desk {
                 held: false,
                 has_mouse: false,
             },
+            volume: Volume::default(),
+            dock: Dock::default(),
             dress: Dress::new(Theme::all(&brain.state.themes), &settings),
             outside: Fade::still(settings.bars_outside, BAR_SLIDES),
             strips_outside: Fade::still(settings.bars_outside, BAR_SLIDES),
@@ -491,10 +502,14 @@ impl Desk {
         if matches!(self.hand, Some(Hand::Town)) {
             return play::order(Order::TownMouse(play::Mouse::Drag, to.0, to.1));
         }
+        if let Some(Hand::Volume(one)) = &self.hand {
+            let one = one.clone();
+            return self.drag_volume(one.as_deref(), to.0, cx);
+        }
         let (all, gap) = (self.all(), self.gap());
         let Some(tree) = &mut self.tree else { return };
         match &mut self.hand {
-            None | Some(Hand::Board(_) | Hand::Town) => return,
+            None | Some(Hand::Board(_) | Hand::Town | Hand::Volume(_)) => return,
             Some(Hand::Line { after, off }) => {
                 let Some(line) = tree.place(all, gap).1.into_iter().find(|line| line.after == *after) else { return };
                 let along = if line.along == Along::Row { to.0 } else { to.1 };
@@ -571,6 +586,13 @@ impl Desk {
             play::order(Order::TownMouse(does, at.0, at.1));
             return cx.notify();
         }
+        if matches!(hand, Hand::Volume(_)) {
+            // It can have been let go anywhere.
+            if lands {
+                self.mouse_at(at, cx);
+            }
+            return cx.notify();
+        }
         self.marker_shows.go(false);
         if let Hand::Board(grip) = hand {
             return self.drop_page(grip, cx);
@@ -618,8 +640,10 @@ impl Desk {
 
     // ---- the bar ----
 
-    pub fn mouse_at(&mut self, y: f32, cx: &mut Context<Self>) {
-        let on = y < if self.bar.out.on { BAR_AIR + BAR } else { TOUCH };
+    // Counted from the inner area.
+    pub fn mouse_at(&mut self, at: (f32, f32), cx: &mut Context<Self>) {
+        self.mouse_near_dock(at, cx);
+        let on = at.1 + RIM < if self.bar.out.on { BAR_AIR + BAR } else { TOUCH } || self.volume_has(at);
         self.give_bar_mouse(on);
         if !on {
             self.linger(cx);
@@ -641,7 +665,7 @@ impl Desk {
             self.give_bar_mouse(false);
             return;
         }
-        if !self.bar.out.on || self.bar.held || self.bar.lingers.is_some() {
+        if !self.bar.out.on || self.bar.held || self.bar.lingers.is_some() || matches!(self.hand, Some(Hand::Volume(_))) {
             return;
         }
         self.bar.lingers = Some(cx.spawn(async move |desk, cx| {
@@ -654,6 +678,7 @@ impl Desk {
         self.bar.lingers = None;
         self.give_bar_mouse(false);
         self.bar.out.go(false);
+        self.volume.out.go(false);
         cx.notify();
     }
 
@@ -802,7 +827,7 @@ impl Desk {
             News::Town(words) => self.hear_town(&words, cx),
             News::TownBroke(why) => self.town_broke(&why, cx),
             News::Back => self.back(false, cx),
-            News::Top if self.stage == Stage::Game => self.mouse_at(0.0, cx),
+            News::Top if self.stage == Stage::Game => self.mouse_at((0.0, 0.0), cx),
             // Out of the window, or over to the bar, which then hears of it.
             News::OverTop if !self.mouse_was_here => self.linger(cx),
             News::Top | News::OverTop => {}
@@ -893,6 +918,7 @@ impl Desk {
                 row()
                     .occlude()
                     .gap(px(BETWEEN))
+                    .child(self.volume_key(cx))
                     .when(in_bombers && self.view == View::Home, |keys| keys.child(self.home_keys(cx)))
                     .when(in_bombers, |keys| {
                         keys.child(
@@ -1192,6 +1218,7 @@ impl Desk {
             .when(self.town.shows.on, |desk| desk.child(self.draw_town(cx)))
             .when(home > 0.0 && board > 0.0, |desk| desk.child(div().absolute().size_full().opacity(board).child(self.draw_home(home, cx))))
             .when(home < 1.0, |desk| desk.child(div().absolute().size_full().opacity(1.0 - home).children(panes)))
+            .children(self.draw_dock(cx))
             .children(self.draw_note())
     }
 
@@ -1233,6 +1260,8 @@ impl Desk {
             || self.expand_key.is_moving()
             || self.panes_key.is_moving()
             || self.stepped.elapsed() < STEPS
+            || self.volume.is_moving()
+            || self.dock.is_moving()
             || self.home.is_moving()
             || self.town.is_moving()
             || self.dress.is_changing()
@@ -1273,6 +1302,7 @@ impl Render for Desk {
         }
         let (outer, inner) = self.rounds(window, cover);
         self.keep_bar(cx);
+        self.keep_dock();
         self.fit_terminals(window, cx);
         drops::welcome(self.takes_drops());
         let is_away = self.view != View::Home || matches!(self.stage, Stage::Waiting | Stage::Leaving(_) | Stage::Game);
@@ -1284,6 +1314,7 @@ impl Render for Desk {
         let mouse_is_here = window.is_window_hovered();
         if self.mouse_was_here && !mouse_is_here {
             self.linger(cx);
+            self.leave_dock(cx);
         }
         self.mouse_was_here = mouse_is_here;
         // Away, it lies past the window's edge, its shadow too.
@@ -1323,6 +1354,10 @@ impl Render for Desk {
                     .when(cover > 0.0, |inner| inner.child(self.bombers(cx))),
             )
             .child(self.plate(inner))
+            // Over a game too.
+            .children(self.draw_volume(cx).map(|panel| {
+                div().absolute().top(px(RIM)).left(px(RIM)).right(px(RIM)).bottom(px(RIM)).overflow_hidden().child(panel)
+            }))
             // Floating, it comes out from under the rim, and its shadow stays off it.
             .child(
                 div().absolute().top(px(rim)).left(px(rim)).right(px(rim)).h(px(BAR_AIR + BAR + SHADOW_REACHES)).overflow_hidden().child(
@@ -1355,7 +1390,7 @@ impl Render for Desk {
                                 Some(_) => {}
                                 None => {
                                     desk.drop_it(inside(mouse.position), false, cx);
-                                    desk.mouse_at(f32::from(mouse.position.y), cx);
+                                    desk.mouse_at(inside(mouse.position), cx);
                                     desk.hover_page(inside(mouse.position), cx);
                                 }
                             }

@@ -30,11 +30,11 @@ let over = null, ball = null, named = null;
 // Which look is worn, and the hour that is held, or none while it is live.
 let look = null, holds = null, next = null;
 
-const yaw = eased(QUARTER / 2, 16), pitch = eased(0.56, 16), zoom = eased(1, 12), middle = eased(innerWidth / 2, 9), width = eased(innerWidth, 9);
+const yaw = eased(QUARTER / 2, 16), pitch = eased(0.56, 16), zoom = eased(1, 12), middle = eased(innerWidth / 2, 9), width = eased(innerWidth, 9), under = eased(0, 9);
 const rises = eased(0, 4.5);
 let quarter = 0;
 
-const sights = [yaw, pitch, zoom, middle, width];
+const sights = [yaw, pitch, zoom, middle, width, under];
 const things = () => [rises, light.hour, ...places.moving()];
 
 // ---- drawing, and resting ----
@@ -109,13 +109,13 @@ async function change(name) {
 
 function place() {
   const high = innerHeight, tan = Math.tan(camera.fov * Math.PI / 360), { x, z } = places.centre;
-  const each = Math.max(REACH[0] / width.at, REACH[1] / (high - 60)) * 2;
+  const each = Math.max(REACH[0] / width.at, REACH[1] / (high - 60 - under.at)) * 2;
   const far = each * high / 2 / tan * zoom.at;
   const flat = Math.cos(pitch.at) * far;
   camera.position.set(x.at + Math.sin(yaw.at) * flat, Math.sin(pitch.at) * far + EYES, z.at + Math.cos(yaw.at) * flat);
   camera.lookAt(x.at, EYES, z.at);
-  // Lower than the middle, which leaves the bar its room.
-  camera.setViewOffset(innerWidth, high, innerWidth / 2 - middle.at, -28 - high * 0.01, innerWidth, high);
+  // Lower than the middle, which leaves the bar its room, and higher again for the row at the bottom.
+  camera.setViewOffset(innerWidth, high, innerWidth / 2 - middle.at, under.at / 2 - 28 - high * 0.01, innerWidth, high);
   camera.updateMatrixWorld();
 }
 
@@ -190,7 +190,9 @@ function hear(words) {
     const first = told.free === null;
     Object.assign(told, { free: words.free, covered: words.covered });
     [middle.to, width.to] = [(words.left + words.free) / 2, words.free - words.left];
-    if (first) [middle.at, width.at] = [middle.to, width.to];
+    // An older Happy Mask has no row.
+    under.to = words.under ?? 0;
+    if (first) [middle.at, width.at, under.at] = [middle.to, width.to, under.to];
     if (told.covered) return rest();
   }
   wake();

@@ -95,6 +95,8 @@ fn open_window(ready: Ready, brain: (Brain, UnboundedReceiver<Heard>), cx: &mut 
         }),
         window_min_size: Some(size(px(720.), px(480.))),
         focus: !checking,
+        // The self-check's is shown further down, outside every screen.
+        show: !checking,
         // A window that isn't in front draws less often. The self-check never is, and measures.
         inactive_frame_interval: usual.inactive_frame_interval.filter(|_| !checking),
         ..usual
@@ -109,6 +111,8 @@ fn open_window(ready: Ready, brain: (Brain, UnboundedReceiver<Heard>), cx: &mut 
         let desk = cx.new(|cx| Desk::new(brain, ready, news, carried, handle, cx));
         desk.read(cx).focus.clone().focus(window, cx);
         if checking {
+            // GPUI hears of its size once it is done here.
+            cx.spawn(async move |_| play::show_aside(hwnd, SIZE).expect("the self-check's window stays off the screens")).detach();
             check::run(desk.clone(), window, cx);
         }
         desk

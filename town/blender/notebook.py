@@ -115,7 +115,7 @@ def cat():
         ball(0.014, '#d9765f', (0, -0.008, 0.165), squash=0.7, sides=10)
         for x in (-1, 1):
             for lift in (0.0, 0.022):
-                pipe([(x * 0.05, -0.02 + lift * 0.5, 0.145), (x * 0.15, -0.025 + lift, 0.14)], 0.0032, '#fff8ea', steps=1, around=0)
+                pipe([(x * 0.04, -0.02 + lift * 0.5, 0.118), (x * 0.15, -0.025 + lift, 0.14)], 0.0032, '#fff8ea', steps=1, around=0)
 
 
 def ink_bottle():
@@ -206,9 +206,9 @@ def build():
     with place((1.1, 0.06, -0.62), spin(y=0.35)):
         for k in range(4):
             chip((0.3, 0.014, 0.3), '#f6d873' if k % 2 == 0 else '#efcb5c', (0, 0.008 + k * 0.014, 0), spin(y=k * 0.03))
-        sheet(lambda u, v: ((u - 0.5) * 0.3, 0.068 + 0.05 * max(0, v - 0.45) ** 1.4, (v - 0.5) * 0.3), 4, 8, '#fbe28a', thick=0.006)
+        sheet(lambda u, v: ((u - 0.5) * 0.3, 0.059 + 0.05 * max(0, v - 0.45) ** 1.4, (v - 0.5) * 0.3), 4, 8, '#fbe28a', thick=0.006)
         for k in range(3):
-            chip((0.18 - k * 0.04, 0.004, 0.012), '#8a6a2c', (-0.02 - k * 0.02, 0.074, -0.08 + k * 0.05))
+            chip((0.18 - k * 0.04, 0.004, 0.012), '#8a6a2c', (-0.02 - k * 0.02, 0.064, -0.08 + k * 0.05))
     crumpled = ball(0.115, '#fffaf0', (-0.42, 0.145, 1.18), sides=16)
     for point in crumpled.data.vertices:
         point.co *= 0.95 + 0.42 * noise.noise(point.co * 15 + Vector((4, 0, 0)))

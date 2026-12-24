@@ -61,6 +61,7 @@ pub(super) enum Tab {
     // In 3D.
     Models,
     Time,
+    Weather,
 }
 
 const TABS: [(Tab, &str, &str); 4] = [
@@ -71,8 +72,8 @@ const TABS: [(Tab, &str, &str); 4] = [
 ];
 const TABS_IN_3D: [(Tab, &str, &str); 4] = [
     (Tab::Models, "cube", "Models"),
-    (Tab::Time, "sun", "Time"),
-    (Tab::Wallpaper, "wall", "Wallpaper"),
+    (Tab::Time, "time", "Time"),
+    (Tab::Weather, "rain", "Weather"),
     (Tab::Theme, "theme", "Theme"),
 ];
 
@@ -888,6 +889,8 @@ impl Desk {
     pub(super) fn let_go(&mut self, cx: &mut Context<Self>) {
         if self.hand.is_none() && self.volume.out.on {
             self.show_volume(false, cx);
+        } else if self.hand.is_none() && self.dock_is_called() {
+            self.call_dock(false, cx);
         } else if matches!(self.hand, Some(Hand::Board(_))) {
             self.hand = None;
             self.home.tucked.go(false);
@@ -950,7 +953,8 @@ impl Desk {
 
     // Bombers' own keys come first, also when a terminal has the rest.
     pub(super) fn press_own_key(&mut self, press: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if (self.hand.is_some() || self.volume.out.on) && press.keystroke.key == "escape" {
+        let is_called = self.dock_is_called();
+        if (self.hand.is_some() || self.volume.out.on || is_called) && press.keystroke.key == "escape" {
             cx.stop_propagation();
             return self.let_go(cx);
         }
@@ -959,6 +963,11 @@ impl Desk {
             // Held down it would close every pane there is.
             if !press.is_held {
                 self.press_for(what, cx);
+            }
+        } else if Self::is_dock_key(press) {
+            cx.stop_propagation();
+            if !press.is_held {
+                self.call_dock(!is_called, cx);
             }
         }
     }
@@ -1568,6 +1577,7 @@ impl Desk {
             Tab::Theme => self.shelf_themes(cx),
             Tab::Models => self.shelf_looks(cx),
             Tab::Time => self.shelf_times(cx),
+            Tab::Weather => self.shelf_weather(cx),
         };
         // One piece: the shelf grows out of the rail, whose keys stay where they are.
         let (w, short) = (RAIL + SHELF * out, step * tabs.len() as f32 - BETWEEN + RAIL_AIR * 2.0 + 2.0);

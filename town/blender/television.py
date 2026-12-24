@@ -66,15 +66,15 @@ def television():
                 squares(['101', '111', '010'], {'1': '#f0565a'}, 0.013, (-0.34 + k * 0.055, 0.25, 0.016), FACING, glow=0.7)
         light((0.0, 0.0, 0.5), '#8fd8ea', 0.8)
     for y in (0.22, 0.04):
-        rod(0.066, 0.05, CREAM, (0.53, y, 0.32), turn=FACING, sides=28)
-        rod(0.045, 0.03, GOLD, (0.53, y, 0.355), turn=FACING, sides=24, rough=0.32)
+        rod(0.066, 0.05, CREAM, (0.475, y, 0.32), turn=FACING, sides=28)
+        rod(0.045, 0.03, GOLD, (0.475, y, 0.355), turn=FACING, sides=24, rough=0.32)
         for k in range(9):
             way = (k / 8 - 0.5) * 4.6
-            chip((0.006, 0.014, 0.004), INK, (0.53 + math.sin(way) * 0.085, y + math.cos(way) * 0.085, 0.312), spin(z=-way))
-        chip((0.012, 0.04, 0.01), INK, (0.53, y + 0.014, 0.372))
+            chip((0.006, 0.014, 0.004), INK, (0.475 + math.sin(way) * 0.085, y + math.cos(way) * 0.085, 0.312), spin(z=-way))
+        chip((0.012, 0.04, 0.01), INK, (0.475, y + 0.014, 0.372))
     for k in range(5):
-        box((0.13, 0.014, 0.02), '#5d9c83', (0.53, -0.1 - k * 0.036, 0.312), round=0.005, steps=2)
-    ball(0.013, '#ff8a6a', (0.53, -0.31, 0.315), sides=10, glow=1.0)
+        box((0.13, 0.014, 0.02), '#5d9c83', (0.475, -0.1 - k * 0.036, 0.312), round=0.005, steps=2)
+    ball(0.013, '#ff8a6a', (0.475, -0.31, 0.315), sides=10, glow=1.0)
     lathe([(0.13, 0), (0.12, 0.03), (0.07, 0.06)], INK, (0, 0.52, 0), round=0.012)
     for x in (-1, 1):
         pipe([(x * 0.03, 0.56, 0), (x * 0.2, 0.84, -0.015)], 0.014, METAL, 0.32, sharp=True)
@@ -103,7 +103,7 @@ def cupboard():
         box((0.05, 0.42, 0.7), WOOD, (x, 0.41, 0), round=0.012)
     box((2.1, 0.4, 0.03), WOOD_DARK, (0, 0.41, -0.33), round=0.005)
     # Left: a door. Right: games side by side. In the middle: what plays them.
-    box((0.62, 0.36, 0.03), '#bd754a', (-0.715, 0.41, 0.33), round=0.012)
+    box((0.665, 0.39, 0.03), '#bd754a', (-0.715, 0.41, 0.33), round=0.012)
     box((0.5, 0.25, 0.012), '#c98455', (-0.715, 0.41, 0.346), round=0.005, steps=1)
     ball(0.026, GOLD, (-0.49, 0.41, 0.362), rough=0.35)
     colours = [RED, TEAL, GOLD, PLUM, '#5a8fb0', '#e58f5a', LEAF_DARK, INK, PINK, MINT]
@@ -114,7 +114,7 @@ def cupboard():
         box((wide * 0.9, high, 0.34), colours[k % 10], (x + wide / 2, 0.22 + high / 2, 0.08), round=0.005, steps=1, turn=spin(z=-0.12) if k == 10 else None)
         chip((wide * 0.5, high * 0.45, 0.004), CREAM, (x + wide / 2, 0.24 + high / 2, 0.252)) if k != 10 else None
         x += wide
-    with place((0, 0.22, 0.12)):
+    with place((0, 0.208, 0.12)):
         box((0.5, 0.1, 0.36), '#d8cfdf', (0, 0.06, 0), round=0.022)
         box((0.5, 0.03, 0.36), '#8b7fa0', (0, 0.025, 0), round=0.01)
         box((0.24, 0.02, 0.06), '#5a5168', (0, 0.112, -0.03), round=0.006)
@@ -171,7 +171,7 @@ def build():
     rug()
     with place((0.05, 0, -0.98)):
         cupboard()
-    with place((0.05, 1.19, -0.97)):
+    with place((0.05, 1.177, -0.97)):
         television()
     controller((0.4, 0.13, 0.66), 0.45, CREAM, [(0.11, 0.29, -0.66), (0.14, 0.08, -0.35), (0.55, 0.07, -0.1), (0.75, 0.075, 0.2)])
     controller((-0.16, 0.13, 0.42), -0.35, '#8fd0b4', [(-0.01, 0.29, -0.66), (-0.05, 0.08, -0.4), (-0.3, 0.07, -0.2), (-0.2, 0.075, 0.1)])
@@ -187,7 +187,7 @@ def build():
             for bit in range(3):
                 ball(0.024, '#fff3cf' if (k + bit) % 4 else '#f6d98a', (math.cos(k * 2.4) * far + math.cos(bit * 2.1 + k) * 0.014, 0.155 - k * 0.0018 + 0.01 * (bit == 0), math.sin(k * 2.4) * far + math.sin(bit * 2.1 + k) * 0.014), sides=8)
     for x, z in ((0.74, 1.17), (1.24, 0.76)):
-        ball(0.026, '#fff3cf', (x, 0.075, z), sides=8)
+        ball(0.026, '#fff3cf', (x, 0.062, z), sides=8)
     # Something to drink, and games that are still out.
     with place((1.18, 0.05, 0.5), spin(y=0.6)):
         lathe([(0.055, 0), (0.065, 0.015), (0.065, 0.2), (0.052, 0.222), (0.052, 0.228), (0.046, 0.222)], '#e58f5a', sides=28, rough=0.28)
@@ -201,4 +201,4 @@ def build():
     with place((-0.93, 0.66, -0.86), spin(y=0.5)):
         for k, colour in enumerate(('#5a8fb0', '#e58f5a', PLUM_DARK)):
             box((0.26, 0.045, 0.2), colour, (0, 0.024 + k * 0.047, 0), round=0.006, steps=1, turn=spin(y=(0.1, -0.15, 0.2)[k]))
-    bulbs([(-1.02, 0.6, -0.57), (-0.36, 0.6, -0.57), (0.36, 0.6, -0.57), (1.12, 0.6, -0.57)], ['#ffd98a', '#f0a0c0', '#9fe0d0'], sag=0.05, each=0.12, r=0.017)
+    bulbs([(-1.02, 0.615, -0.604), (-0.36, 0.615, -0.604), (0.36, 0.615, -0.604), (1.12, 0.615, -0.604)], ['#ffd98a', '#f0a0c0', '#9fe0d0'], sag=0.05, each=0.12, r=0.017)

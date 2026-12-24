@@ -16,7 +16,7 @@ use gpui::{App, AsyncWindowContext, Entity, Keystroke, ScrollDelta, ScrollEvent,
 
 use crate::brain;
 use crate::board::{Cut, Look, Print, Side, Source, Spot, Style, What};
-use crate::desk::{Desk, GAME, SoundSpot};
+use crate::desk::{Desk, Falls, GAME, SoundSpot};
 use crate::desk::town::Part;
 #[cfg(feature = "pictures")]
 use crate::drops::by_hand::{self, Step};
@@ -492,8 +492,8 @@ impl Check<'_> {
         }
         self.elsewhere("minimize").await?;
         self.wait(300).await;
+        // It stays that way: after filling the screen, coming back would take the keyboard. `--check-town` has it come back.
         self.tell("minimize puts it away", play::is_minimized());
-        play::minimize(false);
         // Its copy of all that is for `--check-alone`.
         self.wait(900).await;
         let trouble = self.elsewhere("quit").await?;
@@ -700,11 +700,9 @@ impl Check<'_> {
             self.both(name).await?;
         }
         self.ask(|desk, cx| desk.show_shelf(2, cx))?;
-        self.ask(|desk, cx| desk.take_wallpaper("wall-meadow", cx))?;
-        self.wait(1200).await;
-        self.both("x8-wallpaper").await?;
-        self.ask(|desk, cx| desk.take_wallpaper("wall-dusk", cx))?;
-        self.now("the wallpaper can be changed without leaving 3D", |desk| desk.in_3d() && desk.is_arranging())?;
+        self.wait(900).await;
+        self.both("x8-weather-shelf").await?;
+        self.now("the weather can be picked while arranging", |desk| desk.in_3d() && desk.is_arranging())?;
         self.keys("escape escape")?;
         self.until("escape ends arranging", 3000, |desk| !desk.is_arranging() && desk.town.rests).await?;
         self.ask(|desk, cx| desk.change_town(cx, |stands| stands.hour = Some(16.0)))?;
@@ -723,6 +721,112 @@ impl Check<'_> {
         self.now("nothing else has moved", |desk| desk.town.stands == first)?;
         self.ask(|desk, _| desk.frames())?;
         self.paced("moving things")
+    }
+
+    // What falls and blows, by day and by night, and that it rests.
+    async fn town_weather(&mut self) -> anyhow::Result<()> {
+        let first = self.ask(|desk, _| desk.town.stands.clone())?;
+        self.ask(|desk, cx| desk.change_town(cx, |stands| stands.hour = Some(10.0)))?;
+        let edge = f32::from(self.cx.update(|window, _| window.viewport_size())?.height) - 2.0;
+        let [.., weather, wind] = self.ask(|desk, _| [0, 1, 2, 3, 4, 5].map(|nth| desk.dock_spot(nth)))?;
+        self.wait(1200).await;
+        self.both("y1-day").await?;
+        self.hold((weather.0, edge), 500).await;
+        self.hold(weather, 300).await;
+        self.both("y0-the-bar").await?;
+        for (name, falls) in [("y2-rain", Some(Falls::Rain)), ("y3-snow", Some(Falls::Snow)), ("y4-live", None)] {
+            self.hold((weather.0, edge), 500).await;
+            self.click_and_stay(weather).await;
+            self.now(&format!("a press on the weather goes to the next: {falls:?}"), |desk| desk.town.stands.weather == falls)?;
+            self.wait(1200).await;
+            self.both(name).await?;
+        }
+        self.now("live is what the forecast says", |desk| desk.town_falls() == crate::screens::weather::falls().unwrap_or(Falls::Clear))?;
+        self.hold((wind.0, edge), 500).await;
+        self.click_and_stay(wind).await;
+        self.now("the wind goes with it", |desk| desk.town.stands.wind && desk.town.stands.weather.is_none())?;
+        self.wait(1500).await;
+        self.both("y5-rain-and-wind").await?;
+        self.point((300.0, 200.0)).await;
+        play::order(Order::TellTown(r#"{"mouse":"away"}"#.into()));
+        self.wait(900).await;
+        self.ask(|desk, _| (desk.frames(), std::mem::take(&mut desk.town.paces)))?;
+        self.wait(3000).await;
+        let frames = self.ask(|desk, _| (desk.frames().0, desk.town.rests))?;
+        self.paced("rain and wind")?;
+        self.tell(&format!("while it rains the window itself drew {} times", frames.0), frames.0 < 5 && !frames.1);
+        self.ask(|desk, cx| desk.change_town(cx, |stands| (stands.weather, stands.wind, stands.hour) = (Some(Falls::Clear), true, Some(14.0))))?;
+        self.wait(2500).await;
+        self.both("y6-wind").await?;
+        self.ask(|desk, cx| desk.change_town(cx, |stands| (stands.weather, stands.wind, stands.hour) = (Some(Falls::Snow), false, Some(22.0))))?;
+        self.wait(2500).await;
+        self.both("y7-snow-at-night").await?;
+        self.ask(|desk, cx| desk.change_town(cx, |stands| stands.weather = Some(Falls::Clear)))?;
+        self.wait(2500).await;
+        self.both("y8-night").await?;
+        self.ask(|desk, cx| desk.change_town(cx, |stands| stands.weather = Some(Falls::Snow)))?;
+        self.ask(|desk, cx| desk.open(Screen::Weather, None, cx))?;
+        self.wait(900).await;
+        let pane = self.ask(|desk, _| desk.panes().first().map(|pane| pane.0))?.unwrap_or_default();
+        self.ask(|desk, cx| desk.expand(pane, cx))?;
+        self.until("under a pane that fills the window the snow rests", 3000, |desk| desk.town.rests).await?;
+        self.ask(|desk, cx| desk.close(pane, cx))?;
+        self.until("and it goes on after", 3000, |desk| !desk.town.rests).await?;
+        let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(crate::saves().join("town.json"))?)?;
+        self.tell("the weather is kept", kept["weather"] == "snow" && kept["wind"] == false);
+        self.ask(|desk, cx| desk.change_town(cx, |stands| (stands.weather, stands.wind, stands.hour) = (first.weather, first.wind, first.hour)))?;
+        self.until("clear again, it rests", 6000, |desk| desk.town.rests).await?;
+        self.now("nothing else has moved", |desk| desk.town.stands == first)
+    }
+
+    // Every part the mouse finds from there.
+    async fn all_named(&mut self) -> anyhow::Result<Vec<Part>> {
+        let size = self.cx.update(|window, _| window.viewport_size())?;
+        let (w, h) = (f32::from(size.width), f32::from(size.height));
+        let mut found = Vec::new();
+        for nth in 0..300 {
+            play::order(Order::Mouse(Mouse::Move, w * (0.12 + 0.76 * (nth % 20) as f32 / 20.0), h * (0.12 + 0.72 * (nth / 20) as f32 / 15.0)));
+            self.wait(24).await;
+            if let Some(part) = self.ask(|desk, _| desk.over_in_town())?
+                && !found.contains(&part)
+            {
+                found.push(part);
+            }
+        }
+        found.sort();
+        Ok(found)
+    }
+
+    // Right round, with a stop at each eighth.
+    async fn walls(&mut self) -> anyhow::Result<()> {
+        self.ask(|desk, cx| desk.change_town(cx, |stands| stands.hour = Some(10.0)))?;
+        let (left, right) = ([Part::Clock, Part::Moods], [Part::Calendar, Part::Weather]);
+        for nth in 0..=8 {
+            if nth > 0 {
+                play::order(Order::Mouse(Mouse::Press, 500.0, 200.0));
+                for step in 1..=20 {
+                    self.wait(12).await;
+                    play::order(Order::Mouse(Mouse::Drag, 500.0 - 5.236 * step as f32, 200.0));
+                }
+                // Held still, so it doesn't turn on by itself.
+                self.wait(140).await;
+                play::order(Order::Mouse(Mouse::Release, 395.28, 200.0));
+                self.wait(900).await;
+            }
+            self.both(&format!("v{nth}-round")).await?;
+            // From the front both walls are there, from the sides one, and from the back none.
+            let wanted = match nth {
+                0 | 8 => [true, true],
+                2 => [true, false],
+                4 => [false, false],
+                6 => [false, true],
+                _ => continue,
+            };
+            let found = self.all_named().await?;
+            let has = [left, right].map(|wall| wall.iter().any(|part| found.contains(part)));
+            self.tell(&format!("{} degrees round, what can be pressed on the walls: {has:?}", nth * 45), has == wanted);
+        }
+        self.ask(|desk, cx| desk.change_town(cx, |stands| stands.hour = None))
     }
 
     async fn town(&mut self) -> anyhow::Result<()> {
@@ -744,6 +848,11 @@ impl Check<'_> {
         self.wait(12_000).await;
         let frames = self.ask(|desk, _| (desk.frames().0, desk.town.rests))?;
         self.tell(&format!("left alone for ten seconds, the window drew {} times and the town rests", frames.0), frames.0 < 5 && frames.1);
+        self.town_weather().await?;
+        self.walls().await?;
+        self.ask(|desk, _| desk.frames())?;
+        self.wait(300).await;
+        self.paced("the weather and the walls")?;
         eprintln!("[test] turning");
 
         play::order(Order::Mouse(Mouse::Press, 610.0, 660.0));
@@ -1438,17 +1547,32 @@ impl Check<'_> {
         let size = self.cx.update(|window, _| window.viewport_size())?;
         let (w, h) = (f32::from(size.width), f32::from(size.height));
         let [apps, book] = self.ask(|desk, _| [desk.dock_spot(0), desk.dock_spot(1)])?;
-        self.now("the row is out on Home", Desk::dock_is_out)?;
-        self.picture("d1-the-row")?;
+        self.point((w / 2.0, 300.0)).await;
+        self.now("on Home the bar at the bottom is away", Desk::dock_is_away)?;
+        self.picture("d0-away")?;
+        self.hold((w / 2.0, h - 2.0), 60).await;
+        self.picture("d1-coming")?;
+        self.hold((w / 2.0, h - 2.0), 400).await;
+        self.now("the bottom edge brings it", Desk::dock_is_out)?;
         self.hold(book, 240).await;
         self.picture("d2-under-the-mouse")?;
         self.click_and_stay(book).await;
         self.now("Notebook in it opens the notebook", |desk| desk.panes().iter().map(|(_, screen, _)| *screen).eq([Some(Screen::Notebook)]))?;
-        self.now("the row stays while the mouse is on it", Desk::dock_is_out)?;
+        self.now("it stays while the mouse is on it", Desk::dock_is_out)?;
         self.picture("d3-over-a-pane")?;
         self.point((w / 2.0, 300.0)).await;
-        self.until("and goes when that leaves", 600, Desk::dock_is_away).await?;
-        self.hold((60.0, h - 2.0), 240).await;
+        self.until("and goes when that leaves", 900, Desk::dock_is_away).await?;
+        self.hold((60.0, h - 2.0), 80).await;
+        self.point((w / 2.0, 300.0)).await;
+        self.until("left halfway it goes back", 900, Desk::dock_is_away).await?;
+        play::order(Order::Mouse(Mouse::Press, w / 2.0, 300.0));
+        play::order(Order::Mouse(Mouse::Drag, w / 2.0, h - 2.0));
+        self.wait(300).await;
+        self.now("something dragged there doesn't call it", Desk::dock_is_away)?;
+        play::order(Order::Mouse(Mouse::Drag, w / 2.0, 300.0));
+        play::order(Order::Mouse(Mouse::Release, w / 2.0, 300.0));
+        self.wait(200).await;
+        self.hold((60.0, h - 2.0), 500).await;
         self.now("the bottom edge brings it back", Desk::dock_is_out)?;
         self.click_and_stay(book).await;
         self.now("the one that is open isn't opened twice", |desk| desk.panes().len() == 1)?;
@@ -1459,11 +1583,19 @@ impl Check<'_> {
         self.point((w / 2.0, 300.0)).await;
         self.wait(400).await;
         self.keys("alt-w alt-w")?;
-        self.until("it is back on Home", 1000, |desk| desk.is_at_home() && desk.dock_is_out()).await?;
+        self.until("it is back on Home", 1000, |desk| desk.is_at_home() && desk.dock_is_away()).await?;
+        self.keys("alt-m")?;
+        self.until("its key brings it", 900, Desk::dock_is_out).await?;
+        self.wait(700).await;
+        self.now("and it stays, wherever the mouse is", Desk::dock_is_out)?;
+        self.keys("escape")?;
+        self.until("escape puts it away", 900, Desk::dock_is_away).await?;
         self.ask(|desk, cx| desk.arrange_home(true, cx))?;
-        self.until("while arranging it makes room", 600, Desk::dock_is_away).await?;
+        self.hold((w / 2.0, h - 2.0), 400).await;
+        self.now("while arranging it leaves that place to the tools", Desk::dock_is_away)?;
+        self.point((w / 2.0, 300.0)).await;
         self.ask(|desk, cx| desk.arrange_home(false, cx))?;
-        self.until("and comes back after", 600, Desk::dock_is_out).await?;
+        self.wait(500).await;
         Ok(())
     }
 

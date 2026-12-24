@@ -42,8 +42,8 @@ def full_jar(at, colour, share, mood, way):
         pipe([(0.02, TALL + 0.005, 0.13), (0.055, TALL - 0.05, 0.165), (0.05, TALL - 0.1, 0.19)], 0.007, '#b98d56', 0.9, around=1)
         # Its label, with a face.
         with place((0, 0.17, 0)):
-            sheet(lambda u, v: (math.sin((u - 0.5) * 1.05) * (JAR + 0.009), (v - 0.5) * 0.17, math.cos((u - 0.5) * 1.05) * (JAR + 0.009)), 10, 1, PAPER, thick=0.006)
-            out = JAR + 0.016
+            sheet(lambda u, v: (math.sin((u - 0.5) * 1.05) * (JAR + 0.004), (v - 0.5) * 0.17, math.cos((u - 0.5) * 1.05) * (JAR + 0.004)), 10, 1, PAPER, thick=0.006)
+            out = JAR + 0.011
             for x in (-0.034, 0.034):
                 ball(0.0125, INK, (x, 0.022, out * 0.985), sides=10)
             pipe([(x, -0.022 + mood * (x * x * 21 - 0.014), out * (1 - x * x * 11)) for x in (-0.036, -0.02, 0, 0.02, 0.036)], 0.0065, INK, steps=3, around=1)
@@ -70,7 +70,9 @@ def owl():
     blob([((0, 0.105, 0.052), 0.092, (0.85, 1.05, 0.75))], light, fine=0.013, soft=3)
     for row in range(3):
         for k in range(3 - row % 2):
-            pipe([((k - (2 - row % 2) / 2) * 0.05 - 0.013, 0.145 - row * 0.034, 0.121 - row * 0.002), ((k - (2 - row % 2) / 2) * 0.05, 0.134 - row * 0.034, 0.126 - row * 0.002), ((k - (2 - row % 2) / 2) * 0.05 + 0.013, 0.145 - row * 0.034, 0.121 - row * 0.002)], 0.0045, '#b98d68', steps=2, around=0)
+            middle, y = (k - (2 - row % 2) / 2) * 0.05, 0.145 - row * 0.034
+            # On its breast, which is round.
+            pipe([(x, high, 0.049 + 0.069 * math.sqrt(max(0, 1 - (x / 0.0782) ** 2 - ((high - 0.105) / 0.0966) ** 2))) for x, high in ((middle - 0.013, y), (middle, y - 0.011), (middle + 0.013, y))], 0.0055, '#b98d68', steps=2, around=0)
     for x in (-1, 1):
         rod(0.049, 0.016, light, (x * 0.047, 0.255, 0.09), turn=spin(x=math.pi / 2, y=x * 0.22), sides=22, round=0.006)
         ball(0.026, INK, (x * 0.047, 0.255, 0.098), sides=14, rough=0.2)
@@ -84,10 +86,13 @@ def owl():
 
 
 def build():
-    bulbs([(-0.82, UPPER - 0.09, 0.27), (0.0, UPPER - 0.09, 0.27), (0.82, UPPER - 0.09, 0.27)], ['#ffd98a'], sag=0.05, each=0.12, r=0.016)
+    bulbs([(-0.82, UPPER - 0.073, 0.27), (0.0, UPPER - 0.073, 0.27), (0.82, UPPER - 0.073, 0.27)], ['#ffd98a'], sag=0.05, each=0.12, r=0.016)
     light((0, UPPER - 0.2, 0.55), '#ffcf8a', 0.7)
     board(UPPER, 1.66)
     board(LOWER, 1.66)
+    # Two irons that hold both.
+    for x in (-1, 1):
+        box((0.05, 1.16, 0.025), INK, (x * 1.66 * 0.36, -0.45, -0.165), round=0.01, steps=2)
     for x, y, z, colour, share, mood, way in JARS:
         full_jar((x, y, z), colour, share, mood, way)
     # A plant that hangs down at the side.

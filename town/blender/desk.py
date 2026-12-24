@@ -29,8 +29,10 @@ def computer():
         chip((0.1, 0.006, 0.008), '#b3a283', (-0.2, 0.06 + k * 0.016, 0.251))
     with place((0.34, 0.7, 0.176)):
         flower((0, 0, 0), 0.04, '#f0a49a', turn=FACING)
-    # Leads that go down behind.
-    pipe([(0.2, 0.08, -0.36), (0.3, 0.03, -0.45), (0.45, -0.1, -0.47), (0.5, -0.6, -0.42)], 0.014, INK)
+    # Its lead goes down behind, over the floor and into the socket at the back of the drawers.
+    pipe([(0.2, 0.08, -0.36), (0.3, 0.03, -0.45), (0.42, -0.1, -0.47), (0.46, -0.6, -0.45), (0.52, -1.0, -0.45), (0.74, -1.015, -0.42), (0.9, -0.93, -0.41), (0.9, -0.86, -0.38)], 0.014, INK)
+    box((0.12, 0.14, 0.03), SHELL, (0.9, -0.84, -0.325), round=0.012, steps=2)
+    box((0.05, 0.05, 0.06), INK, (0.9, -0.85, -0.36), round=0.01, steps=2)
 
 
 def keyboard():
@@ -141,7 +143,7 @@ def build():
         chip((0.004, 0.012, 0.045), '#9c8c70', (0, 0.05, -0.035), spin(x=-0.25))
         chip((0.012, 0.012, 0.02), RED, (0, 0.056, -0.025), spin(x=-0.2))
     pipe([(0.32, 1.1, -0.6), (0.36, 1.095, -0.75), (0.24, 1.095, -0.92), (0.05, 1.1, -1.12)], 0.008, INK, around=1)
-    with place((0.36, 1.08, -0.98), spin(y=0.7), 1.15):
+    with place((0.36, 1.064, -0.98), spin(y=0.7), 1.15):
         duck()
     with place((1.02, 1.08, -1.14), spin(y=0.85), 1.05):
         lamp()
@@ -188,7 +190,7 @@ def build():
             way = k / 12 * math.tau
             pipe([(math.cos(way) * 0.167, 0.03, math.sin(way) * 0.167), (math.cos(way) * 0.211, 0.39, math.sin(way) * 0.211)], 0.007, '#7dafcc', steps=1, around=0)
         for k in range(4):
-            paper = ball(0.085, '#fffaf0', (math.cos(k * 1.7) * 0.08, 0.38 + 0.03 * (k % 2), math.sin(k * 1.7) * 0.08), sides=12)
+            paper = ball(0.085, '#fffaf0', (math.cos(k * 1.7) * 0.125, 0.38 + 0.03 * (k % 2), math.sin(k * 1.7) * 0.125), sides=12)
             for point in paper.data.vertices:
                 point.co *= 0.95 + 0.42 * noise.noise(point.co * 20 + Vector((k * 3, 0, 0)))
     missed = ball(0.08, '#fffaf0', (-0.78, 0.1, 0.95), sides=12)

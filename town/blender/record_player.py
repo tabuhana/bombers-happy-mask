@@ -42,7 +42,7 @@ def cupboard():
         while x < left + 0.57:
             wide, high = random.uniform(0.026, 0.042), 0.5 + random.uniform(-0.03, 0.012)
             colour = random.choice(SLEEVES)
-            box((wide * 0.86, high, 0.8), colour, (x + wide / 2, 0.285 + high / 2, 0.03 + random.uniform(-0.03, 0.05)), round=0.004, steps=1)
+            box((wide * 0.86, high, 0.8), colour, (x + wide / 2, 0.274 + high / 2, 0.03 + random.uniform(-0.03, 0.05)), round=0.004, steps=1)
             x += wide
 
 
@@ -103,7 +103,7 @@ def frog():
     for x in (-1, 1):
         # Eyes shut: it listens.
         pipe([(x * 0.06 - 0.022, 0.29, 0.073), (x * 0.06, 0.279, 0.08), (x * 0.06 + 0.022, 0.29, 0.073)], 0.0065, INK, steps=4, around=1)
-        rod(0.017, 0.005, '#f2a58e', (x * 0.09, 0.215, 0.113), turn=spin(y=x * 0.45) @ FACING, round=0, sides=12)
+        rod(0.017, 0.005, '#f2a58e', (x * 0.088, 0.215, 0.092), turn=spin(y=x * 0.75) @ FACING, round=0, sides=12)
         pipe([(x * 0.08, 0.13, 0.07), (x * 0.1, 0.07, 0.12), (x * 0.075, 0.015, 0.13)], 0.018, green, 0.5, around=2)
         for toe in (-1, 0, 1):
             ball(0.0145, green, (x * 0.075 + toe * 0.022, 0.01, 0.15), sides=8, rough=0.5)
@@ -190,9 +190,9 @@ def build():
         sleeve((0, 0.012, 0), spin(x=-math.pi / 2), 2)
         # A record that is halfway out of it.
         lathe([(0.28, 0), (0.28, 0.008), (0.1, 0.01)], '#201d27', (-0.2, 0.004, 0.03), sides=56, rough=0.28, round=0.002, steps=1)
-    tape((-0.32, 0.055, 0.86), spin(y=0.5), '#5a8fb0')
-    tape((-0.55, 0.055, 1.05), spin(y=-0.25), RED)
-    tape((-0.5, 0.083, 1.0), spin(y=0.2), '#efe0c4')
+    tape((-0.32, 0.048, 0.86), spin(y=0.5), '#5a8fb0')
+    tape((-0.55, 0.048, 1.05), spin(y=-0.25), RED)
+    tape((-0.5, 0.077, 1.0), spin(y=0.2), '#efe0c4')
     # Notes that float up from the record.
     for x, y, z, way, colour in ((-0.72, 1.55, -0.72, 0.6, TEAL), (-0.42, 1.78, -0.86, 0.9, RED)):
         with place((x, y, z), spin(y=way, z=-0.12)):

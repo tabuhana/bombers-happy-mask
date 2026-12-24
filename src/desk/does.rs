@@ -158,7 +158,10 @@ impl Desk {
                     return no(if what.id == "redo" { "There is nothing to redo" } else { "There is nothing to undo" });
                 }
             }
-            "minimize" => self.with_window(cx, |window| window.minimize_window()),
+            "minimize" => self.with_window(cx, |window| {
+                let done = crate::handle_of(window).map(play::put_away);
+                done.unwrap_or_else(|error| eprintln!("{error}"));
+            }),
             "maximize" => self.with_window(cx, |window| {
                 let done = crate::handle_of(window).map(play::fill_screen);
                 done.unwrap_or_else(|error| eprintln!("{error}"));

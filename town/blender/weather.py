@@ -67,7 +67,9 @@ def geranium(at, colour, size):
         pipe([(x, y + 0.16 * size, z), tip], 0.007, LEAF_DARK, around=1, steps=2)
         for j in range(8):
             out = 0.04 * math.sqrt(j) * size
-            flower((tip[0] + math.cos(j * 2.4) * out, tip[1] + 0.02 - out * 0.4, tip[2] + math.sin(j * 2.4) * out), 0.045 * size, colour if j % 3 else mix(colour, '#ffffff', 0.3), petals=5, turn=spin(x=0.75 + 0.5 * math.sin(j * 2.4), z=-0.6 * math.cos(j * 2.4)))
+            head = (tip[0] + math.cos(j * 2.4) * out, tip[1] + 0.02 - out * 0.4, tip[2] + math.sin(j * 2.4) * out)
+            pipe([(tip[0], tip[1] - 0.05 * size, tip[2]), head], 0.0045, LEAF_DARK, around=0, steps=1, sharp=True)
+            flower(head, 0.045 * size, colour if j % 3 else mix(colour, '#ffffff', 0.3), petals=5, turn=spin(x=0.75 + 0.5 * math.sin(j * 2.4), z=-0.6 * math.cos(j * 2.4)))
 
 
 def build():

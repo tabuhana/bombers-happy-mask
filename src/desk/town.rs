@@ -1,23 +1,22 @@
 // Home in 3D. Its page draws in a web view under the window. Here is what it is told, and what lies over it.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
     AnyElement, Context, CursorStyle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
-    Div, ObjectFit, RenderImage, ScrollEvent, Stateful, StatefulInteractiveElement, Styled, StyledImage, div, img, prelude::FluentBuilder, px, rgba,
+    Div, ObjectFit, ScrollEvent, Stateful, StatefulInteractiveElement, Styled, StyledImage, div, img, prelude::FluentBuilder, px, rgba,
 };
 use bombers_shared::Do;
 use serde::Deserialize;
 
 use super::home::TILE;
 use super::stands::{Look, Stands, looks};
-use super::{BAR_SLIDES, Desk, Fade, Hand, MARKER_MOVES, Stage, UNDER_BAR, View, inside};
+use super::{BAR_SLIDES, Desk, Falls, Fade, Hand, MARKER_MOVES, Stage, UNDER_BAR, View, inside};
 pub use super::stands::Part;
 use crate::look::*;
 use crate::play::{self, Mouse, Order};
-use crate::screens::Screen;
+use crate::screens::{Screen, weather};
 use crate::tree::Rect;
 
 // How much of the width stays the town's while panes are open beside it.
@@ -25,6 +24,10 @@ const BESIDE: f32 = 0.44;
 const UNDOS: usize = 100;
 // Times to pick without dragging the sun there. The first is the time it is.
 const TIMES: [(&str, Option<f32>); 5] = [("Live", None), ("Morning", Some(7.5)), ("Noon", Some(12.0)), ("Evening", Some(17.5)), ("Night", Some(22.0))];
+
+// The weather to pick, in the order a press on it in the bar goes through. The last is what the forecast says.
+const SKIES: [(&str, &str, Option<Falls>); 4] =
+    [("sun", "Clear", Some(Falls::Clear)), ("rain", "Rain", Some(Falls::Rain)), ("snow", "Snow", Some(Falls::Snow)), ("cloud", "Live", None)];
 
 enum Opens {
     Screen(Screen),
@@ -71,8 +74,8 @@ enum Says {
     // It waits to hear where everything stands.
     Hello,
     Drew,
-    // What is under the mouse, and the middle of its lower side. The sun says what time it is.
-    Over { part: Option<Part>, x: f32, y: f32, #[serde(default)] words: Option<String> },
+    // What is under the mouse, and the middle of its lower side.
+    Over { part: Option<Part>, x: f32, y: f32 },
     // Something was moved, or another hour picked.
     Stands(Stands),
     Open { part: Part, x: f32, y: f32, w: f32, h: f32 },
@@ -86,12 +89,11 @@ struct Told {
     // What the rail takes on the left, and where the panes begin.
     left: f32,
     free: f32,
-    // What the row at the bottom takes.
-    under: f32,
     arranging: bool,
     // Nothing of it can be seen.
     covered: bool,
-    ground: String,
+    falls: Falls,
+    wind: bool,
 }
 
 pub struct Town {
@@ -102,8 +104,7 @@ pub struct Town {
     pub(super) board: Fade,
     asked: bool,
     drew: bool,
-    // With the words for it, if it isn't just its name.
-    over: Option<(Part, (f32, f32), Option<String>)>,
+    over: Option<(Part, (f32, f32))>,
     file: PathBuf,
     looks: Vec<Look>,
     pub stands: Stands,
@@ -111,7 +112,6 @@ pub struct Town {
     after: Vec<Stands>,
     name: Fade,
     told: Option<Told>,
-    ground: Option<(Arc<RenderImage>, String)>,
     pub rests: bool,
     pub paces: Vec<String>,
 }
@@ -133,7 +133,6 @@ impl Town {
             over: None,
             name: Fade::still(false, MARKER_MOVES),
             told: None,
-            ground: None,
             rests: false,
             paces: Vec::new(),
         }
@@ -166,11 +165,11 @@ impl Town {
         (!self.before.is_empty(), !self.after.is_empty())
     }
 
-    // Whether there was a step to take. The time isn't one.
+    // Whether there was a step to take. The time and the weather aren't one.
     pub(super) fn step(&mut self, forward: bool) -> bool {
         let Some(stands) = (if forward { self.after.pop() } else { self.before.pop() }) else { return false };
-        let hour = self.stands.hour;
-        let was = std::mem::replace(&mut self.stands, Stands { hour, ..stands });
+        let Stands { hour, weather, wind, .. } = self.stands;
+        let was = std::mem::replace(&mut self.stands, Stands { hour, weather, wind, ..stands });
         if forward { self.before.push(was) } else { self.after.push(was) }
         self.save();
         self.tell_stands();
@@ -240,31 +239,40 @@ impl Desk {
         let told = Told {
             left: if self.is_arranging() { self.rail_takes() } else { 0.0 },
             arranging: self.is_arranging(),
-            under: self.dock_takes(),
             free: if panes { self.all().x } else { self.space.0 },
             covered: panes && self.expanded.is_some() && settled,
-            ground: self.ground(),
+            // Without a forecast it stays clear, and says so.
+            falls: self.town.stands.weather.or_else(weather::falls).unwrap_or(Falls::Clear),
+            wind: self.town.stands.wind,
         };
         if self.town.told.as_ref() != Some(&told) {
             let words = serde_json::json!({
-                "left": told.left, "free": told.free, "under": told.under, "covered": told.covered, "ground": told.ground, "arranging": told.arranging,
+                "left": told.left, "free": told.free, "covered": told.covered, "arranging": told.arranging, "falls": told.falls, "wind": told.wind,
             });
             play::order(Order::TellTown(words.to_string()));
             self.town.told = Some(told);
         }
     }
 
-    // The town stands in the wallpaper's own colour, quiet enough for what is on it.
-    fn ground(&mut self) -> String {
-        let wall = &self.home.ready.wall;
-        if let Some((known, ground)) = &self.town.ground
-            && Arc::ptr_eq(known, wall)
-        {
-            return ground.clone();
+    // Its sign and its name, for the bar.
+    pub(super) fn weather_says(&self) -> (&'static str, String) {
+        let named = |falls: Option<Falls>| SKIES.iter().find(|(.., one)| *one == falls).map_or(("cloud", "Live"), |(sign, name, _)| (*sign, *name));
+        if self.town.stands.weather.is_some() {
+            let (sign, name) = named(self.town.stands.weather);
+            return (sign, name.into());
         }
-        let ground = ground_of(wall.as_bytes(0).unwrap_or_default());
-        self.town.ground = Some((wall.clone(), ground.clone()));
-        ground
+        match weather::falls() {
+            Some(falls) => {
+                let (sign, name) = named(Some(falls));
+                (sign, format!("{name} · Live"))
+            }
+            None => ("cloud", "No forecast".into()),
+        }
+    }
+
+    pub(super) fn next_weather(&mut self, cx: &mut Context<Self>) {
+        let is = SKIES.iter().position(|(.., falls)| *falls == self.town.stands.weather).unwrap_or_default();
+        self.change_town(cx, |stands| stands.weather = SKIES[(is + 1) % SKIES.len()].2);
     }
 
     pub(super) fn hear_town(&mut self, words: &str, cx: &mut Context<Self>) {
@@ -275,9 +283,13 @@ impl Desk {
         match says {
             Says::Hello => return self.town.tell_stands(),
             Says::Drew => self.town.drew = true,
-            Says::Stands(stands) => self.town.keep(stands),
-            Says::Over { part: Some(part), x, y, words } => {
-                self.town.over = Some((part, (x, y), words));
+            // The page knows nothing of the weather but what it is told.
+            Says::Stands(stands) => {
+                let Stands { weather, wind, .. } = self.town.stands;
+                self.town.keep(Stands { weather, wind, ..stands });
+            }
+            Says::Over { part: Some(part), x, y } => {
+                self.town.over = Some((part, (x, y)));
                 self.town.name.go(true);
             }
             // Its name fades where it was.
@@ -321,8 +333,8 @@ impl Desk {
         let arranging = self.is_arranging();
         let cursor = match (&self.hand, on) {
             (Some(Hand::Town), _) => CursorStyle::ClosedHand,
-            (_, Some((part, ..))) if arranging || *part == Part::Sun => CursorStyle::OpenHand,
-            (_, Some((part, ..))) if !matches!(part.opens(), Opens::Nothing) => CursorStyle::PointingHand,
+            (_, Some((part, _))) if arranging || *part == Part::Sun => CursorStyle::OpenHand,
+            (_, Some((part, _))) if !matches!(part.opens(), Opens::Nothing) => CursorStyle::PointingHand,
             _ => CursorStyle::Arrow,
         };
         div()
@@ -346,7 +358,8 @@ impl Desk {
                     play::order(Order::TellTown(r#"{"mouse":"away"}"#.into()));
                 }
             }))
-            .children(self.town.over.as_ref().filter(|_| self.town.name.now() > 0.0).map(|(part, at, words)| {
+            // The sun has its hour under it already.
+            .children(self.town.over.as_ref().filter(|(part, _)| self.town.name.now() > 0.0 && *part != Part::Sun).map(|(part, at)| {
                 // A box as wide as any name, so it stays under the middle of what it names.
                 div()
                     .absolute()
@@ -364,7 +377,7 @@ impl Desk {
                             .h(px(30.0))
                             .px(em(0.9))
                             .text_color(colours().ink)
-                            .child(strong(words.clone().unwrap_or_else(|| part.name().into()), 0.86)),
+                            .child(strong(part.name(), 0.86)),
                     )
             }))
             .children((self.in_3d() && self.rail_shows()).then(|| {
@@ -411,14 +424,37 @@ impl Desk {
         div().flex().flex_wrap().w(px(TILE * 2.0 + 8.0)).gap(px(8.0)).children(times)
     }
 
+    pub(super) fn shelf_weather(&self, cx: &mut Context<Self>) -> Div {
+        let is = self.town.stands.weather;
+        let key = |nth: usize, sign: &'static str, name: &'static str, is_on: bool| {
+            choice(("weather", nth), is_on).flex_row().gap(em(0.6)).h(px(44.0)).child(icon(sign, 1.3, colours().ink)).child(strong(name, 0.86))
+        };
+        let skies = SKIES.into_iter().enumerate().map(|(nth, (sign, name, falls))| {
+            // Without a forecast there is nothing to be live.
+            let name = if falls.is_none() && weather::falls().is_none() { "No forecast" } else { name };
+            key(nth, sign, name, falls == is).on_click(cx.listener(move |desk, _, _, cx| desk.change_town(cx, |stands| stands.weather = falls)))
+        });
+        let skies: Vec<_> = skies.collect();
+        // It goes with any of them, so it stands on its own.
+        let wind = key(SKIES.len(), "wind", "Wind", self.town.stands.wind)
+            .w_full()
+            .mt(px(10.0))
+            .on_click(cx.listener(|desk, _, _, cx| desk.change_town(cx, |stands| stands.wind = !stands.wind)));
+        div().flex().flex_wrap().w(px(TILE * 2.0 + 8.0)).gap(px(8.0)).children(skies).child(wind)
+    }
+
     // What is under the mouse, for the self-check.
     pub fn over_in_town(&self) -> Option<Part> {
-        self.town.over.as_ref().filter(|_| self.town.name.on).map(|(part, ..)| *part)
+        self.town.over.as_ref().filter(|_| self.town.name.on).map(|(part, _)| *part)
+    }
+
+    pub fn town_falls(&self) -> Falls {
+        self.town.told.as_ref().map_or(Falls::Clear, |told| told.falls)
     }
 
     // The middle of its lower side.
     pub fn named_at(&self) -> (f32, f32) {
-        self.town.over.as_ref().map_or((0.0, 0.0), |(_, at, _)| *at)
+        self.town.over.as_ref().map_or((0.0, 0.0), |(_, at)| *at)
     }
 
     pub fn town_is_there(&self) -> bool {
@@ -461,37 +497,9 @@ fn choice(id: (&'static str, usize), is_on: bool) -> Stateful<Div> {
         .hover(|choice| choice.bg(colours().on))
 }
 
-// The middle of all its colours, made neither bright nor loud.
-fn ground_of(blue_first: &[u8]) -> String {
-    let mut sum = [0.0f32; 3];
-    let every = blue_first.chunks_exact(4).step_by(97);
-    let many = every.len().max(1) as f32;
-    for dot in every {
-        for (sum, part) in sum.iter_mut().zip([dot[2], dot[1], dot[0]]) {
-            *sum += f32::from(part) / 255.0 / many;
-        }
-    }
-    let [red, green, blue] = sum;
-    let mut colour = gpui::Hsla::from(gpui::Rgba { r: red, g: green, b: blue, a: 1.0 });
-    colour.l = colour.l.clamp(0.34, 0.5);
-    colour.s = colour.s.clamp(0.0, 0.26);
-    let colour = gpui::Rgba::from(colour);
-    let [red, green, blue] = [colour.r, colour.g, colour.b].map(|part| (part * 255.0).round() as u8);
-    format!("#{red:02x}{green:02x}{blue:02x}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_ground_is_quiet() {
-        assert_eq!(ground_of(&[]), "#575757");
-        let bright_blue: Vec<u8> = [255, 40, 0, 255].repeat(500);
-        let ground = ground_of(&bright_blue);
-        let part = |at: usize| i32::from_str_radix(&ground[at..at + 2], 16).unwrap();
-        assert!(part(5) > part(1) && part(5) - part(1) < 80, "{ground}");
-    }
 
     #[test]
     fn it_understands_the_page() {

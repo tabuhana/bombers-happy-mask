@@ -6,7 +6,7 @@ mod food;
 mod moods;
 mod notebook;
 mod notes;
-mod weather;
+pub mod weather;
 
 use serde::{Deserialize, Serialize};
 

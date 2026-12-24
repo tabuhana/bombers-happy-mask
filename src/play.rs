@@ -17,6 +17,7 @@ use webview2_com::{
     NewWindowRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{STGM_CREATE, STGM_READWRITE};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -321,6 +322,9 @@ unsafe extern "system" fn hear_parent(
     _data: usize,
 ) -> LRESULT {
     let answer = unsafe { DefSubclassProc(hwnd, message, one, two) };
+    if crate::is_checking() {
+        stay_aside(hwnd, message, two);
+    }
     match message {
         WM_SIZE => {
             inside(|inside| inside.minimized = one.0 as u32 == SIZE_MINIMIZED);
@@ -448,7 +452,7 @@ fn follow(order: Order) -> webview2_com::Result<()> {
             let is_new = inside(|inside| inside.town.controller.is_none() && inside.town.wanted.is_none());
             show(Web::Town, on);
             if on && is_new == Some(true) {
-                inside(|inside| inside.town.wanted = Some(format!("https://{TOWN_ADDRESS}/page/index.html")));
+                inside(|inside| inside.town.wanted = Some(format!("https://{TOWN_ADDRESS}/room/index.html")));
                 make_view(Web::Town)?;
             }
         }
@@ -524,10 +528,11 @@ fn make_environment() -> webview2_com::Result<()> {
     let options = CoreWebView2EnvironmentOptions::default();
     unsafe {
         // The play key on the keyboard is Bombers' own to hand on.
-        options.set_additional_browser_arguments(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,HardwareMediaKeyHandling --autoplay-policy=no-user-gesture-required"
-                .into(),
-        );
+        // The self-check's window is on no screen, which must not stop its pages.
+        let unseen = if crate::is_checking() { ",CalculateNativeWinOcclusion" } else { "" };
+        options.set_additional_browser_arguments(format!(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,HardwareMediaKeyHandling{unseen} --autoplay-policy=no-user-gesture-required"
+        ));
         CreateCoreWebView2EnvironmentWithOptions(
             None,
             &HSTRING::from(saves.as_path()),
@@ -803,6 +808,66 @@ pub fn fill_screen(window: isize) {
     let window = HWND(window as *mut c_void);
     unsafe {
         let _ = ShowWindowAsync(window, if IsZoomed(window).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
+    }
+}
+
+pub fn put_away(window: isize) {
+    // Minimized the usual way, the self-check's would take the keyboard when it comes back.
+    let how = if crate::is_checking() { SW_SHOWMINNOACTIVE } else { SW_MINIMIZE };
+    let _ = unsafe { ShowWindowAsync(HWND(window as *mut c_void), how) };
+}
+
+// ---- the self-check's window ----
+
+// To the right of every screen.
+fn aside() -> i32 {
+    unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 3000 }
+}
+
+// The user may be at the PC, so nobody sees the self-check: no window on a screen, no key on the taskbar.
+pub fn show_aside(window: isize, size: (f32, f32)) -> anyhow::Result<()> {
+    let window = HWND(window as *mut c_void);
+    unsafe {
+        let extra = GetWindowLongPtrW(window, GWL_EXSTYLE) & !(WS_EX_APPWINDOW.0 as isize) | (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 as isize;
+        SetWindowLongPtrW(window, GWL_EXSTYLE, extra);
+        // Nor does it fly over them on its way to being minimized.
+        let on = BOOL::from(true);
+        DwmSetWindowAttribute(window, DWMWA_TRANSITIONS_FORCEDISABLED, (&raw const on).cast(), size_of_val(&on) as u32)?;
+        let quiet = SWP_NOZORDER | SWP_NOACTIVATE;
+        SetWindowPos(window, None, aside(), 100, 1000, 700, quiet | SWP_FRAMECHANGED)?;
+        // As big inside as the real one.
+        let (mut outer, mut inner) = (RECT::default(), RECT::default());
+        GetWindowRect(window, &mut outer)?;
+        GetClientRect(window, &mut inner)?;
+        let scale = GetDpiForWindow(window) as f32 / 96.0;
+        let [w, h] = [size.0, size.1].map(|long| (long * scale).round() as i32);
+        let (w, h) = (w + outer.right - outer.left - inner.right, h + outer.bottom - outer.top - inner.bottom);
+        SetWindowPos(window, None, aside(), 100, w, h, quiet)?;
+        anyhow::ensure!(MonitorFromWindow(window, MONITOR_DEFAULTTONULL).is_invalid(), "it would be on a screen");
+        let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+    }
+    Ok(())
+}
+
+// Whatever moves it, filling the screen included, it stays there. If not, the check ends.
+fn stay_aside(window: HWND, message: u32, two: LPARAM) {
+    match message {
+        WM_WINDOWPOSCHANGING => {
+            let goes = unsafe { &mut *(two.0 as *mut WINDOWPOS) };
+            // Nor does it ever take the keyboard.
+            goes.flags |= SWP_NOACTIVATE;
+            if !goes.flags.contains(SWP_NOMOVE) {
+                goes.x = aside();
+            }
+        }
+        WM_WINDOWPOSCHANGED => unsafe {
+            if IsWindowVisible(window).as_bool() && !MonitorFromWindow(window, MONITOR_DEFAULTTONULL).is_invalid() {
+                let _ = ShowWindow(window, SW_HIDE);
+                eprintln!("[test] FAILED: the self-check's window came onto a screen");
+                std::process::exit(1);
+            }
+        },
+        _ => {}
     }
 }
 

@@ -22,21 +22,23 @@ def stack(at, many, r=0.1, colour=COIN):
 
 
 def pig():
-    blob([((0, 0.47, 0), 0.43, (1.0, 0.9, 1.2)), ((0, 0.52, 0.42), 0.27, (1.02, 0.95, 0.8))], PIG, fine=0.03, soft=9, rough=0.32)
+    # Its legs grow out of it: one shape with the body, so nothing shows between them.
+    body = [((0, 0.47, 0), 0.43, (1.0, 0.9, 1.2)), ((0, 0.52, 0.42), 0.27, (1.02, 0.95, 0.8))]
+    legs = [((x * (0.235 - 0.02 * k), 0.07 + 0.065 * k, z * (1 - 0.05 * k)), 0.112 + 0.014 * k, (1, 1, 1)) for x in (-1, 1) for z in (-0.27, 0.27) for k in range(5)]
+    blob(body + legs, PIG, fine=0.022, soft=9, rough=0.32)
     for x in (-1, 1):
-        for z in (-0.28, 0.3):
-            lathe([(0.105, 0), (0.115, 0.02), (0.105, 0.2)], PIG, (x * 0.22, 0, z), sides=24, round=0.01, steps=2, rough=0.32)
-            lathe([(0.11, 0), (0.119, 0.018), (0.116, 0.055)], PIG_DARK, (x * 0.22, -0.002, z), sides=24, rough=0.32)
+        for z in (-0.27, 0.27):
+            lathe([(0.105, 0), (0.119, 0.018), (0.119, 0.062), (0.1, 0.075)], PIG_DARK, (x * 0.235, -0.002, z), sides=24, rough=0.32, round=0.008, steps=2)
         # Ears that fold over.
-        with place((x * 0.17, 0.76, 0.42), spin(x=0.45, z=-x * 0.35)):
+        with place((x * 0.165, 0.7, 0.42), spin(x=0.45, z=-x * 0.35)):
             sheet(lambda u, v: ((u - 0.5) * 0.24 * (1 - v ** 1.6) + x * 0.03 * v, 0.2 * v - 0.1 * v * v, 0.03 + 0.13 * v * v - 0.06 * (1 - (2 * u - 1) ** 2) * (1 - v)), 10, 10, PIG_DARK, thick=0.03, rough=0.32)
         ball(0.036, INK, (x * 0.125, 0.6, 0.605), squash=1.15, sides=16, rough=0.15)
         ball(0.0115, '#ffffff', (x * 0.125 + 0.013, 0.616, 0.638), sides=8)
-        rod(0.045, 0.01, '#ef8f8a', (x * 0.19, 0.5, 0.585), turn=spin(y=x * 0.62) @ FACING, round=0.004, sides=18, rough=0.4)
+        rod(0.045, 0.01, '#ef8f8a', (x * 0.186, 0.5, 0.569), turn=spin(y=x * 0.62) @ FACING, round=0.004, sides=18, rough=0.4)
     lathe([(0.118, 0), (0.128, 0.03), (0.12, 0.085), (0.1, 0.095)], '#f7bdb4', (0, 0.51, 0.59), turn=Matrix.Diagonal((1.15, 0.86, 1, 1)) @ FACING, sides=36, round=0.015, rough=0.32)
     for x in (-0.05, 0.05):
-        ball(0.021, '#b85f60', (x, 0.51, 0.68), squash=1.25, sides=12)
-    pipe([(-0.06, 0.375, 0.6), (0, 0.352, 0.612), (0.06, 0.375, 0.6)], 0.0095, '#b85f60', steps=5, around=2)
+        ball(0.021, '#b85f60', (x, 0.51, 0.676), squash=1.25, sides=12)
+    pipe([(-0.06, 0.375, 0.584), (0, 0.352, 0.58), (0.06, 0.375, 0.584)], 0.0095, '#b85f60', steps=5, around=2)
     pipe([(0, 0.52, -0.5), (0.05, 0.58, -0.56), (0.0, 0.63, -0.58), (-0.05, 0.58, -0.6), (0.0, 0.54, -0.64), (0.06, 0.6, -0.68)], 0.021, PIG_DARK, 0.32, steps=8, around=3)
     # The slot, with a coin on its way in.
     box((0.075, 0.03, 0.3), '#8a4a4c', (0, 0.862, -0.02), round=0.012)
@@ -127,7 +129,7 @@ def build():
     stack((1.2, 0.018, -0.46), 5, 0.09, COPPER)
     stack((0.86, 0.018, -0.62), 3, 0.09, '#d8d4cc')
     for x, z, r, colour, lean in ((0.36, 0.42, 0.1, COIN, 0), (0.55, 0.34, 0.085, COPPER, 0), (0.45, 0.6, 0.1, COIN, 0.12), (1.27, 0.0, 0.1, COIN, 0), (-1.2, -0.62, 0.09, '#d8d4cc', 0), (-1.06, -0.78, 0.1, COIN, 0.1)):
-        coin((x, 0.034 + lean * 0.12, z), r, spin(y=x * 9, z=lean), colour)
+        coin((x, 0.034 + lean * 0.05, z), r, spin(y=x * 9, z=lean), colour)
     # A jar for something in particular: a small house on its label.
     with place(JAR, None, 1.15):
         for k in range(46):
@@ -155,21 +157,21 @@ def build():
         rod(0.021, 0.035, METAL, (0, -0.265, 0), sides=12, round=0, rough=0.33)
         rod(0.02, 0.035, PINK, (0, -0.3, 0), sides=12, round=0.006)
     # A mouse that found one of its own.
-    with place((1.18, 0.02, 1.16), spin(y=0.8), 1.25):
+    with place((1.18, 0.012, 1.16), spin(y=0.8), 1.25):
         grey, soft_ = '#a9a3a8', '#efe3dc'
-        blob([((0, 0.085, -0.02), 0.08, (0.92, 1.02, 1)), ((0, 0.18, 0.025), 0.058, (1, 0.95, 1.08))], grey, fine=0.0105, soft=4)
+        blob([((0, 0.074, -0.02), 0.083, (0.92, 1.02, 1)), ((0, 0.18, 0.025), 0.058, (1, 0.95, 1.08))], grey, fine=0.0105, soft=4)
         blob([((0, 0.08, 0.025), 0.055, (0.9, 1.05, 0.9))], soft_, fine=0.01, soft=3)
         for x in (-1, 1):
             rod(0.044, 0.014, grey, (x * 0.055, 0.236, 0.0), turn=spin(y=x * 0.35) @ FACING, sides=20, round=0.005)
             rod(0.03, 0.016, PINK, (x * 0.055, 0.236, 0.003), turn=spin(y=x * 0.35) @ FACING, sides=18, round=0.004)
             ball(0.0095, INK, (x * 0.026, 0.192, 0.08), sides=8, rough=0.2)
             pipe([(x * 0.05, 0.12, 0.03), (x * 0.055, 0.1, 0.075), (x * 0.035, 0.1, 0.1)], 0.0125, grey, around=2)
-            ball(0.02, PINK, (x * 0.04, 0.012, 0.06), squash=0.5, sides=10)
+            ball(0.02, PINK, (x * 0.04, 0.012, 0.045), squash=0.5, sides=10)
         ball(0.009, '#d9706a', (0, 0.176, 0.09), sides=8)
         pipe([(0, 0.03, -0.09), (0.05, 0.015, -0.16), (0.15, 0.012, -0.15), (0.17, 0.015, -0.06)], 0.0085, PINK, around=2)
         coin((0, 0.1, 0.112), 0.05, FACING, thick=0.016)
     # A lantern for when it gets late.
-    with place((0.2, 0.02, -1.14)):
+    with place((0.2, 0.01, -1.14)):
         box((0.2, 0.03, 0.2), GOLD, (0, 0.02, 0), round=0.01, rough=0.33)
         box((0.17, 0.24, 0.17), '#ffe2a0', (0, 0.155, 0), round=0.02, glow=0.9, lamp=True)
         for x in (-0.085, 0.085):
@@ -178,5 +180,5 @@ def build():
         for k in (0, 1):
             chip((0.19, 0.012, 0.012), GOLD, (0, 0.155, 0.088), rough=0.33) if k else chip((0.012, 0.012, 0.19), GOLD, (0.088, 0.155, 0), rough=0.33)
         lathe([(0.14, 0.28), (0.135, 0.3), (0.05, 0.37), (0.03, 0.38)], GOLD, sides=4, rough=0.33, turn=spin(y=math.pi / 4))
-        pipe([(-0.05, 0.37, 0), (-0.055, 0.45, 0), (0.055, 0.45, 0), (0.05, 0.37, 0)], 0.009, GOLD, 0.33, around=2)
+        pipe([(-0.045, 0.345, 0), (-0.055, 0.45, 0), (0.055, 0.45, 0), (0.045, 0.345, 0)], 0.009, GOLD, 0.33, around=2)
         light((0.16, 0.3, 0.16), '#ffc870', 0.9)

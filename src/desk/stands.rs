@@ -33,6 +33,15 @@ pub enum Side {
     Right,
 }
 
+// What falls from the sky.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Falls {
+    Clear,
+    Rain,
+    Snow,
+}
+
 const TILES: [(Part, (u8, u8)); 6] = [
     (Part::Desk, (0, 0)),
     (Part::Television, (1, 0)),
@@ -55,13 +64,17 @@ pub struct Stands {
     pub look: String,
     // None is live: the time it is.
     pub hour: Option<f32>,
+    // None is live here too: what the forecast says.
+    pub weather: Option<Falls>,
+    // It goes with any of them.
+    pub wind: bool,
     pub tiles: BTreeMap<Part, (u8, u8)>,
     pub wall: BTreeMap<Part, (Side, u8)>,
 }
 
 impl Default for Stands {
     fn default() -> Stands {
-        Stands { look: "cosy".into(), hour: None, tiles: TILES.into(), wall: WALL.into() }
+        Stands { look: "cosy".into(), hour: None, weather: Some(Falls::Clear), wind: false, tiles: TILES.into(), wall: WALL.into() }
     }
 }
 
@@ -109,7 +122,7 @@ impl Stands {
         stands.mended(looks)
     }
 
-    // Everything but the time.
+    // Everything but the time and the weather.
     pub fn is_laid_out_as(&self, other: &Stands) -> bool {
         (&self.look, &self.tiles, &self.wall) == (&other.look, &other.tiles, &other.wall)
     }
@@ -150,7 +163,7 @@ mod tests {
 
     #[test]
     fn it_is_the_same_after_being_kept() {
-        let mut stands = Stands { hour: Some(21.5), ..Stands::default() };
+        let mut stands = Stands { hour: Some(21.5), weather: None, wind: true, ..Stands::default() };
         stands.tiles.insert(Part::Money, (2, 2));
         stands.wall.insert(Part::Clock, (Side::Right, 1));
         let kept = serde_json::to_string(&stands).unwrap();
@@ -163,6 +176,8 @@ mod tests {
         let odd = r#"{"look":"gone","hour":99,"tiles":{"desk":[1,1],"money":[1,1],"health":[9,0],"sun":[2,2]},"wall":{"clock":["right",0]}}"#;
         let stands = serde_json::from_str::<Stands>(odd).unwrap().mended(&cosy());
         assert_eq!((stands.look.as_str(), stands.hour), ("cosy", None));
+        // It was kept before there was any weather.
+        assert_eq!((stands.weather, stands.wind), (Some(Falls::Clear), false));
         assert_eq!(stands.tiles.keys().copied().collect::<Vec<_>>(), [Part::Desk, Part::Television, Part::RecordPlayer, Part::Notebook, Part::Health, Part::Money]);
         assert_eq!((stands.tiles[&Part::Desk], stands.wall[&Part::Clock]), ((1, 1), (Side::Right, 0)));
         let mut tiles: Vec<_> = stands.tiles.values().collect();

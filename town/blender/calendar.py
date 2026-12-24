@@ -36,7 +36,7 @@ def build():
     hills(lambda x: 0.57 + 0.035 * math.sin(x * 5 + 1), '#dfe9f2', 0.038)
     hills(lambda x: 0.515 + 0.02 * math.sin(x * 7), '#f8fbff', 0.045)
     for x, size, colour in ((-0.56, 1.25, '#3f7466'), (-0.45, 0.95, '#4a8a78'), (-0.34, 1.1, '#3f7466'), (0.5, 1.2, '#3f7466'), (0.6, 0.95, '#4a8a78'), (-0.12, 0.75, '#4a8a78')):
-        tree(x, 0.555, size, 0.046, colour)
+        tree(x, 0.555, size, 0.042, colour)
     with place((0.2, 0.575, 0.048)):
         chip((0.15, 0.08, 0.008), '#8a4a34', (0, 0, 0))
         shape('roof', [(-0.1, 0.035, 0.006), (0.1, 0.035, 0.006), (0.055, 0.1, 0.006), (-0.055, 0.1, 0.006)], [(0, 1, 2, 3)], '#f8fbff', angle=180)
@@ -58,12 +58,12 @@ def build():
         rod(0.021, 0.2, TEAL, (0, 0.02, 0), sides=16, round=0.005, rough=0.4)
         lathe([(0.004, -0.13), (0.02, -0.08)], GOLD, sides=16, rough=0.33)
     for x in (-0.79,):
-        ball(0.028, GOLD, (x, 0.98, 0.03), sides=12)
+        ball(0.028, GOLD, (x, 1.015, 0.03), sides=12)
         for k in range(7):
             way = k / 7 * math.tau
-            pipe([(x + math.cos(way) * 0.01, 0.965, 0.03 + math.sin(way) * 0.01), (x + math.cos(way) * 0.026, 0.8, 0.03 + math.sin(way) * 0.026)], 0.0065, '#d9583f', 0.9, steps=1, around=0)
+            pipe([(x + math.cos(way) * 0.01, 1.0, 0.03 + math.sin(way) * 0.01), (x + math.cos(way) * 0.026, 0.835, 0.03 + math.sin(way) * 0.026)], 0.0065, '#d9583f', 0.9, steps=1, around=0)
     # Stuck beside it: a reminder, with a leaf on it.
-    with place((-0.72, -0.78, 0.042), spin(z=0.14)):
+    with place((-0.72, -0.78, 0.0345), spin(z=0.14)):
         box((0.3, 0.3, 0.008), '#f6d873', round=0.002, steps=1)
         with printed():
             for k in range(3):

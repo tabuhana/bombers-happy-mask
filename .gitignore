@@ -9,3 +9,5 @@ __pycache__/
 /town/models.js
 /town/live.js
 /town/town.glb
+# As it was for versions 15 and 16, which still read it.
+/town/page/

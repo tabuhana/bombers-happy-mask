@@ -34,6 +34,7 @@ use crate::tree::{Aim, Along, Rect, Side, Tree, way_to_split};
 use dock::Dock;
 use dress::Dress;
 pub use home::Ready;
+pub use stands::Falls;
 use home::{Grip, Home};
 use town::Town;
 pub use volume::Spot as SoundSpot;

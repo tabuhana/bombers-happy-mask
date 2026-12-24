@@ -6,6 +6,7 @@ import * as light from './light.js';
 import { drawSky, drawToday, turnHands } from './live.js';
 import { readLook, readModel, touches } from './models.js';
 import * as places from './places.js';
+import * as weather from './weather.js';
 
 const FLOOR = -1.7;
 // How far it reaches from its middle, across and up.
@@ -23,23 +24,25 @@ addEventListener('error', (event) => say({ says: 'broke', why: String(event.mess
 addEventListener('unhandledrejection', (event) => say({ says: 'broke', why: String(event.reason) }));
 
 const { parts } = places;
-const told = { free: null, covered: false, ground: null, arranging: false };
+const told = { free: null, covered: false, arranging: false };
 const mouse = { x: 0, y: 0, here: false, held: false, dragged: 0, grip: null };
 // What is under the mouse, and what Happy Mask was last told of that.
 let over = null, ball = null, named = null;
 // Which look is worn, and the hour that is held, or none while it is live.
 let look = null, holds = null, next = null;
 
-const yaw = eased(QUARTER / 2, 16), pitch = eased(0.56, 16), zoom = eased(1, 12), middle = eased(innerWidth / 2, 9), width = eased(innerWidth, 9), under = eased(0, 9);
+const yaw = eased(QUARTER / 2, 16), pitch = eased(0.56, 16), zoom = eased(1, 12), middle = eased(innerWidth / 2, 9), width = eased(innerWidth, 9);
 const rises = eased(0, 4.5);
-let quarter = 0;
 
-const sights = [yaw, pitch, zoom, middle, width, under];
+const sights = [yaw, pitch, zoom, middle, width];
 const things = () => [rises, light.hour, ...places.moving()];
 
 // ---- drawing, and resting ----
 
 let loop = null, runs = true, woke = true, drawn = 0;
+// Only the weather moves, which needs no more pictures than this many milliseconds apart.
+let isCalm = false, before = 0;
+const CALM = 11;
 let gaps = [], last = 0;
 
 function wake() {
@@ -109,19 +112,19 @@ async function change(name) {
 
 function place() {
   const high = innerHeight, tan = Math.tan(camera.fov * Math.PI / 360), { x, z } = places.centre;
-  const each = Math.max(REACH[0] / width.at, REACH[1] / (high - 60 - under.at)) * 2;
+  const each = Math.max(REACH[0] / width.at, REACH[1] / (high - 100)) * 2;
   const far = each * high / 2 / tan * zoom.at;
   const flat = Math.cos(pitch.at) * far;
   camera.position.set(x.at + Math.sin(yaw.at) * flat, Math.sin(pitch.at) * far + EYES, z.at + Math.cos(yaw.at) * flat);
   camera.lookAt(x.at, EYES, z.at);
-  // Lower than the middle, which leaves the bar its room, and higher again for the row at the bottom.
-  camera.setViewOffset(innerWidth, high, innerWidth / 2 - middle.at, under.at / 2 - 28 - high * 0.01, innerWidth, high);
+  // A little lower than the middle: the bar is over it, and the hour goes under the sun.
+  camera.setViewOffset(innerWidth, high, innerWidth / 2 - middle.at, -8 - high * 0.01, innerWidth, high);
   camera.updateMatrixWorld();
 }
 
 const caster = new THREE.Raycaster(), pointer = new THREE.Vector2(), stood = new THREE.Matrix4();
-function ray() {
-  caster.setFromCamera(pointer.set(mouse.x / innerWidth * 2 - 1, 1 - mouse.y / innerHeight * 2), camera);
+function ray(x = mouse.x, y = mouse.y) {
+  caster.setFromCamera(pointer.set(x / innerWidth * 2 - 1, 1 - y / innerHeight * 2), camera);
   return caster.ray;
 }
 
@@ -138,18 +141,28 @@ function extent(part) {
   return { x: left, y: top, w: right - left, h: bottom - top };
 }
 
+// The nearest part there, and how far away it is.
+function meets(from) {
+  let [near, first] = [Infinity, null];
+  for (const [part, made] of Object.entries(parts)) {
+    if (!places.isSeen(part)) continue;
+    // Felt where it stands. Where it is lifted to, its edge would leave the mouse, come back, and never rest.
+    const long = touches(from, places.stood(part, stood), made.userData.body);
+    if (long !== null && long < near) [near, first] = [long, part];
+  }
+  return [first, near];
+}
+
+const spot = new THREE.Vector3();
+const isBehind = (one, [x, y]) => meets(ray(x, y))[1] < one.getWorldPosition(spot).distanceTo(camera.position);
+
 function feelAround() {
   if (mouse.held) return;
   [over, ball] = [null, null];
   if (mouse.here && rises.at > 0.9) {
     ball = light.ballAt(mouse.x, mouse.y);
-    let near = Infinity;
-    const from = ball ? null : ray();
-    for (const [part, made] of from ? Object.entries(parts) : []) {
-      // Felt where it stands. Where it is lifted to, its edge would leave the mouse, come back, and never rest.
-      const long = touches(from, places.stood(part, stood), made.userData.body);
-      if (long !== null && long < near) [near, over] = [long, part];
-    }
+    if (ball && isBehind(ball, light.onScreen(ball))) ball = null;
+    if (!ball) [over] = meets(ray());
   }
   for (const part of Object.keys(parts)) places.lift(part, part === over ? 0.14 : 0);
 }
@@ -160,16 +173,27 @@ const clock = (at) => {
   return `${Math.floor(all / 60)}:${`${all % 60}`.padStart(2, '0')}`;
 };
 
-function tellName(at) {
+// Under the sun or the moon, whichever is up, unless it is behind something.
+const label = document.getElementById('hour');
+function writeHour(at) {
+  const [up] = light.balls(), [x, y] = light.onScreen(up), words = clock(at);
+  if (label.textContent !== words) label.textContent = words;
+  // Below its light, so none of that is on the words.
+  label.style.transform = `translate(${x.toFixed(1)}px, ${(y + light.reach(up)).toFixed(1)}px) translateX(-50%)`;
+  const shows = rises.at > 0.9 && (mouse.grip === 'ball' || !isBehind(up, [x, y])) ? '1' : '0';
+  if (label.style.opacity !== shows) label.style.opacity = shows;
+}
+
+function tellName() {
   let now = null;
   if (ball) {
     const [x, y] = light.onScreen(ball);
-    now = { part: 'sun', words: holds === null ? `${clock(at)} · Live` : clock(at), x, y: y + 26 };
+    now = { part: 'sun', x, y };
   } else if (over && !mouse.held) {
     const { x, y, w, h } = extent(over);
     now = { part: over, x: x + w / 2, y: y + h };
   }
-  const is = now && `${now.part} ${now.words} ${now.x.toFixed(0)} ${now.y.toFixed(0)}`;
+  const is = now && `${now.part} ${now.x.toFixed(0)} ${now.y.toFixed(0)}`;
   if (is === named) return;
   named = is;
   say({ says: 'over', part: null, x: 0, y: 0, ...now });
@@ -181,7 +205,7 @@ function hear(words) {
   if (words.stands) hearStands(words.stands);
   if (words.mouse) feel(words.mouse, words.x, words.y);
   if (words.wheel) zoom.to = Math.min(1.5, Math.max(0.4, zoom.to * Math.exp(-words.wheel * 0.0016)));
-  if (words.ground) told.ground = words.ground;
+  if (words.falls) weather.set(words.falls, words.wind);
   if (words.arranging !== undefined && words.arranging !== told.arranging) {
     told.arranging = words.arranging;
     places.showPlaces(told.arranging);
@@ -190,9 +214,7 @@ function hear(words) {
     const first = told.free === null;
     Object.assign(told, { free: words.free, covered: words.covered });
     [middle.to, width.to] = [(words.left + words.free) / 2, words.free - words.left];
-    // An older Happy Mask has no row.
-    under.to = words.under ?? 0;
-    if (first) [middle.at, width.at, under.at] = [middle.to, width.to, under.to];
+    if (first) [middle.at, width.at] = [middle.to, width.to];
     if (told.covered) return rest();
   }
   wake();
@@ -304,7 +326,12 @@ Fuse.start({
   build() {
     // Fuse draws all the time. Until it can rest by itself, three.js' own loop is stopped and started here.
     const run = renderer.setAnimationLoop.bind(renderer);
-    renderer.setAnimationLoop = (frame) => {
+    renderer.setAnimationLoop = (draws) => {
+      const frame = (now, ...more) => {
+        if (isCalm && now - before < CALM) return;
+        before = now;
+        draws(now, ...more);
+      };
       // Stopped from inside a frame, three.js asks for one more afterwards and never stops.
       loop = { start: () => run(frame), stop: () => queueMicrotask(() => { if (!runs) run(null); }) };
       run(frame);
@@ -315,8 +342,10 @@ Fuse.start({
     floor.rotation.x = -QUARTER;
     floor.position.set(places.TILE, FLOOR, places.TILE);
     floor.receiveShadow = true;
+    floor.renderOrder = -1;
     scene.add(floor);
     light.hangLights();
+    weather.hangWeather();
     places.build();
     for (const part of Object.keys(models)) parts[part] = new THREE.Group();
     for (const [part, made] of Object.entries(parts)) (part in began.wall ? places.walls : scene).add(made);
@@ -336,12 +365,8 @@ Fuse.start({
   },
   draw(dt) {
     if (woke) dt = Math.min(dt, 1 / 60);
-    // The two walls go round once the camera is well past a corner.
-    const past = (yaw.to - QUARTER / 2) / QUARTER;
-    if (Math.abs(past - quarter) > 0.58) quarter = Math.round(past);
-    places.turnWalls(quarter);
-    const moves = things();
-    if (woke || drawn < 3 || !moves.every(is_there)) renderer.shadowMap.needsUpdate = true;
+    const moves = things(), { sky, seconds } = weather;
+    if (woke || drawn < 3 || sky.wind.at || !moves.every(is_there)) renderer.shadowMap.needsUpdate = true;
     woke = false;
     count();
     for (const value of [...sights, ...moves]) step(value, dt);
@@ -350,14 +375,20 @@ Fuse.start({
       next = null;
       Object.assign(rises, { to: 1, speed: 4.5 });
     }
-    places.put(rises.at);
     place();
+    // How light it is follows the hour, which is where it will be drawn.
+    weather.blow(dt, places.centre, light.daylight());
+    drawSky(parts.weather, light.now(), sky, seconds.value);
+    if (places.lookFrom(yaw.at)) renderer.shadowMap.needsUpdate = true;
+    places.put(rises.at, sky.wind.at, seconds.value);
     scene.updateMatrixWorld();
-    const at = light.shine(places.centre, told.ground);
-    drawSky(parts.weather, at);
+    const at = light.shine(places.centre);
     feelAround();
-    tellName(at);
+    tellName();
+    writeHour(at);
     if (++drawn === 3) say({ says: 'drew' });
-    if (drawn > 3 && !mouse.held && [...sights, ...things()].every(is_there)) rest();
+    const still = !mouse.held && [...sights, ...things()].every(is_there);
+    isCalm = still && !weather.isChanging();
+    if (drawn > 3 && still && !weather.isMoving()) rest();
   },
 });

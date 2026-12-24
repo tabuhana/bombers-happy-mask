@@ -22,11 +22,13 @@ def build():
             top = 0.42 + (0.48 * (1 - abs(x) / 0.58))
             chip((0.012, top + 0.66, 0.004), '#8d4f2c', (x, (top - 0.7) / 2, 0.131))
     for side in (-1, 1):
-        with place((side * 0.33, 0.7, 0), spin(z=-side * math.atan2(0.48, 0.58))):
+        with place((side * 0.33, 0.632, 0), spin(z=-side * math.atan2(0.48, 0.58))):
             box((0.98, 0.07, 0.44), '#7a3f28', (side * 0.05, 0.02, 0.03), round=0.022)
             for row in range(3):
                 for k in range(8):
                     box((0.114, 0.026, 0.15), ('#b8553a', '#c46243', '#a94c34')[(k + row * 2) % 3], (side * 0.05 - 0.41 + k * 0.117, 0.066 + (2 - row) * 0.012, -0.1 + row * 0.125), round=0.01, steps=2, turn=spin(x=0.1))
+    # The ridge, where they meet.
+    rod(0.05, 0.47, '#7a3f28', (0, 0.955, 0.03), turn=FACING, sides=20, round=0.015)
     # The bird at its door, which stands open.
     rod(0.17, 0.02, '#3a2620', (0, 0.5, 0.128), turn=FACING, sides=36, round=0.004)
     pipe([(math.cos(k / 24 * math.tau) * 0.175, 0.5 + math.sin(k / 24 * math.tau) * 0.175, 0.138) for k in range(24)], 0.02, WOOD_LIGHT, steps=3, around=2, ring=True)
@@ -65,10 +67,14 @@ def build():
                     pipe([(mid + a, y + b, 0.049), (mid + c, y + d, 0.049)], 0.006, INK, sharp=True, around=1, steps=1)
                 left += wide[one]
         flower((0, 0.13, 0.05), 0.05, '#f0a49a', turn=FACING)
+        # What the hands turn on.
+        rod(0.013, 0.06, GOLD, (0, 0, 0.065), turn=FACING, round=0, sides=12, rough=0.33)
     # Leaves carved round it.
-    leaves([((-0.56, -0.62), 0.9), ((-0.6, -0.42), 1.35), ((-0.36, -0.72), 0.35), ((0.56, -0.62), math.pi - 0.9), ((0.6, -0.42), math.pi - 1.35), ((0.36, -0.72), math.pi - 0.35), ((-0.03, 0.78), 2.5), ((0.03, 0.78), 0.64)], '#6fae68', 0.22)
+    leaves([((-0.56, -0.62), 0.9), ((-0.6, -0.42), 1.35), ((-0.36, -0.72), 0.35), ((0.56, -0.62), math.pi - 0.9), ((0.6, -0.42), math.pi - 1.35), ((0.36, -0.72), math.pi - 0.35)], '#6fae68', 0.22)
+    # Two under the roof, along its slope.
+    leaves([((-0.02, 0.765), math.pi + 0.68), ((0.02, 0.765), -0.68)], '#6fae68', 0.18)
     leaves([((-0.48, -0.7), 0.6), ((0.48, -0.7), math.pi - 0.6)], LEAF_DARK, 0.18)
-    for x, y in ((-0.5, -0.63), (0.5, -0.63), (0, 0.79)):
+    for x, y in ((-0.5, -0.63), (0.5, -0.63), (0, 0.765)):
         for k in range(3):
             ball(0.034, '#d8463a', (x + math.cos(k * 2.1) * 0.035, y + math.sin(k * 2.1) * 0.035, 0.21), sides=12, rough=0.35)
     box((1.24, 0.08, 0.32), WOOD_DARK, (0, -0.74, 0.02), round=0.025)

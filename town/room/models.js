@@ -54,9 +54,11 @@ export async function readModel(file) {
       const part = new THREE.Mesh(shape, paints[material]);
       part.castShadow = !paints[material].transparent;
       part.receiveShadow = true;
+      // Glass comes after whatever is behind it.
+      if (paints[material].transparent) part.renderOrder = 3;
       made.add(part);
     }
-    made.add(...children.map(make));
+    for (const child of children) made.add(make(child));
     return made;
   };
   const made = make(about.scenes[about.scene ?? 0].nodes[0]);

@@ -3,6 +3,7 @@ use gpui::{
     prelude::FluentBuilder, relative,
 };
 
+use crate::desk::Falls;
 use crate::look::{column, display, em, icon, row, sheet, strong, words};
 
 const HOURS: [(&str, &str, &str); 8] = [
@@ -26,6 +27,15 @@ const DAYS: [(&str, &str, i32, i32); 7] = [
 ];
 const COLDEST: f32 = -2.0;
 const SPREAD: f32 = 12.0;
+
+// What the forecast has for now, if there is one.
+pub fn falls() -> Option<Falls> {
+    HOURS.first().map(|(_, sky, _)| match *sky {
+        "rain" => Falls::Rain,
+        "snow" => Falls::Snow,
+        _ => Falls::Clear,
+    })
+}
 
 fn degrees(size: f32) -> Div {
     words("7°", size).font_family(display()).font_weight(FontWeight::EXTRA_LIGHT).line_height(relative(1.05))

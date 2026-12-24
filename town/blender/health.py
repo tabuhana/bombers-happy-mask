@@ -63,7 +63,7 @@ def basket():
         rod(0.042, 0.06, CREAM, (0, 0.42, 0), sides=20)
         rod(0.093, 0.11, PAPER, (0, 0.13, 0), sides=24, round=0.002)
         ball(0.036, '#f3a64b', (0, 0.13, 0.086), squash=1, sides=12)
-    apple((0.02, 0.34, 0.16), RED, spin(z=0.2))
+    apple((0.02, 0.3, 0.16), RED, spin(z=0.2))
     apple((0.24, 0.33, 0.12), '#9cbf4f', spin(x=0.3))
 
 
@@ -90,7 +90,14 @@ def tea():
         lathe([(0.12, 0), (0.13, 0.015), (0.19, 0.07), (0.215, 0.15), (0.19, 0.24), (0.12, 0.29), (0.11, 0.3)], '#f3e7d0', rough=0.28, sides=48, angle=180)
         lathe([(0.12, 0.292), (0.115, 0.31), (0.06, 0.345), (0.012, 0.35)], TEAL, rough=0.28, sides=36, angle=180)
         ball(0.028, GOLD, (0, 0.372, 0), sides=14, rough=0.3)
-        pipe([(0.16, 0.1, 0), (0.26, 0.13, 0), (0.3, 0.22, 0), (0.355, 0.275, 0)], 0.027, '#f3e7d0', 0.28, around=4)
+        # The spout, wide where it grows out of the pot.
+        at = [Vector(p) for p in ((0.15, 0.09, 0), (0.27, 0.1, 0), (0.285, 0.225, 0), (0.36, 0.285, 0))]
+        spout = []
+        for k in range(13):
+            t = k / 12
+            spot = at[0] * (1 - t) ** 3 + at[1] * 3 * t * (1 - t) ** 2 + at[2] * 3 * t * t * (1 - t) + at[3] * t ** 3
+            spout.append((tuple(spot), 0.066 - 0.036 * t ** 0.7, (1, 1, 1)))
+        blob(spout, '#f3e7d0', rough=0.28, fine=0.011, soft=4)
         pipe([(-0.17, 0.23, 0), (-0.29, 0.25, 0), (-0.31, 0.14, 0), (-0.19, 0.09, 0)], 0.02, TEAL, 0.28, around=3)
         for level in (0.085, 0.222):
             r = 0.198 if level < 0.1 else 0.2
@@ -99,8 +106,8 @@ def tea():
             way = math.pi / 2 + (k - 3.5) * 0.17
             ball(0.024, '#e0745c' if k % 2 else LEAF_DARK, (math.cos(way) * 0.211, 0.152 + 0.018 * math.sin(k * 2.2), math.sin(way) * 0.211), sides=10, rough=0.4)
     # A cup of it, a biscuit beside it.
-    plate(0.17, '#f3e7d0', (0.72, 0.062, 0.3), TEAL)
-    with place((0.72, 0.09, 0.3), spin(y=0.7)):
+    plate(0.17, '#f3e7d0', (0.72, 0.046, 0.3), TEAL)
+    with place((0.72, 0.066, 0.3), spin(y=0.7)):
         lathe([(0.05, 0), (0.055, 0.012), (0.1, 0.06), (0.112, 0.13), (0.104, 0.13), (0.09, 0.07), (0.003, 0.06)], TEAL, rough=0.28, sides=36, angle=180)
         rod(0.1, 0.006, '#b5672a', (0, 0.112, 0), round=0, rough=0.15, sides=28)
         pipe([(0.105, 0.11, 0), (0.165, 0.105, 0), (0.15, 0.05, 0), (0.09, 0.045, 0)], 0.012, TEAL, 0.28, around=2)
@@ -179,7 +186,7 @@ def fence():
         tall = 0.46 + 0.02 * math.sin(k * 2.3)
         slab([(-0.055, 0), (0.055, 0), (0.055, -tall), (0, -tall - 0.07), (-0.055, -tall)][::-1], 0.035, '#fbf2df', (-1.36, ground(-1.36, z) - 0.03, z), turn=spin(y=math.pi / 2) @ spin(x=math.pi / 2) @ Matrix.Rotation(0.03 * math.sin(k * 5), 4, 'Y'), round=0.008)
     for y in (0.16, 0.36):
-        box((0.03, 0.06, 1.72), '#eadfc6', (-1.385, y, -0.48), round=0.01, steps=2)
+        box((0.03, 0.06, 1.72), '#eadfc6', (-1.37, y, -0.48), round=0.01, steps=2)
     bulbs([(-1.33, 0.5, -1.2), (-1.33, 0.5, -0.62), (-1.33, 0.5, 0.24)], ['#ffd98a', '#ffb0a0', '#bfe8d8'])
     light((-0.85, 0.8, -0.4), '#ffd08a', 1.25)
 

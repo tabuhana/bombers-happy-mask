@@ -29,8 +29,8 @@ things, write on a picture's edge, change its frame and its tape, and take widge
 How new pictures come in is set there too, under Pictures. Home and copies of its pictures are kept in `saves/`. It remembers the file each came from,
 and the folder key in a picture's tools shows it. One that wasn't a file yet is saved in `saves/dropped/`.
 
-The row at the bottom opens what is used most: everything there is, the notebook, the terminal and the game. Over panes it hides until the mouse touches
-the bottom edge.
+The bar at the bottom opens what is used most: everything there is, the notebook, the terminal and the game. It stays out of sight until the mouse touches
+the bottom edge, or until Alt+M. In 3D it has the weather too: a press goes to the next, and the wind goes with any of them.
 
 The speaker in the bar has the volume of everything, of each thing that can be heard, and which speakers to use. The wheel over it turns everything up and
 down. Windows' own volume stays as it is.
@@ -52,7 +52,7 @@ the calendar show the real time and date. Drag to turn it, scroll to come closer
 The ring around it is the day. The sun follows the real time; drag it to pick an hour, and click it to go back. After dark the lamps are lit.
 Arrange lets you pick things up and drop them on another place, and change the models, the time, the wallpaper and the theme.
 
-It is a page, in `town/page/`, made with Fuse, Bombers' games engine, which it looks for in `../games/engines/3d` and which isn't in this repo. It draws
+It is a page, in `town/room/`, made with Fuse, Bombers' games engine, which it looks for in `../games/engines/3d` and which isn't in this repo. It draws
 only while something moves. A set of models is a folder in `town/looks/` with a `look.json`; what it doesn't have comes from `cosy`.
 
 The models are made by scripts, in Blender 5.3. Name the parts to make only those:
@@ -68,7 +68,7 @@ In a game, touch the top edge for the bar, or press F10 to go between the game a
 cargo run --release --features pictures -- --check
 ```
 
-tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, `--check-glass` tries glass, `--check-terminal` tries the terminal with a shell that knows nothing of yours, `--check-town` tries Home in 3D and says how smooth it is, `--check-brain` tries the brain and its keys, and `--check-alone` doing without it. Each has
+tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, `--check-glass` tries glass, `--check-terminal` tries the terminal with a shell that knows nothing of yours, `--check-town` tries Home in 3D and says how smooth it is, `--check-brain` tries the brain and its keys, and `--check-alone` doing without it. You don't see them: their window is outside every screen. Each has
 a Home and a brain of its own, and saves what it drew in `shots/`.
 
 ## Good to know

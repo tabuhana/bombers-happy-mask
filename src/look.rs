@@ -262,7 +262,7 @@ macro_rules! pictures {
 }
 
 pictures!(
-    "note", "food", "rain", "cloud", "sun", "partly", "snow", "smile", "x", "pad", "folder", "pin", "tick",
+    "note", "food", "rain", "cloud", "sun", "partly", "snow", "wind", "time", "smile", "x", "pad", "folder", "pin", "tick",
     "plus", "split", "expand", "shrink", "bomb", "book", "calendar", "undo", "redo", "front", "back", "copy", "trash", "tape", "arrange",
     "type", "print-stripes", "print-dots", "print-checks", "panes", "widgets", "wall", "theme", "picture", "bars-in", "bars-out", "cube", "terminal",
     "sound", "sound-low", "sound-off", "speakers", "dock-apps", "dock-apps-one", "dock-book", "dock-book-page", "dock-book-lines", "dock-book-rings",

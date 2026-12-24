@@ -1,6 +1,7 @@
-// Where things stand: tiles on places on the floor, the rest on two walls that aren't there, always the two at the back.
+// Where things stand: tiles on places on the floor, the rest on two walls that aren't there. The walls stay where they are. One that
+// comes between you and the room fades with all that is on it, and is back once it is behind again.
 
-import { eased, mix } from './eased.js';
+import { eased, mix, smooth } from './eased.js';
 
 const QUARTER = Math.PI / 2;
 export const TILE = 3.2, HIGH = 2.15;
@@ -12,17 +13,29 @@ const OUT = 0.9, UP = 0.25;
 export const parts = {};
 export const centre = { x: eased(TILE, 6), z: eased(TILE, 6) };
 export const walls = new THREE.Group();
-export const turned = eased(0, 7);
 export const shows = eased(0, 10);
 const far = { left: eased(TILE * 1.8, 6), right: eased(TILE * 1.8, 6) };
 const spots = {};
 const free = [];
 let stands = null;
 
-const values = () => [centre.x, centre.z, turned, shows, far.left, far.right, ...Object.values(spots).flatMap((spot) => Object.values(spot.goes))];
+const values = () => [centre.x, centre.z, shows, far.left, far.right, ...Object.values(spots).flatMap((spot) => Object.values(spot.goes))];
 export const moving = () => values();
 export const isOnWall = (part) => part in stands.wall;
 export const placed = () => stands;
+
+// How much of either wall there is to see.
+const seen = { left: 1, right: 1 };
+// Says whether that has changed, since their shadows go with them.
+export function lookFrom(yaw) {
+  const { left, right } = seen;
+  seen.left = smooth(-0.24, 0.1, Math.sin(yaw));
+  seen.right = smooth(-0.24, 0.1, Math.cos(yaw));
+  return seen.left !== left || seen.right !== right;
+}
+// What is mostly gone can't be pressed, nor can anything be hung there.
+const is_there = (side) => seen[side] > 0.5;
+export const isSeen = (part) => !isOnWall(part) || is_there(stands.wall[part][0]);
 
 const hook = (nth) => (nth - (HOOKS - 1) / 2) * APART;
 const goal = (part) => {
@@ -67,19 +80,11 @@ function settle(now = false) {
   const all = shows.to > 0, half = (ACROSS - 1) / 2;
   centre.x.to = (all ? half : middle(0)) * TILE;
   centre.z.to = (all ? half : middle(1)) * TILE;
-  for (const [side, toX, toZ] of [['left', -1, 0], ['right', 0, -1]]) {
-    // That side of the walls, turned as they are.
-    const [cos, sin] = [Math.cos(turned.to), Math.sin(turned.to)], [x, z] = [toX * cos + toZ * sin, toZ * cos - toX * sin];
-    const long = all ? half : Math.max(...cells.map((cell) => (cell[0] - centre.x.to / TILE) * x + (cell[1] - centre.z.to / TILE) * z));
+  for (const [side, nth, value] of [['left', 0, centre.x], ['right', 1, centre.z]]) {
+    const long = all ? half : Math.max(...cells.map((cell) => value.to / TILE - cell[nth]));
     far[side].to = long * TILE + 2.15;
   }
   if (now) for (const value of [centre.x, centre.z, far.left, far.right]) value.at = value.to;
-}
-
-export function turnWalls(quarter) {
-  if (turned.to === quarter * QUARTER) return;
-  turned.to = quarter * QUARTER;
-  settle();
 }
 
 export function showPlaces(on) {
@@ -103,6 +108,7 @@ function outline(wide, high, round, line) {
 export function build() {
   const add = (kind, place, shape, to, set) => {
     const mesh = new THREE.Mesh(shape, new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
+    mesh.renderOrder = 2;
     set(mesh);
     to.add(mesh);
     free.push({ kind, place, mesh });
@@ -132,7 +138,7 @@ function under(from) {
   }
   ray.copy(from).applyMatrix4(back.copy(walls.matrixWorld).invert());
   const meets = [['left', plane.setComponents(1, 0, 0, far.left.at)], ['right', new THREE.Plane(new THREE.Vector3(0, 0, 1), far.right.at)]].flatMap(([side, wall]) => {
-    const long = ray.distanceToPlane(wall);
+    const long = is_there(side) ? ray.distanceToPlane(wall) : null;
     if (long === null) return [];
     const at = ray.at(long, new THREE.Vector3());
     return [{ long, side: side === 'left' ? 0 : 1, along: side === 'left' ? -at.z : at.x }];
@@ -183,12 +189,52 @@ export function drop(stays) {
 
 // ---- before each picture ----
 
-export function put(rises) {
+// So that a thing on its way out isn't seen through itself, how deep it is comes first, and its colours after.
+const DEEP = new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true });
+
+// Its shadow goes along with it: fewer and fewer specks of it are cast, which the soft border of a shadow runs together.
+function shadeOf(made) {
+  const left = { value: 1 }, shade = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  shade.onBeforeCompile = (program) => {
+    program.uniforms.left = left;
+    program.fragmentShader = program.fragmentShader
+      .replace('void main() {', 'uniform float left;\nvoid main() {\n  if (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) >= left) discard;');
+  };
+  made.userData.left = left;
+  return shade;
+}
+
+function fade(made, shows) {
+  if (made.userData.shows === shows) return;
+  made.userData.shows = shows;
+  const shade = made.userData.left ? null : shadeOf(made);
+  made.userData.left.value = shows;
+  const all = [];
+  made.traverse((mesh) => { if (mesh.isMesh && mesh.material !== DEEP) all.push(mesh); });
+  for (const mesh of all) {
+    const { material } = mesh, is = material.userData;
+    if (shade) mesh.customDepthMaterial = shade;
+    if (is.whole === undefined) {
+      [is.whole, is.isGlass] = [material.opacity, material.transparent];
+      // From here on it is drawn after what can't be seen through, so nothing has to be made anew when it fades.
+      if (!is.isGlass) Object.assign(material, { transparent: true, needsUpdate: true });
+    }
+    if (!is.isGlass && !mesh.userData.deep) {
+      mesh.renderOrder = 1;
+      mesh.userData.deep = new THREE.Mesh(mesh.geometry, DEEP);
+      mesh.add(mesh.userData.deep);
+    }
+    if (mesh.userData.deep) mesh.userData.deep.visible = shows > 0 && shows < 1;
+    Object.assign(material, { opacity: is.whole * shows, colorWrite: shows > 0, depthWrite: shows > 0 && !is.isGlass });
+  }
+}
+
+// `wind` is how much of it there is, `seconds` how far along it is.
+export function put(rises, wind, seconds) {
   walls.position.set(centre.x.at, 0, centre.z.at);
-  walls.rotation.y = turned.at;
   for (const { kind, place, mesh } of free) {
     const who = whoIsAt(kind, place), aimed = held && who === held.part;
-    mesh.material.opacity = shows.at * (aimed ? 0.95 : who ? 0 : 0.42);
+    mesh.material.opacity = shows.at * (aimed ? 0.95 : who ? 0 : 0.42) * (kind === 'wall' ? seen[place[0]] : 1);
     mesh.visible = mesh.material.opacity > 0.004;
     if (kind === 'wall') {
       const { side, along } = mesh.userData;
@@ -197,14 +243,18 @@ export function put(rises) {
   }
   Object.entries(spots).forEach(([part, { goes, stood }], nth) => {
     const come = Math.min(1, Math.max(0, rises * 1.6 - nth * 0.06)), low = (1 - come) ** 2, made = parts[part];
+    // Tiles float, so the wind rocks them. What hangs swings.
+    const [rocks, tips] = [Math.sin(seconds * 1.25 + nth * 2.1) * wind, Math.sin(seconds * 0.95 + nth * 1.3) * wind];
     if (isOnWall(part)) {
       const side = goes.side.at, out = goes.lift.at * OUT;
       stood.set(mix(-far.left.at, goes.along.at, side), HIGH, mix(goes.along.at, -far.right.at, side));
       made.position.set(out * (1 - side), goes.lift.at * UP, out * side);
-      made.rotation.y = mix(QUARTER, 0, side);
+      made.rotation.set(0, mix(QUARTER, 0, side), rocks * 0.022);
+      for (const one of made.children) fade(one, mix(seen.left, seen.right, side));
     } else {
       stood.set(goes.x.at, 0, goes.z.at);
-      made.position.set(0, goes.lift.at, 0);
+      made.position.set(0, goes.lift.at + rocks * 0.045, 0);
+      made.rotation.set(tips * 0.012, 0, rocks * 0.012);
     }
     stood.y -= low * 1.6;
     made.position.add(stood);

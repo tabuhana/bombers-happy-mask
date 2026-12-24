@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Home in 3D</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #437379; }
+  canvas { display: block; }
+  #hour { position: fixed; left: 0; top: 0; color: #fdf6e6; font: 600 17px 'Segoe UI Variable Text', 'Segoe UI', sans-serif; font-variant-numeric: tabular-nums;
+    pointer-events: none; opacity: 0; transition: opacity 160ms ease-out; }
+</style>
+<script src="https://fuse.bombers.example/three.min.js"></script>
+<script src="https://fuse.bombers.example/fuse.js"></script>
+</head>
+<body>
+<div id="hour"></div>
+<script type="module" src="town.js"></script>
+</body>
+</html>

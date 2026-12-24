@@ -18,7 +18,7 @@ impl Rect {
         Rect { x: self.x - x, y: self.y - y, w: self.w + x * 2.0, h: self.h + y * 2.0 }
     }
 
-    fn has(self, x: f32, y: f32) -> bool {
+    pub fn has(self, x: f32, y: f32) -> bool {
         (self.x..=self.x + self.w).contains(&x) && (self.y..=self.y + self.h).contains(&y)
     }
 

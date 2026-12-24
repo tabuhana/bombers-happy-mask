@@ -21,7 +21,8 @@ const COPIED_AFTER: Duration = Duration::from_millis(500);
 
 // What is over once.
 const DOES: [&str; 15] = [
-    "home", "game", "panes", "close", "split", "expand", "arrange", "widgets", "pictures", "wallpaper", "undo", "redo", "minimize", "maximize", "quit",
+    "home", "game", "panes", "close", "split", "expand", "arrange", "widgets", "pictures", "wallpaper", "undo", "redo", "minimize", "maximize",
+    "close-window",
 ];
 
 pub struct Brain {
@@ -42,6 +43,9 @@ pub enum News {
     Do(u64, Do),
     Done(Option<String>),
     Lost(String),
+    // Come to the front.
+    Show,
+    Quit,
 }
 
 // The last thing it said, for when it can't start.
@@ -67,7 +71,7 @@ pub fn home() -> anyhow::Result<Home> {
     Home::new(crate::saves().join(format!("bombers-{}", std::process::id())))
 }
 
-// It lies beside this program, or where a terminal finds it.
+// It lies beside this program.
 pub fn program() -> PathBuf {
     if crate::check::asked() == "--check-alone" { "no-such-program".into() } else { bombers_shared::program() }
 }
@@ -85,7 +89,7 @@ impl Brain {
         let mut brain = Brain::new(saved.unwrap_or(nothing));
         let (tell, mut heard) = unbounded();
         let hears = move |heard| drop(tell.unbounded_send(heard));
-        match home().and_then(|home| Talk::open(home, &program(), look(), hears)) {
+        match home().and_then(|home| Talk::open(home, &program(), Some(look()), hears)) {
             Ok(talk) => brain.talk = Some(talk),
             Err(why) => eprintln!("Bombers can't be reached: {why:#}"),
         }
@@ -100,7 +104,9 @@ impl Brain {
                         eprintln!("{why}");
                         break;
                     }
-                    News::Changed | News::Done(None) => {}
+                    // There is no window yet to close.
+                    News::Quit => std::process::exit(0),
+                    News::Changed | News::Done(None) | News::Show => {}
                 },
                 _ => break,
             }
@@ -136,6 +142,8 @@ impl Brain {
                 self.unanswered.retain(|(asked, _)| *asked != n);
                 return News::Done(trouble);
             }
+            Tell::Show => return News::Show,
+            Tell::Quit => return News::Quit,
             Tell::Refused(why) => return News::Lost(why),
         }
         News::Changed

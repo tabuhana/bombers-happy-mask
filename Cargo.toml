@@ -11,6 +11,8 @@ publish = false
 pictures = ["gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
+# Runs a shell and knows what is on its screen. Drawing it is ours.
+alacritty_terminal = "=0.26.0"
 anyhow = "1"
 # What Bombers' brain and whatever talks to it both use. It is in a repo of its own, beside this one.
 bombers-shared = { path = "../brain/crates/shared" }
@@ -33,15 +35,18 @@ windows = { version = "0.61", features = [
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Graphics_Imaging",
+  "Win32_Security",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_DataExchange",
+  "Win32_System_Environment",
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
   "Win32_System_Ole",
   "Win32_System_SystemInformation",
   "Win32_System_SystemServices",
+  "Win32_System_Threading",
   "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",

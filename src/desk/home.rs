@@ -929,12 +929,22 @@ impl Desk {
         picked.is_some_and(|(thing, look)| look.edge_at(thing.spot(self.page()), at).is_some())
     }
 
-    pub(super) fn press_key(&mut self, press: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    // Bombers' own keys come first, also when a terminal has the rest.
+    pub(super) fn press_own_key(&mut self, press: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.hand.is_some() && press.keystroke.key == "escape" {
+            cx.stop_propagation();
+            return self.let_go(cx);
+        }
         if let Some(what) = self.brain.does(&press.keystroke).cloned() {
             cx.stop_propagation();
             // Held down it would close every pane there is.
-            return if press.is_held { () } else { self.press_for(what, cx) };
+            if !press.is_held {
+                self.press_for(what, cx);
+            }
         }
+    }
+
+    pub(super) fn press_key(&mut self, press: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.view != View::Home || self.stage != Stage::Bombers {
             return;
         }
@@ -1011,7 +1021,7 @@ impl Desk {
         let mut given = Vec::new();
         for entry in entries {
             match entry {
-                ClipboardEntry::Image(image) => given.push(Given::Bytes(image.bytes)),
+                ClipboardEntry::Image(image) => given.push(Given::Bytes { name: "pasted".into(), bytes: image.bytes }),
                 ClipboardEntry::ExternalPaths(paths) => given.extend(paths.paths().iter().cloned().map(Given::Path)),
                 ClipboardEntry::String(_) => {}
             }
@@ -1019,8 +1029,27 @@ impl Desk {
         self.take_in(given, Goes::Home(None), cx);
     }
 
-    // What Windows says about pictures dragged over the window.
+    // What Windows says about pictures and files dragged over the window.
     pub(super) fn hear_carried(&mut self, carried: Carried, cx: &mut Context<Self>) {
+        let over = match &carried {
+            Carried::Over { at, .. } | Carried::Dropped { at, .. } => Some((at.0 - RIM, at.1 - RIM)),
+            Carried::Gone => None,
+        };
+        let onto = over.and_then(|(x, y)| self.terminals().find(|(.., at)| at.has(x, y)).map(|(id, terminal, at)| (id, terminal.clone(), at)));
+        let is_dropped = matches!(carried, Carried::Dropped { .. });
+        if self.hand.is_none() {
+            self.mark(onto.as_ref().filter(|_| !is_dropped).map(|(.., at)| *at));
+        }
+        if let Some((id, terminal, _)) = onto {
+            if let Carried::Dropped { given, .. } = carried {
+                self.use_pane(id, cx);
+                if given.is_empty() {
+                    self.say("That couldn’t be taken from there");
+                }
+                terminal.update(cx, |terminal, cx| terminal.take(given, cx));
+            }
+            return cx.notify();
+        }
         let on_page = |(x, y): (f32, f32)| (x - RIM, y - RIM - UNDER_BAR);
         match carried {
             Carried::Over { at, many } => {
@@ -1058,7 +1087,7 @@ impl Desk {
             let kept = cx.background_spawn(async move {
                 let keep = |given: Given| match given {
                     Given::Path(path) => studio.keep(&std::fs::read(path)?),
-                    Given::Bytes(bytes) => studio.keep(&bytes),
+                    Given::Bytes { bytes, .. } => studio.keep(&bytes),
                 };
                 given.into_iter().map(keep).collect::<Vec<_>>()
             });
@@ -1112,8 +1141,12 @@ impl Desk {
     // Sees to it that every picture is drawn as it should look now. The old one stays until the new one is ready.
     pub(super) fn draw_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.home.tidy();
-        // The keys go to the words while there is an edge to write on.
-        let wanted = if self.home.writing.is_some() { self.home.words.read(cx).focus.clone() } else { self.focus.clone() };
+        // The keys go to a terminal while its pane is in use, and to the words while there is an edge to write on.
+        let wanted = match self.terminal_in_use() {
+            Some(terminal) => terminal.read(cx).focus.clone(),
+            None if self.home.writing.is_some() => self.home.words.read(cx).focus.clone(),
+            None => self.focus.clone(),
+        };
         if !wanted.is_focused(window) {
             wanted.focus(window, cx);
         }

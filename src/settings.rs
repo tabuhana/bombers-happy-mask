@@ -1,10 +1,10 @@
 // What the user has chosen, as the window needs it. Bombers' brain keeps it.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use bombers_shared::Chosen;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::screens::Screen;
 use crate::theme::{FIRST, Font, Made};
@@ -25,6 +25,8 @@ pub struct Shape {
 pub struct Settings {
     // Bars sit on the outside, on the frames, with what they belong to starting under them. Otherwise they float inside.
     pub bars_outside: bool,
+    // Home is a town to turn, or else the flat board.
+    pub in_3d: bool,
     pub theme: String,
     // Apps with a theme of their own.
     pub own_themes: BTreeMap<Screen, String>,
@@ -60,34 +62,11 @@ impl Settings {
         let own = chosen.themes.iter().filter_map(|(app, theme)| Some((Screen::of(app)?, theme.clone())));
         Settings {
             bars_outside: chosen.word("bars") == Some("outside"),
+            in_3d: chosen.word("view") == Some("3d"),
             theme: chosen.word("theme").unwrap_or(FIRST).into(),
             own_themes: own.collect(),
             made: chosen.word("items").and_then(Made::of).unwrap_or_default(),
             shape,
-        }
-    }
-}
-
-// The two ways to see Home. The 3D one is still being tried, so the brain doesn't have it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub enum HomeView {
-    #[default]
-    Flat,
-    Town,
-}
-
-fn view() -> PathBuf {
-    crate::saves().join("view.json")
-}
-
-impl HomeView {
-    pub fn load() -> HomeView {
-        std::fs::read(view()).ok().and_then(|saved| serde_json::from_slice(&saved).ok()).unwrap_or_default()
-    }
-
-    pub fn save(self) {
-        if let Err(error) = write(&view(), &self) {
-            eprintln!("the way Home is seen could not be saved: {error}");
         }
     }
 }
@@ -108,10 +87,10 @@ mod tests {
 
     #[test]
     fn what_the_brain_says_is_what_is_worn() {
-        let chosen = r#"{"values":{"theme":"nord","items":"terminal","corners":3,"border":1.5,"font":"mono","bars":"outside"},
+        let chosen = r#"{"values":{"theme":"nord","items":"terminal","corners":3,"border":1.5,"font":"mono","bars":"outside","view":"3d"},
             "themes":{"food":"white","an-app-from-later":"nord"},"keys":{},"troubles":[]}"#;
         let settings = Settings::of(&serde_json::from_str(chosen).unwrap());
-        assert_eq!((settings.theme.as_str(), settings.made, settings.bars_outside), ("nord", Made::Terminal, true));
+        assert_eq!((settings.theme.as_str(), settings.made, settings.bars_outside, settings.in_3d), ("nord", Made::Terminal, true, true));
         assert_eq!((settings.shape.corners, settings.shape.border, settings.shape.font), (3.0, 1.5, Font::Mono));
         assert_eq!(settings.shape.gaps, 8.0);
         assert_eq!(settings.own_themes, BTreeMap::from([(Screen::Food, "white".into())]));

@@ -9,12 +9,12 @@ It is early. What the panes say is made up.
 
 Windows 11, with Rust from `rust-toolchain.toml` (rustup gets it by itself). [Bombers' brain](https://github.com/tabuhana/bombers-notebook) has to lie
 beside this folder, as `../brain`. It is the program that keeps the settings, the themes and the keys, and the window starts it by itself when it
-finds `bomb.exe` beside its own program:
+finds `bombers.exe` beside its own program:
 
 ```
 cargo build --release --manifest-path ../brain/Cargo.toml --target-dir target/brain
 mkdir target/release
-copy target\brain\release\bomb.exe target\release
+copy target\brain\release\bombers.exe target\release
 cargo run --release
 ```
 
@@ -36,8 +36,12 @@ own folder, and it shows at once.
 Keys are the brain's too. It comes with Alt+H for Home, Alt+W to close a pane, Alt+S to split it, Alt+F to have it fill the window, Alt+A to arrange
 Home, Alt+T for the themes, Alt+N for the notebook, Alt+C for the calendar, and F10 for the game and back.
 
+**Terminal** is a pane like the others, with the shell Windows Terminal opens with, in the theme's own colours. A file dropped on it types its path, in
+quotes when it has to be, and a picture from a web page is kept in `saves/dropped/` first so it has one. Ctrl+C copies when something is chosen, Ctrl+V
+pastes, a right click does either, and the wheel or Shift+Page Up goes back through what was said. Hold Shift to choose text in a program that uses the mouse.
+
 The cube in the bar shows Home in 3D: a desk, a television and a record player on floating tiles, with a clock and a calendar that show the
-real time and date. Drag to turn it, scroll to come closer, and click a thing to open what it stands for. It is a page, in `town/`, made with Fuse,
+real time and date. Drag to turn it, scroll to come closer, and click a thing to open what it stands for: the desk is the terminal. It is a page, in `town/`, made with Fuse,
 Bombers' games engine, which it looks for in `../games/engines/3d` and which isn't in this repo. It draws only while something moves.
 
 Its models are made by a script, `town/models.py`, in Blender 5.3:
@@ -52,13 +56,15 @@ In a game, touch the top edge for the bar, or press F10 to go between the game a
 cargo run --release --features pictures -- --check
 ```
 
-tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, `--check-glass` tries glass, `--check-town` tries Home in 3D and says how smooth it is, `--check-brain` tries the brain, typed commands and keys, and `--check-alone` doing without it. Each has
+tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, `--check-glass` tries glass, `--check-terminal` tries the terminal with a shell that knows nothing of yours, `--check-town` tries Home in 3D and says how smooth it is, `--check-brain` tries the brain and its keys, and `--check-alone` doing without it. Each has
 a Home and a brain of its own, and saves what it drew in `shots/`.
 
 ## Good to know
 
 Most icons in `art/` are [Lucide](https://lucide.dev) icons, the same ones today's Bombers uses (ISC, some from Feather, MIT). Their licence is
 `art/LICENSE-lucide.txt`.
+
+[alacritty_terminal](https://github.com/alacritty/alacritty) (Apache-2.0) runs the shell and knows what is on its screen. Drawing it is `src/terminal/draw.rs`.
 
 What takes the keys for words on a picture, `src/field.rs`, follows GPUI's own `examples/input.rs` (Apache-2.0).
 

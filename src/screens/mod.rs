@@ -25,6 +25,7 @@ pub enum Screen {
     Moods,
     Calendar,
     Notebook,
+    Terminal,
 }
 
 // What the user has changed on the screens. Two panes on the same screen show the same thing.
@@ -42,8 +43,9 @@ impl Default for Said {
 }
 
 impl Screen {
-    pub const ALL: [Screen; 7] = [
+    pub const ALL: [Screen; 8] = [
         Screen::Notebook,
+        Screen::Terminal,
         Screen::Calendar,
         Screen::Weather,
         Screen::Moods,
@@ -54,7 +56,7 @@ impl Screen {
 
     // The rest are only opened.
     pub fn has_widget(self) -> bool {
-        self != Screen::Notebook
+        !matches!(self, Screen::Notebook | Screen::Terminal)
     }
 
     // What Bombers knows it by.
@@ -67,6 +69,7 @@ impl Screen {
             Screen::Moods => "moods",
             Screen::Calendar => "calendar",
             Screen::Notebook => "notebook",
+            Screen::Terminal => "terminal",
         }
     }
 
@@ -92,6 +95,7 @@ impl Screen {
             Screen::Moods => "Moods",
             Screen::Calendar => "Calendar",
             Screen::Notebook => "Notebook",
+            Screen::Terminal => "Terminal",
         }
     }
 
@@ -103,11 +107,12 @@ impl Screen {
             Screen::Moods => "smile",
             Screen::Calendar => "calendar",
             Screen::Notebook => "book",
+            Screen::Terminal => "terminal",
         }
     }
 
-    // Its own paper and inks, for the look that lets every app have them.
-    pub fn sheet(self) -> Sheet {
+    // Its own paper and inks, for the look that lets every app have them. A terminal always has the theme's.
+    pub fn sheet(self) -> Option<Sheet> {
         let note = Sheet {
             top: rgb(0xFBF8F2),
             end: rgb(0xFBF8F2),
@@ -125,7 +130,8 @@ impl Screen {
             blue: rgb(0x4C7391),
             magenta: rgb(0x74588F),
         };
-        match self {
+        Some(match self {
+            Screen::Terminal => return None,
             Screen::Gifts | Screen::Piranesi | Screen::Notebook => note,
             Screen::Calendar => Sheet {
                 top: rgb(0xFBF3EC),
@@ -172,7 +178,7 @@ impl Screen {
                 yellow: rgb(0xF6C677),
                 ..note
             },
-        }
+        })
     }
 
     pub fn face(self, said: &Said, h: f32) -> Option<AnyElement> {
@@ -183,13 +189,15 @@ impl Screen {
             Screen::Weather => Some(weather::face(h)),
             Screen::Moods => Some(moods::face(said)),
             Screen::Calendar => Some(calendar::face(h)),
-            Screen::Notebook => None,
+            Screen::Notebook | Screen::Terminal => None,
         }
     }
 
-    // The whole screen, laid out for the size of its pane, and for what the pane keeps free above it.
-    pub fn full(self, pane: u32, (w, h, above): (f32, f32, f32), said: &Said, cx: &mut Context<Desk>) -> AnyElement {
-        match self {
+    // The whole screen, laid out for the size of its pane, and for what the pane keeps free above it. A terminal isn't the same
+    // in two panes, so each pane has its own.
+    pub fn full(self, pane: u32, (w, h, above): (f32, f32, f32), said: &Said, cx: &mut Context<Desk>) -> Option<AnyElement> {
+        Some(match self {
+            Screen::Terminal => return None,
             Screen::Gifts => notes::gifts(pane, w, said, cx),
             Screen::Piranesi => notes::piranesi(w),
             Screen::Food => food::full(w),
@@ -197,6 +205,6 @@ impl Screen {
             Screen::Moods => moods::full(pane, w, h, said, cx),
             Screen::Calendar => calendar::full(w, h),
             Screen::Notebook => notebook::full(pane, (w, h, above), said, cx),
-        }
+        })
     }
 }

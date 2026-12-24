@@ -11,7 +11,7 @@ use bombers_shared::{Do, Heard};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext, Context, CursorStyle, DispatchPhase, Div, FocusHandle, InteractiveElement, IntoElement, ObjectFit,
+    AnyElement, AnyWindowHandle, App, AppContext, Context, CursorStyle, DispatchPhase, Div, Entity, FocusHandle, InteractiveElement, IntoElement, ObjectFit,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Rgba, ScrollHandle, Stateful, StatefulInteractiveElement, Styled, StyledImage, Task,
     Window, WindowBackgroundAppearance, WindowControlArea, actions, canvas, div, img, point, prelude::FluentBuilder, px, rgb, rgba,
 };
@@ -21,7 +21,8 @@ use crate::drops::{self, Carried};
 use crate::look::*;
 use crate::play::{self, News, Order};
 use crate::screens::{Said, Screen, choose};
-use crate::settings::{HomeView, Settings};
+use crate::settings::Settings;
+use crate::terminal::{Tells, Terminal};
 use crate::theme::{Theme, faint};
 use gpui_renderer_d3d11::{Glass, window_shape};
 use crate::tree::{Aim, Along, Rect, Side, Tree, way_to_split};
@@ -165,6 +166,7 @@ struct Pane {
     id: u32,
     // Nothing yet, while the user picks what to open here.
     screen: Option<Screen>,
+    terminal: Option<Entity<Terminal>>,
     filled: Instant,
     nudged: Option<Instant>,
     // Put behind the one that is expanded.
@@ -292,7 +294,7 @@ impl Desk {
             window,
             troubles: Vec::new(),
             home: Home::new(ready, cx),
-            town: Town::new(HomeView::load()),
+            town: Town::new(settings.in_3d),
             said: Said::default(),
             focus: cx.focus_handle(),
             tree: None,
@@ -387,7 +389,7 @@ impl Desk {
         self.expanded = None;
         let host = self.host();
         if self.tree.is_none() || host.is_some() {
-            self.add(Some(screen), host, from);
+            self.add(Some(screen), host, from, cx);
         } else if let Some(id) = self.in_use {
             self.choose(id, screen, cx);
         }
@@ -396,7 +398,7 @@ impl Desk {
         cx.notify();
     }
 
-    fn add(&mut self, screen: Option<Screen>, host: Option<(u32, Side)>, from: Option<Rect>) {
+    fn add(&mut self, screen: Option<Screen>, host: Option<(u32, Side)>, from: Option<Rect>, cx: &mut Context<Self>) {
         self.made += 1;
         let id = self.made;
         match (&mut self.tree, host) {
@@ -409,6 +411,7 @@ impl Desk {
         self.panes.push(Pane {
             id,
             screen,
+            terminal: terminal_for(id, screen, cx),
             filled: now,
             nudged: None,
             tucked: Fade::still(false, PANE_FADES),
@@ -419,8 +422,9 @@ impl Desk {
     }
 
     pub fn choose(&mut self, id: u32, screen: Screen, cx: &mut Context<Self>) {
+        let terminal = terminal_for(id, Some(screen), cx);
         if let Some(pane) = self.pane(id) {
-            pane.screen = Some(screen);
+            (pane.screen, pane.terminal) = (Some(screen), terminal);
             pane.filled = Instant::now();
             pane.scroll = ScrollHandle::new();
         }
@@ -433,7 +437,7 @@ impl Desk {
         let way = self.placed().into_iter().find(|(placed, _)| *placed == id).and_then(|(_, rect)| way_to_split(rect, gap));
         if let Some(side) = way {
             self.expanded = None;
-            self.add(None, Some((id, side)), None);
+            self.add(None, Some((id, side)), None, cx);
             self.arrange(false);
         } else if let Some(pane) = self.pane(id) {
             pane.nudged = Some(Instant::now());
@@ -496,17 +500,59 @@ impl Desk {
                 lifted.get_or_insert_with(Instant::now);
                 let landing = tree.aim(all, gap, *id, to.0, to.1);
                 *aim = landing.map(|(aim, _)| aim);
-                if let Some((_, part)) = landing {
-                    if self.marker_shows.now() > 0.0 {
-                        self.marker.go(part);
-                    } else {
-                        self.marker = Glide { takes: MARKER_MOVES, ..Glide::still(part) };
-                    }
-                }
-                self.marker_shows.go(landing.is_some());
+                self.mark(landing.map(|(_, part)| part));
             }
         }
         cx.notify();
+    }
+
+    // Where what is carried would land, which goes over from one part to the next.
+    fn mark(&mut self, part: Option<Rect>) {
+        if let Some(part) = part {
+            if self.marker_shows.now() > 0.0 {
+                self.marker.go(part);
+            } else {
+                self.marker = Glide { takes: MARKER_MOVES, ..Glide::still(part) };
+            }
+        }
+        self.marker_shows.go(part.is_some());
+    }
+
+    // ---- terminals ----
+
+    fn is_in_panes(&self) -> bool {
+        self.stage == Stage::Bombers && self.view == View::Panes
+    }
+
+    // The one the keys go to.
+    pub fn terminal_in_use(&self) -> Option<&Entity<Terminal>> {
+        let pane = self.panes.iter().find(|pane| Some(pane.id) == self.in_use && pane.closed.is_none())?;
+        pane.terminal.as_ref().filter(|_| self.is_in_panes())
+    }
+
+    // Those that can be seen, and where.
+    fn terminals(&self) -> impl Iterator<Item = (u32, &Entity<Terminal>, Rect)> {
+        let seen = |pane: &&Pane| self.is_in_panes() && pane.closed.is_none() && self.expanded.is_none_or(|expanded| expanded == pane.id);
+        self.panes.iter().filter(seen).filter_map(|pane| Some((pane.id, pane.terminal.as_ref()?, pane.glide.to)))
+    }
+
+    // What takes things dropped on it, in the window's own units.
+    fn takes_drops(&self) -> Vec<Rect> {
+        if self.view == View::Home && self.stage == Stage::Bombers && !self.in_3d() {
+            return vec![Rect { x: 0.0, y: 0.0, w: self.space.0 + RIM * 2.0, h: self.space.1 + RIM * 2.0 }];
+        }
+        self.terminals().map(|(.., at)| Rect { x: at.x + RIM, y: at.y + RIM, ..at }).collect()
+    }
+
+    // Before each frame: every terminal knows its colours and how much room it has.
+    fn fit_terminals(&self, window: &Window, cx: &mut Context<Self>) {
+        let worn = self.worn(Some(Screen::Terminal));
+        for pane in self.panes.iter().filter(|pane| pane.closed.is_none()) {
+            if let Some(terminal) = &pane.terminal {
+                let room = wearing(worn, || pane.room());
+                terminal.update(cx, |terminal, cx| terminal.fit(worn.lines, room, window, cx));
+            }
+        }
     }
 
     fn drop_it(&mut self, at: (f32, f32), lands: bool, cx: &mut Context<Self>) {
@@ -955,22 +1001,21 @@ impl Desk {
             let along = share(since, NUDGE);
             at.x -= 5.0 * (along * std::f32::consts::TAU).sin() * (1.0 - along * 0.3);
         }
-        // Laid out for where the pane is going, so nothing jumps about on the way.
-        let edges = (border() + frame_rim()) * 2.0;
-        let (w, h) = (pane.glide.to.w - edges, pane.glide.to.h - edges - STRIP_AIR - STRIP);
+        let (w, h) = pane.room();
         let out = self.strips_outside.now();
         let key_shows = self.expand_key.now();
         let came = ease(share(pane.filled, PANE_FADES));
         let (sign, name) = pane.screen.map_or(("plus", "Open here"), |screen| (screen.icon(), screen.name()));
-        let content = match pane.screen {
-            Some(screen) => screen.full(id, (w, h, under_strip(out)), &self.said, cx),
-            None => choose::full(id, h, cx),
+        let content = match (&pane.terminal, pane.screen) {
+            (Some(terminal), _) => Some(terminal.clone().into_any_element()),
+            (None, Some(screen)) => screen.full(id, (w, h, under_strip(out)), &self.said, cx),
+            (None, None) => Some(choose::full(id, h, cx)),
         };
         at_rect(frame(in_use, out), at)
             .id(("pane", id))
             .opacity((1.0 - gone) * (1.0 - tucked))
             .occlude()
-            .on_mouse_down(MouseButton::Left, cx.listener(move |desk, _, _, cx| desk.use_pane(id, cx)))
+            .on_any_mouse_down(cx.listener(move |desk, _, _, cx| desk.use_pane(id, cx)))
             .child(
                 paper()
                     .child(
@@ -984,7 +1029,7 @@ impl Desk {
                             .pt(px(under_strip(out)))
                             .overflow_y_scroll()
                             .track_scroll(&pane.scroll)
-                            .child(content),
+                            .children(content),
                     ),
             )
             .child(
@@ -1217,7 +1262,8 @@ impl Render for Desk {
         }
         let (outer, inner) = self.rounds(window, cover);
         self.keep_bar(cx);
-        drops::welcome(self.view == View::Home && self.stage == Stage::Bombers && !self.in_3d());
+        self.fit_terminals(window, cx);
+        drops::welcome(self.takes_drops());
         let is_away = self.view != View::Home || matches!(self.stage, Stage::Waiting | Stage::Leaving(_) | Stage::Game);
         if self.is_arranging() && is_away {
             self.arrange_home(false, cx);
@@ -1244,6 +1290,7 @@ impl Render for Desk {
             .relative()
             .track_focus(&self.focus)
             .on_action(cx.listener(|desk, _: &LetGo, _, cx| desk.let_go(cx)))
+            .capture_key_down(cx.listener(Self::press_own_key))
             .on_key_down(cx.listener(Self::press_key))
             .font_family(sans())
             .text_size(letters(1.0))
@@ -1311,6 +1358,28 @@ impl Render for Desk {
                 },
             ))
     }
+}
+
+impl Pane {
+    // Laid out for where it is going, so nothing jumps about on the way.
+    fn room(&self) -> (f32, f32) {
+        let edges = (border() + frame_rim()) * 2.0;
+        (self.glide.to.w - edges, self.glide.to.h - edges - STRIP_AIR - STRIP)
+    }
+}
+
+fn terminal_for(id: u32, screen: Option<Screen>, cx: &mut Context<Desk>) -> Option<Entity<Terminal>> {
+    screen.filter(|screen| *screen == Screen::Terminal)?;
+    let terminal = cx.new(Terminal::new);
+    cx.subscribe(&terminal, move |desk, _, tells, cx| match tells {
+        Tells::Ended => desk.close(id, cx),
+        Tells::Say(what) => {
+            desk.say(what.clone());
+            cx.notify();
+        }
+    })
+    .detach();
+    Some(terminal)
 }
 
 // A point of the window, counted from the inner area.
@@ -1419,4 +1488,6 @@ fn day() -> String {
 pub fn bind(cx: &mut App) {
     crate::field::bind(cx);
     cx.bind_keys([gpui::KeyBinding::new("escape", LetGo, None)]);
+    // Of two that fit, the last one counts.
+    crate::terminal::bind(cx);
 }

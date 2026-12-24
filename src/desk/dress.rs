@@ -33,10 +33,8 @@ fn put_on(themes: &[Theme], settings: &Settings) -> Vec<Worn> {
         let is_glass = made == Made::Glass;
         Worn {
             colours: theme.palette.colours(made),
-            sheet: match screen {
-                Some(screen) if theme.has_own_sheets() => screen.sheet(),
-                _ => theme.palette.sheet(made),
-            },
+            sheet: screen.filter(|_| theme.has_own_sheets()).and_then(Screen::sheet).unwrap_or_else(|| theme.palette.sheet(made)),
+            lines: theme.palette.lines(),
             round: shape.corners,
             border: shape.border,
             gap: shape.gaps,
@@ -122,7 +120,7 @@ impl Desk {
             row()
                 .id(("whose theme", nth))
                 .justify_center()
-                .size(px(26.0))
+                .size(px(24.0))
                 .rounded(corners(5.0))
                 .when(who == whose, |key| key.bg(colours().on))
                 .when(who != whose, |key| key.hover(|key| key.bg(colours().hover)))

@@ -7,13 +7,13 @@ use gpui::{
     AnyElement, Context, CursorStyle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
     RenderImage, ScrollEvent, StatefulInteractiveElement, Styled, div, px,
 };
+use bombers_shared::Do;
 use serde::Deserialize;
 
 use super::{BAR_SLIDES, Desk, Fade, Hand, MARKER_MOVES, Stage, View, inside};
 use crate::look::*;
 use crate::play::{self, Mouse, Order};
 use crate::screens::Screen;
-use crate::settings::HomeView;
 use crate::tree::Rect;
 
 // How much of the width stays the town's while panes are open beside it.
@@ -39,7 +39,7 @@ enum Opens {
 impl Part {
     fn name(self) -> &'static str {
         match self {
-            Part::Desk => "Notebook",
+            Part::Desk => "Terminal",
             Part::Television => "Games",
             Part::RecordPlayer => "Music",
             Part::Clock => "Clock",
@@ -49,7 +49,7 @@ impl Part {
 
     fn opens(self) -> Opens {
         match self {
-            Part::Desk => Opens::Screen(Screen::Notebook),
+            Part::Desk => Opens::Screen(Screen::Terminal),
             Part::Television => Opens::Game,
             Part::Calendar => Opens::Screen(Screen::Calendar),
             Part::RecordPlayer | Part::Clock => Opens::Nothing,
@@ -79,7 +79,8 @@ struct Told {
 }
 
 pub struct Town {
-    pub(super) view: HomeView,
+    // It stopped, so Home is flat until it is asked for again.
+    broke: bool,
     pub(super) shows: Fade,
     // The flat board, which stays until the town is there to take its place.
     pub(super) board: Fade,
@@ -94,11 +95,11 @@ pub struct Town {
 }
 
 impl Town {
-    pub(super) fn new(view: HomeView) -> Town {
+    pub(super) fn new(in_3d: bool) -> Town {
         Town {
-            view,
+            broke: false,
             shows: Fade::still(false, BAR_SLIDES),
-            board: Fade::still(view == HomeView::Flat, BAR_SLIDES),
+            board: Fade::still(!in_3d, BAR_SLIDES),
             asked: false,
             drew: false,
             over: None,
@@ -117,13 +118,25 @@ impl Town {
 
 impl Desk {
     pub fn in_3d(&self) -> bool {
-        self.town.view == HomeView::Town
+        self.settings.in_3d && !self.town.broke
     }
 
     pub fn change_view(&mut self, cx: &mut Context<Self>) {
-        self.town.view = if self.in_3d() { HomeView::Flat } else { HomeView::Town };
-        self.town.view.save();
-        self.arrange_home(false, cx);
+        self.see_home(!self.in_3d(), cx);
+    }
+
+    // It goes there before the brain has heard of it.
+    pub(super) fn see_home(&mut self, in_3d: bool, cx: &mut Context<Self>) {
+        self.settings.in_3d = in_3d;
+        self.home_is_seen(cx);
+        self.choose_it(Do::new("view").with(if in_3d { "3d" } else { "flat" }), cx);
+    }
+
+    pub(super) fn home_is_seen(&mut self, cx: &mut Context<Self>) {
+        self.town.broke = false;
+        if self.in_3d() {
+            self.arrange_home(false, cx);
+        }
         self.arrange(false);
         cx.notify();
     }
@@ -139,14 +152,15 @@ impl Desk {
 
     // Before each frame: whether it is there, and what it has to know.
     pub(super) fn keep_town(&mut self, cx: &mut Context<Self>) {
-        let wanted = self.in_3d() && self.stage == Stage::Bombers;
+        let in_3d = self.in_3d();
+        let wanted = in_3d && self.stage == Stage::Bombers;
         let town = &mut self.town;
         if wanted && !town.asked {
             town.asked = true;
             play::order(Order::ShowTown(true));
         }
         town.shows.go(wanted && town.drew);
-        town.board.go(town.view == HomeView::Flat || (town.board.on && !town.shows.on));
+        town.board.go(!in_3d || (town.board.on && !town.shows.on));
         if !wanted && town.asked && town.shows.now() == 0.0 {
             town.asked = false;
             play::order(Order::ShowTown(false));
@@ -218,7 +232,7 @@ impl Desk {
     // The flat Home is always there.
     pub(super) fn town_broke(&mut self, why: &str, cx: &mut Context<Self>) {
         eprintln!("Home in 3D stopped: {why}");
-        self.town = Town { shows: Fade::still(false, BAR_SLIDES), ..Town::new(HomeView::Flat) };
+        self.town = Town { broke: true, ..Town::new(false) };
         play::order(Order::CloseTown);
         self.arrange(false);
         cx.notify();

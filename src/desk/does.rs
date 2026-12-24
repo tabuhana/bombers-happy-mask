@@ -1,5 +1,5 @@
 // Between the window and Bombers' brain: following what is chosen there, and doing what is the window's to do, whether a key was
-// pressed for it here or it was typed somewhere else.
+// pressed for it here or another program asked.
 
 use bombers_shared::{By, Do, Heard, Wrong};
 use gpui::AnyWindowHandle;
@@ -12,12 +12,22 @@ use crate::theme::Theme;
 // Its answer goes out first.
 const LEAVES_AFTER: Duration = Duration::from_millis(120);
 
+fn leave(cx: &mut Context<Desk>) {
+    cx.spawn(async move |_, cx| {
+        cx.background_executor().timer(LEAVES_AFTER).await;
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
 impl Desk {
     pub(super) fn hear_brain(&mut self, heard: Heard, cx: &mut Context<Self>) {
         let was_here = self.brain.is_here;
         match self.brain.hear(heard) {
             Said::Changed => {}
             Said::Do(n, what) => return self.answer(n, &what, cx),
+            Said::Show => return self.with_window(cx, |window| window.activate_window()),
+            Said::Quit => return leave(cx),
             Said::Done(trouble) => {
                 if let Some(trouble) = trouble {
                     self.say(trouble);
@@ -48,7 +58,11 @@ impl Desk {
             self.say(trouble);
         }
         if self.dress.themes != themes || self.settings != settings {
+            let was_3d = self.settings.in_3d;
             (self.dress.themes, self.settings) = (themes, settings);
+            if self.settings.in_3d != was_3d {
+                self.home_is_seen(cx);
+            }
             self.dress_up(cx, false);
         }
     }
@@ -138,13 +152,7 @@ impl Desk {
                 let done = crate::handle_of(window).map(play::fill_screen);
                 done.unwrap_or_else(|error| eprintln!("{error}"));
             }),
-            "quit" => {
-                cx.spawn(async move |_, cx| {
-                    cx.background_executor().timer(LEAVES_AFTER).await;
-                    cx.update(|cx| cx.quit());
-                })
-                .detach();
-            }
+            "close-window" => leave(cx),
             // One of the settings, not told what to be.
             _ => self.show_tab(Tab::Theme, cx),
         }
@@ -166,7 +174,7 @@ impl Desk {
         match self.in_use {
             Some(id) => self.split(id, cx),
             None => {
-                self.add(None, None, None);
+                self.add(None, None, None, cx);
                 self.arrange(false);
             }
         }
@@ -177,7 +185,7 @@ impl Desk {
         self.look_at(View::Home);
         self.back(false, cx);
         if self.in_3d() {
-            self.change_view(cx);
+            self.see_home(false, cx);
         }
         self.arrange_home(true, cx);
     }

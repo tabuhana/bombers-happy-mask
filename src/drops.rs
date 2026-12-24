@@ -1,9 +1,9 @@
-// Pictures dragged onto the window from anywhere. GPUI's own drop target only takes files out of a folder. A browser, or
+// Pictures and other files dragged onto the window from anywhere. GPUI's own drop target only takes files out of a folder. A browser, or
 // Discord, hands over a picture that isn't a file yet, so this one takes its place and takes both.
 
 use std::cell::Cell;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use windows::Win32::Foundation::{HGLOBAL, HWND, POINT, POINTL, S_OK};
@@ -19,16 +19,64 @@ use windows::Win32::System::Ole::{
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::{
-    CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CLSID_DragDropHelper, DragQueryFileW, FILEGROUPDESCRIPTORW, HDROP, IDropTargetHelper,
+    CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CLSID_DragDropHelper, DragQueryFileW, FILEDESCRIPTORW, FILEGROUPDESCRIPTORW, HDROP, IDropTargetHelper,
 };
 use windows::core::{PCWSTR, Ref, implement};
+
+use crate::tree::Rect;
 
 // A picture bigger than this is let go of.
 const LARGEST: usize = 200 << 20;
 
 pub enum Given {
     Path(PathBuf),
-    Bytes(Vec<u8>),
+    // Not a file yet, and what it would be called.
+    Bytes { name: String, bytes: Vec<u8> },
+}
+
+// Where it is on disk, so any program can be told. What isn't anywhere yet is put with Bombers' own.
+pub fn keep(given: Given) -> anyhow::Result<PathBuf> {
+    let (name, bytes) = match given {
+        Given::Path(path) => return Ok(path),
+        Given::Bytes { name, bytes } => (name, bytes),
+    };
+    let folder = crate::saves().join("dropped");
+    std::fs::create_dir_all(&folder)?;
+    put(&folder, &file_name(&name, &bytes), &bytes)
+}
+
+// A name that can be one on Windows. Whoever hands it over has no say in the folder.
+fn file_name(name: &str, bytes: &[u8]) -> String {
+    let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name: String = name.chars().map(|letter| if letter.is_control() || "<>:\"|?*".contains(letter) { '-' } else { letter }).collect();
+    let name = name.trim_matches([' ', '.']);
+    let (stem, kind) = name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()).map_or((name, None), |(stem, kind)| (stem, Some(kind)));
+    // Room is left for the folder, and for a number.
+    let stem: String = stem.chars().take(100).collect();
+    let stem = if stem.is_empty() { "picture".into() } else { stem };
+    let found = || image::guess_format(bytes).ok().and_then(|format| format.extensions_str().first().copied());
+    match kind.or_else(found) {
+        Some(kind) => format!("{stem}.{kind}"),
+        None => stem,
+    }
+}
+
+// The same thing dropped twice is one file.
+fn put(folder: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<PathBuf> {
+    let (stem, kind) = name.rsplit_once('.').map_or((name, String::new()), |(stem, kind)| (stem, format!(".{kind}")));
+    for nth in 1.. {
+        let path = folder.join(if nth == 1 { name.into() } else { format!("{stem} {nth}{kind}") });
+        match std::fs::read(&path) {
+            Ok(there) if there == bytes => return Ok(path),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::write(&path, bytes)?;
+                return Ok(path);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    unreachable!("there is always another number")
 }
 
 // Where it is, in the window's own units, and how many there are.
@@ -38,11 +86,15 @@ pub enum Carried {
     Dropped { at: (f32, f32), given: Vec<Given> },
 }
 
-// Only Home takes pictures. Elsewhere the mouse shows that it can't be dropped.
-static WELCOME: AtomicBool = AtomicBool::new(false);
+// The parts of the window that take things. Elsewhere the mouse shows that it can't be dropped.
+static WELCOME: Mutex<Vec<Rect>> = Mutex::new(Vec::new());
 
-pub fn welcome(yes: bool) {
-    WELCOME.store(yes, Ordering::Relaxed);
+pub fn welcome(places: Vec<Rect>) {
+    *WELCOME.lock().expect("nobody broke it") = places;
+}
+
+fn is_welcome((x, y): (f32, f32)) -> bool {
+    WELCOME.lock().expect("nobody broke it").iter().any(|place| place.has(x, y))
 }
 
 #[implement(IDropTarget)]
@@ -128,11 +180,17 @@ fn files(data: &IDataObject) -> Vec<PathBuf> {
     take(data, wants(CF_HDROP.0, -1, TYMED_HGLOBAL.0), read).unwrap_or_default()
 }
 
-// How many pictures come along that aren't files yet.
-fn unsaved(data: &IDataObject) -> usize {
+// What comes along that isn't a file yet, by name.
+fn unsaved(data: &IDataObject) -> Vec<String> {
     let list = take(data, wants(named(CFSTR_FILEDESCRIPTORW), -1, TYMED_HGLOBAL.0), |held| memory(unsafe { held.u.hGlobal }));
-    let Some(list) = list.filter(|list| list.len() >= size_of::<FILEGROUPDESCRIPTORW>()) else { return 0 };
-    u32::from_le_bytes([list[0], list[1], list[2], list[3]]) as usize
+    let list = list.unwrap_or_default();
+    let Some((many, list)) = list.split_first_chunk() else { return Vec::new() };
+    let name = |one: &[u8]| {
+        let name = unsafe { one.as_ptr().cast::<FILEDESCRIPTORW>().read_unaligned() }.cFileName;
+        let long = name.iter().position(|letter| *letter == 0).unwrap_or(name.len());
+        String::from_utf16_lossy(&name[..long])
+    };
+    list.chunks_exact(size_of::<FILEDESCRIPTORW>()).take(u32::from_le_bytes(*many) as usize).map(name).collect()
 }
 
 fn unsaved_one(data: &IDataObject, nth: usize) -> Option<Vec<u8>> {
@@ -148,7 +206,8 @@ fn all(data: &IDataObject) -> Vec<Given> {
     if !files.is_empty() {
         return files.into_iter().map(Given::Path).collect();
     }
-    (0..unsaved(data)).filter_map(|nth| unsaved_one(data, nth)).map(Given::Bytes).collect()
+    let bytes = |(nth, name)| Some(Given::Bytes { name, bytes: unsaved_one(data, nth)? });
+    unsaved(data).into_iter().enumerate().filter_map(bytes).collect()
 }
 
 impl Catcher_Impl {
@@ -161,14 +220,14 @@ impl Catcher_Impl {
         (at.x as f32 / scale, at.y as f32 / scale)
     }
 
-    // What the mouse says about dropping here, and what Home is told.
+    // What the mouse says about dropping here, and what the window is told.
     fn over(&self, at: &POINTL) -> DROPEFFECT {
-        let many = self.many.get();
-        if many == 0 || !WELCOME.load(Ordering::Relaxed) {
+        let (many, at) = (self.many.get(), self.place(at));
+        if many == 0 || !is_welcome(at) {
             let _ = self.tell.unbounded_send(Carried::Gone);
             return DROPEFFECT_NONE;
         }
-        let _ = self.tell.unbounded_send(Carried::Over { at: self.place(at), many });
+        let _ = self.tell.unbounded_send(Carried::Over { at, many });
         DROPEFFECT_COPY
     }
 }
@@ -176,7 +235,7 @@ impl Catcher_Impl {
 impl IDropTarget_Impl for Catcher_Impl {
     fn DragEnter(&self, data: Ref<'_, IDataObject>, _: MODIFIERKEYS_FLAGS, at: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
         let data = data.ok()?;
-        self.many.set(if has(data, CF_HDROP.0) { files(data).len() } else { unsaved(data) });
+        self.many.set(if has(data, CF_HDROP.0) { files(data).len() } else { unsaved(data).len() });
         let does = self.over(at);
         unsafe {
             *effect = does;
@@ -258,11 +317,15 @@ pub mod by_hand {
     }
 
     // A picture that is only bytes, as a browser hands it over.
-    pub fn bytes(bytes: &[u8]) -> anyhow::Result<IDataObject> {
+    pub fn bytes(name: &str, bytes: &[u8]) -> anyhow::Result<IDataObject> {
         unsafe {
+            let mut one = FILEDESCRIPTORW::default();
+            let mut letters = [0; 260];
+            letters.iter_mut().zip(name.encode_utf16()).for_each(|(to, letter)| *to = letter);
+            one.cFileName = letters;
             let data: IDataObject = SHCreateDataObject(None, None, None)?;
             let list = GlobalAlloc(GMEM_MOVEABLE, size_of::<FILEGROUPDESCRIPTORW>())?;
-            GlobalLock(list).cast::<FILEGROUPDESCRIPTORW>().write_unaligned(FILEGROUPDESCRIPTORW { cItems: 1, ..Default::default() });
+            GlobalLock(list).cast::<FILEGROUPDESCRIPTORW>().write_unaligned(FILEGROUPDESCRIPTORW { cItems: 1, fgd: [one] });
             let _ = GlobalUnlock(list);
             let held = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: list }, ..Default::default() };
             data.SetData(&wants(named(CFSTR_FILEDESCRIPTORW), -1, TYMED_HGLOBAL.0), &held, true)?;
@@ -291,5 +354,33 @@ pub mod by_hand {
             }
         }
         Ok(effect == DROPEFFECT_COPY)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_from_elsewhere_can_be_a_file() {
+        let png = b"\x89PNG\r\n\x1a\n";
+        for (name, wanted) in [
+            ("lake.png", "lake.png"),
+            ("../../sneaky.png", "sneaky.png"),
+            ("what?: a \"lake\".jpg", "what-- a -lake-.jpg"),
+            ("pasted", "pasted.png"),
+            ("", "picture.png"),
+        ] {
+            assert_eq!(file_name(name, png), wanted);
+        }
+    }
+
+    #[test]
+    fn nothing_dropped_goes_over_something_else() {
+        let folder = std::env::temp_dir().join(format!("happy-mask-drops-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let names = [&b"one"[..], b"two", b"one"].map(|bytes| put(&folder, "a.png", bytes).unwrap());
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(names, ["a.png", "a 2.png", "a.png"].map(|name| folder.join(name)));
     }
 }

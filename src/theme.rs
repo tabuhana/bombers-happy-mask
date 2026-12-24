@@ -63,6 +63,24 @@ colours!(
     Sheet { top, end, ink, soft, edge, card, tint, tint_on, mark, red, orange, yellow, green, blue, magenta }
 );
 
+colours!(
+    // A terminal's: the sixteen every program knows by name, and what they are on.
+    Lines {
+        paper, ink, chosen,
+        black, red, green, yellow, blue, magenta, cyan, white,
+        bright_black, bright_red, bright_green, bright_yellow, bright_blue, bright_magenta, bright_cyan, bright_white,
+    }
+);
+
+impl Lines {
+    pub fn sixteen(&self) -> [Rgba; 16] {
+        [
+            self.black, self.red, self.green, self.yellow, self.blue, self.magenta, self.cyan, self.white,
+            self.bright_black, self.bright_red, self.bright_green, self.bright_yellow, self.bright_blue, self.bright_magenta, self.bright_cyan, self.bright_white,
+        ]
+    }
+}
+
 impl Sheet {
     pub fn paper(&self) -> Background {
         if self.top == self.end {
@@ -77,6 +95,7 @@ impl Sheet {
 pub struct Worn {
     pub colours: Colours,
     pub sheet: Sheet,
+    pub lines: Lines,
     pub round: f32,
     pub border: f32,
     pub gap: f32,
@@ -96,6 +115,7 @@ impl Worn {
         Worn {
             colours: self.colours.toward(to.colours, along),
             sheet: self.sheet.toward(to.sheet, along),
+            lines: self.lines.toward(to.lines, along),
             round: mix(self.round, to.round),
             border: mix(self.border, to.border),
             gap: mix(self.gap, to.gap),
@@ -119,12 +139,20 @@ pub struct Palette {
     pub lighter_background: Rgba,
     pub foreground: Rgba,
     dark_foreground: Rgba,
+    bright_foreground: Rgba,
     pub red: Rgba,
     orange: Rgba,
     pub yellow: Rgba,
     pub green: Rgba,
+    cyan: Rgba,
     pub blue: Rgba,
     pub magenta: Rgba,
+    bright_red: Rgba,
+    bright_yellow: Rgba,
+    bright_green: Rgba,
+    bright_cyan: Rgba,
+    bright_blue: Rgba,
+    bright_magenta: Rgba,
 }
 
 // What a theme says things are made of. Only a few do.
@@ -176,12 +204,20 @@ impl Theme {
                 lighter_background: of(is.lighter_background),
                 foreground: of(is.foreground),
                 dark_foreground: of(is.dark_foreground),
+                bright_foreground: of(is.bright_foreground),
                 red: of(is.red),
                 orange: of(is.orange),
                 yellow: of(is.yellow),
                 green: of(is.green),
+                cyan: of(is.cyan),
                 blue: of(is.blue),
                 magenta: of(is.magenta),
+                bright_red: of(is.bright_red),
+                bright_yellow: of(is.bright_yellow),
+                bright_green: of(is.bright_green),
+                bright_cyan: of(is.bright_cyan),
+                bright_blue: of(is.bright_blue),
+                bright_magenta: of(is.bright_magenta),
             },
             says: theme.made_of.as_ref().and_then(|says| {
                 Some(Says { made: Made::of(&says.items)?, glass: says.glass as f32, frost: says.frost as f32 })
@@ -203,12 +239,20 @@ impl Theme {
                 lighter_background: rgb(0x231F29),
                 foreground: rgb(0xF4F0F7),
                 dark_foreground: rgb(0xA39DAB),
+                bright_foreground: rgb(0xF4F0F7),
                 red: rgb(0xC8584F),
                 orange: rgb(0xE08F5C),
                 yellow: rgb(0xF2BE57),
                 green: rgb(0x9FCB8C),
+                cyan: rgb(0x8CC7C4),
                 blue: rgb(0x93B6DC),
                 magenta: rgb(0xB9A3DD),
+                bright_red: rgb(0xC8584F),
+                bright_yellow: rgb(0xF2BE57),
+                bright_green: rgb(0x9FCB8C),
+                bright_cyan: rgb(0x8CC7C4),
+                bright_blue: rgb(0x93B6DC),
+                bright_magenta: rgb(0xB9A3DD),
             },
             says: None,
         }
@@ -302,6 +346,31 @@ impl Palette {
         }
     }
 
+    // The theme's own, as its terminal has them.
+    pub fn lines(&self) -> Lines {
+        Lines {
+            paper: self.background,
+            ink: self.foreground,
+            chosen: self.lit(self.background),
+            black: self.lighter_background,
+            red: self.red,
+            green: self.green,
+            yellow: self.yellow,
+            blue: self.blue,
+            magenta: self.magenta,
+            cyan: self.cyan,
+            white: self.foreground,
+            bright_black: self.muted,
+            bright_red: self.bright_red,
+            bright_green: self.bright_green,
+            bright_yellow: self.bright_yellow,
+            bright_blue: self.bright_blue,
+            bright_magenta: self.bright_magenta,
+            bright_cyan: self.bright_cyan,
+            bright_white: self.bright_foreground,
+        }
+    }
+
     // A theme that is all greys has them from light to dark, so what an app says with colour can still be told apart.
     fn hues(&self) -> [Rgba; 6] {
         let hues = [self.red, self.orange, self.yellow, self.green, self.blue, self.magenta];
@@ -339,7 +408,7 @@ fn grey(light: f32) -> Rgba {
 }
 
 // How far apart two colours are to the eye, as the web's rules for readable text count it: 1 is the same, 21 black on white.
-fn contrast(a: Rgba, b: Rgba) -> f32 {
+pub fn contrast(a: Rgba, b: Rgba) -> f32 {
     let (a, b) = (light(a), light(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
@@ -347,6 +416,11 @@ fn contrast(a: Rgba, b: Rgba) -> f32 {
 // The colour, moved as little as it takes to be that far from what it is on.
 fn apart(colour: Rgba, on: Rgba, toward: Rgba, least: f32) -> Rgba {
     (0..=20).map(|step| blend(colour, toward, step as f32 / 20.0)).find(|colour| contrast(*colour, on) >= least).unwrap_or(toward)
+}
+
+// The colour, or as near to it as can be read there.
+pub fn readable(colour: Rgba, on: Rgba, least: f32) -> Rgba {
+    apart(colour, on, ink_on(on), least)
 }
 
 // What to write with on any colour.

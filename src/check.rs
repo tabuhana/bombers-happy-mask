@@ -1,5 +1,5 @@
 // `happy-mask.exe --check` tries the swap by itself, `--check-panes` the panes, `--check-home` Home, `--check-looks` the two looks, `--check-themes` the themes, `--check-glass` glass, `--check-town` Home in 3D,
-// `--check-brain` Bombers' brain, `--check-alone` doing without it, and then the window closes.
+// `--check-terminal` the terminal, `--check-brain` Bombers' brain, `--check-alone` doing without it, and then the window closes.
 // The real mouse and keys are left alone.
 
 use std::io::{BufRead, BufReader};
@@ -8,6 +8,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use anyhow::Context as _;
+use bombers_shared::{Ask, Do, Heard, Talk, Tell};
+use futures::StreamExt;
+use futures::channel::mpsc::unbounded;
 use gpui::{App, AsyncWindowContext, Entity, Keystroke, Window};
 
 use crate::brain;
@@ -18,6 +22,7 @@ use crate::desk::town::Part;
 use crate::drops::by_hand::{self, Step};
 use crate::play::{self, Mouse, Order};
 use crate::screens::Screen;
+use crate::terminal::Terminal;
 use crate::theme::{Made, Theme, too_faint};
 use crate::tree::Rect;
 
@@ -37,8 +42,12 @@ cyan = "#86d3c8"
 white = "#d8ece6"
 "##;
 
+// A brain that goes once the check is over, and shows no icon meanwhile.
+const LEAVES: &str = "background = \"off\"\n";
+
 // What was chosen before the window opened.
 const CHOSEN: &str = r#"
+background = "off"
 theme = "nord"
 items = "terminal"
 bars = "outside"
@@ -57,17 +66,11 @@ pub fn asked() -> String {
     std::env::args().find(|word| word.starts_with("--check")).unwrap_or_default()
 }
 
-fn bomb(words: &[&str]) -> anyhow::Result<Command> {
-    let mut bomb = Command::new(brain::program());
-    bomb.args(words).env(bombers_shared::FOLDER, brain::home()?.folder).stdin(Stdio::null());
-    Ok(bomb)
-}
-
 // A Home and a brain of its own.
 pub fn begin() -> anyhow::Result<()> {
     let saves = crate::saves();
     std::fs::create_dir_all(&saves)?;
-    for file in ["home.json", "view.json", "bombers.json"] {
+    for file in ["home.json", "bombers.json"] {
         // `--check-alone` has what the brain said to the check before it, if there is any.
         if file != "bombers.json" || asked() != "--check-alone" {
             let _ = std::fs::remove_file(saves.join(file));
@@ -80,9 +83,11 @@ pub fn begin() -> anyhow::Result<()> {
     let mine = brain::home()?.folder.join("themes/mine");
     std::fs::create_dir_all(&mine)?;
     std::fs::write(mine.join("alacritty.toml"), A_THEME)?;
-    if asked() == "--check-brain" {
-        std::fs::write(brain::home()?.folder.join("settings.toml"), CHOSEN)?;
-        let mut ours = bomb(&["stay"])?.stdout(Stdio::piped()).spawn()?;
+    let is_brain = asked() == "--check-brain";
+    std::fs::write(brain::home()?.folder.join("settings.toml"), if is_brain { CHOSEN } else { LEAVES })?;
+    if is_brain {
+        let mut ours = Command::new(brain::program());
+        let mut ours = ours.arg(bombers_shared::STAY).env(bombers_shared::FOLDER, brain::home()?.folder).stdin(Stdio::null()).stdout(Stdio::piped()).spawn()?;
         let mut said = String::new();
         BufReader::new(ours.stdout.take().expect("it was asked for")).read_line(&mut said)?;
         anyhow::ensure!(said.trim() == bombers_shared::BEGAN, "the brain didn't start: {said}");
@@ -108,6 +113,7 @@ pub fn run(desk: Entity<Desk>, window: &mut Window, cx: &mut App) {
                 "--check-themes" => check.themes().await,
                 "--check-glass" => check.glass().await,
                 "--check-town" => check.town().await,
+                "--check-terminal" => check.terminals().await,
                 "--check-brain" => check.brain().await,
                 "--check-alone" => check.alone().await,
                 _ => check.swap().await,
@@ -363,15 +369,20 @@ impl Check<'_> {
         Ok(())
     }
 
-    // Typed in a terminal, with what it answered when it couldn't be done.
-    async fn typed(&mut self, line: &'static str) -> anyhow::Result<Option<String>> {
-        let done = self.cx.background_executor().spawn(async move {
-            let words: Vec<&str> = line.split(' ').collect();
-            anyhow::Ok(bomb(&words)?.output()?)
-        });
-        let done = done.await?;
-        let said = [done.stdout, done.stderr].map(|said| String::from_utf8_lossy(&said).trim().to_owned()).concat();
-        Ok((!done.status.success()).then_some(said))
+    // Asked by another program, with what it was told when it couldn't be done.
+    async fn elsewhere(&mut self, line: &str) -> anyhow::Result<Option<String>> {
+        let what = Do::read(line).context("nothing was asked")?;
+        let (tell, mut heard) = unbounded();
+        let talk = Talk::open(brain::home()?, &brain::program(), None, move |heard| drop(tell.unbounded_send(heard)))?;
+        while let Some(said) = heard.next().await {
+            match said {
+                Heard::Tell(Tell::State(_)) => talk.say(Ask::Do { n: 1, what: what.clone() }),
+                Heard::Tell(Tell::Done { trouble, .. }) => return Ok(trouble),
+                Heard::Tell(_) => {}
+                Heard::Lost(why) => anyhow::bail!(why),
+            }
+        }
+        anyhow::bail!("Bombers doesn't answer")
     }
 
     async fn brain(&mut self) -> anyhow::Result<()> {
@@ -389,22 +400,26 @@ impl Check<'_> {
         self.ask(|desk, cx| desk.choose_theme(None, Some("nord"), cx))?;
         self.until("and the next brings back what they were", 1000, |desk| desk.settings.made == Made::Terminal).await?;
 
-        let trouble = self.typed("theme gruvbox").await?;
-        self.tell(&format!("a theme typed in a terminal {trouble:?}"), trouble.is_none());
+        let trouble = self.elsewhere("theme gruvbox").await?;
+        self.tell(&format!("a theme chosen in another program {trouble:?}"), trouble.is_none());
         self.until("shows here", 1000, |desk| desk.settings.theme == "gruvbox").await?;
-        self.typed("bars inside").await?;
+        self.elsewhere("bars inside").await?;
         self.until("so do the bars", 1000, |desk| !desk.settings.bars_outside).await?;
+        self.elsewhere("view 3d").await?;
+        self.until("and Home in 3D", 8000, Desk::town_is_there).await?;
+        self.elsewhere("view flat").await?;
+        self.until("and flat again", 2000, Desk::town_is_gone).await?;
         for (line, screen) in [("open weather", Screen::Weather), ("open gifts", Screen::Gifts)] {
-            let trouble = self.typed(line).await?;
+            let trouble = self.elsewhere(line).await?;
             let is_there = self.where_is(screen).is_ok();
-            self.tell(&format!("typed, {line} opens it {trouble:?}"), trouble.is_none() && is_there);
+            self.tell(&format!("asked there, {line} opens it {trouble:?}"), trouble.is_none() && is_there);
         }
-        self.typed("home").await?;
+        self.elsewhere("home").await?;
         self.until("home goes there", 1000, Desk::is_at_home).await?;
-        let trouble = self.typed("close").await?;
+        let trouble = self.elsewhere("close").await?;
         self.tell(&format!("what can't be done says why: {trouble:?}"), trouble.is_some_and(|why| why.contains("Nothing is open")));
         for (line, page) in [("pictures", "Pictures"), ("wallpaper", "Wallpaper"), ("widgets", "Widgets")] {
-            self.typed(line).await?;
+            self.elsewhere(line).await?;
             self.until(&format!("{line} is on the rail"), 1000, |desk| desk.is_arranging() && desk.shelf_shows() == Some(page)).await?;
         }
 
@@ -453,7 +468,7 @@ impl Check<'_> {
         std::fs::write(fresh.join("alacritty.toml"), A_THEME)?;
         self.until("a theme put in the folder is there at once", 3000, |desk| desk.themes().iter().any(|theme| theme.id == "fresh")).await?;
 
-        self.typed("theme kanagawa").await?;
+        self.elsewhere("theme kanagawa").await?;
         self.wait(900).await;
         let ours = OURS.lock().expect("nobody broke it").take();
         ours.expect("it was started").kill()?;
@@ -469,18 +484,18 @@ impl Check<'_> {
         self.now("and the rest as it was", |desk| desk.settings.shape.corners == 20.0 && desk.settings.own_themes.len() == 1)?;
         self.dressed("b6-back").await?;
         for filled in [true, false] {
-            self.typed("maximize").await?;
+            self.elsewhere("maximize").await?;
             self.wait(500).await;
             let is = self.cx.update(|window, _| window.is_maximized())?;
             self.tell(if filled { "maximize fills the screen" } else { "and again, it is as it was" }, is == filled);
         }
-        self.typed("minimize").await?;
+        self.elsewhere("minimize").await?;
         self.wait(300).await;
         self.tell("minimize puts it away", play::is_minimized());
         play::minimize(false);
         // Its copy of all that is for `--check-alone`.
         self.wait(900).await;
-        let trouble = self.typed("quit").await?;
+        let trouble = self.elsewhere("quit").await?;
         self.tell(&format!("quit answers before it goes {trouble:?}"), trouble.is_none());
         Ok(())
     }
@@ -588,6 +603,7 @@ impl Check<'_> {
         self.ask(|desk, cx| desk.change_view(cx))?;
         self.until("Home in 3D is there", 8000, Desk::town_is_there).await?;
         self.until("and it rests", 4000, |desk| desk.town.rests).await?;
+        self.now("that is kept", |desk| desk.is_kept() && desk.settings.in_3d)?;
         self.both("w1-town").await?;
         eprintln!("[test] left alone");
         self.paced("coming")?;
@@ -603,6 +619,17 @@ impl Check<'_> {
         self.paced("turning")?;
         let panes = self.ask(|desk, _| desk.panes().len())?;
         self.tell("turning it opens nothing", panes == 0);
+
+        let at = self.point_at(Part::Desk).await?;
+        self.click(at).await;
+        let is_there = self.where_is(Screen::Terminal).is_ok();
+        self.says("the desk opens a terminal", 8000, |says| is_there && says.contains('$')).await?;
+        self.until("the town moved over for it and rests", 3000, |desk| desk.town.rests).await?;
+        self.both("w2b-terminal").await?;
+        let terminal = self.ask(|desk, _| desk.panes().first().map(|pane| pane.0))?.unwrap_or_default();
+        self.ask(|desk, cx| desk.close(terminal, cx))?;
+        self.until("and moves back", 4000, |desk| desk.town.rests).await?;
+        self.wait(1200).await;
 
         let at = self.point_at(Part::Calendar).await?;
         self.both("w3-named").await?;
@@ -670,6 +697,192 @@ impl Check<'_> {
         self.picture("w8-flat")?;
         let after = self.ask(|desk, _| format!("{:?}", desk.things()))?;
         self.tell("and nothing on it has changed", before == after);
+        Ok(())
+    }
+
+    // ---- the terminal ----
+
+    fn terminal<T>(&mut self, does: impl FnOnce(&mut Terminal, &mut gpui::Context<Terminal>) -> T) -> anyhow::Result<T> {
+        let terminal = self.ask(|desk, _| desk.terminal_in_use().cloned())?.context("no terminal has the keys")?;
+        self.cx.update(|_, cx| terminal.update(cx, does))
+    }
+
+    async fn says(&mut self, what: &str, longest: u64, is_so: impl Fn(&str) -> bool) -> anyhow::Result<()> {
+        let mut says = String::new();
+        for waited in 0..longest / 20 {
+            says = self.terminal(|terminal, _| terminal.says())?;
+            if is_so(&says) {
+                self.tell(&format!("{what} ({} ms)", waited * 20), true);
+                return Ok(());
+            }
+            self.wait(20).await;
+        }
+        self.tell(&format!("{what}. It says:\n{}", says.trim()), false);
+        Ok(())
+    }
+
+    fn run_in_it(&mut self, line: &str) -> anyhow::Result<()> {
+        self.terminal(|terminal, cx| terminal.put(line, cx))?;
+        self.keys("enter")
+    }
+
+    // Nothing is copied: the clipboard is the user's.
+    async fn terminals(&mut self) -> anyhow::Result<()> {
+        std::fs::create_dir_all(shots())?;
+        let saves = crate::saves();
+        let _ = std::fs::remove_dir_all(saves.join("dropped"));
+        std::fs::write(saves.join("show"), a_show())?;
+        let note = saves.join("my notes.txt");
+        std::fs::write(&note, "found by its path\n")?;
+        std::fs::write(saves.join("many"), (1..=300_000).map(|nth| format!("{nth}\n")).collect::<String>())?;
+        self.wait(900).await;
+        self.ask(|desk, cx| desk.open(Screen::Terminal, None, cx))?;
+        self.wait(60).await;
+        self.keys("e c h o space e a r l y enter")?;
+        self.says("what is typed before the shell is there isn't lost", 8000, |says| says.matches("early").count() == 2).await?;
+        self.run_in_it("cat show")?;
+        self.says("it shows a file", 3000, |says| says.contains("the end")).await?;
+        self.wait(400).await;
+        self.picture("m1-colours")?;
+        self.run_in_it("clear; echo \"found $(env | grep -c ^CLAUDECODE=), notes at $BNB_HOME\"")?;
+        self.says("it has nothing of what started this program, and notes of its own", 3000, |says| {
+            says.contains("found 0, notes at") && says.contains("check-saves")
+        })
+        .await?;
+
+        self.run_in_it("clear; cat -v")?;
+        self.wait(400).await;
+        self.keys("escape")?;
+        self.wait(150).await;
+        self.keys("a enter")?;
+        self.says("escape gets to the program", 2000, |says| says.contains("^[a")).await?;
+        self.keys("ctrl-c")?;
+        self.wait(400).await;
+        self.run_in_it("clear; sleep 100")?;
+        self.wait(400).await;
+        self.keys("ctrl-c")?;
+        self.wait(400).await;
+        self.run_in_it("echo free")?;
+        self.says("Ctrl+C stops one", 2000, |says| says.matches("free").count() == 2).await?;
+
+        self.ask(|desk, cx| desk.open(Screen::Moods, None, cx))?;
+        self.wait(700).await;
+        let at = self.where_is(Screen::Terminal)?;
+        self.click((at.x + at.w / 2.0, at.y + at.h - 40.0)).await;
+        let (columns, lines) = self.terminal(|terminal, _| terminal.size())?;
+        self.run_in_it("clear; stty size")?;
+        self.says(&format!("the shell knows it is {columns} by {lines} now"), 3000, |says| says.contains(&format!("{lines} {columns}"))).await?;
+
+        self.run_in_it("clear")?;
+        let pane = self.ask(|desk, _| desk.panes().iter().find(|(_, screen, _)| *screen == Some(Screen::Terminal)).map(|pane| pane.0))?.unwrap_or_default();
+        for nth in 1..=8 {
+            self.ask(|desk, cx| desk.expand(pane, cx))?;
+            self.wait(450).await;
+            self.run_in_it(&format!("echo {nth}"))?;
+            self.wait(150).await;
+        }
+        let says = self.terminal(|terminal, _| terminal.says())?;
+        let heard = (1..=8).filter(|nth| says.lines().any(|line| line == nth.to_string())).count();
+        self.tell(&format!("of 8 things typed right after a new size it heard {heard} whole"), heard == 8);
+
+        self.run_in_it("clear; echo pick me")?;
+        self.says("cleared", 3000, |says| says.starts_with("pick me")).await?;
+        let (from, to) = self.terminal(|terminal, _| (terminal.cell(0, 0), terminal.cell(3, 0)))?;
+        self.wait(100).await;
+        self.drag((from.0 - 3.0, from.1), (to.0 + 3.0, to.1)).await;
+        self.release((to.0 + 3.0, to.1)).await;
+        let chosen = self.terminal(|terminal, _| terminal.chosen())?;
+        self.tell(&format!("dragging over it chooses {chosen:?}"), chosen.as_deref() == Some("pick"));
+        self.picture("m2-chosen")?;
+        let word = self.terminal(|terminal, _| terminal.cell(5, 0))?;
+        for does in [Mouse::Press, Mouse::Release, Mouse::Press, Mouse::Release] {
+            play::order(Order::Mouse(does, word.0, word.1));
+        }
+        self.wait(200).await;
+        let chosen = self.terminal(|terminal, _| terminal.chosen())?;
+        self.tell(&format!("a double press chooses a word: {chosen:?}"), chosen.as_deref() == Some("me"));
+
+        #[cfg(feature = "pictures")]
+        {
+            let window = self.cx.update(|window, _| crate::handle_of(window))??;
+            let carried = by_hand::file(&note)?;
+            let middle = (at.x + at.w / 4.0, at.y + at.h / 2.0);
+            let moods = self.where_is(Screen::Moods)?;
+            let refused = !by_hand::go(Step::Enter, &carried, window, (moods.x + moods.w / 2.0, moods.y + 200.0))?;
+            self.tell("the pane beside it takes no files", refused);
+            self.terminal(|terminal, cx| terminal.put("clear; cat ", cx))?;
+            let takes = by_hand::go(Step::Over, &carried, window, middle)?;
+            self.wait(400).await;
+            self.picture("m3-carried-over")?;
+            by_hand::go(Step::Drop, &carried, window, middle)?;
+            let typed = format!("\"{}\" ", note.to_string_lossy().replace('\\', "/"));
+            self.says("a file dropped on it types its path, in quotes", 2000, |says| {
+                says.replace('\n', "").contains(typed.trim())
+            })
+            .await?;
+            self.tell("the mouse showed it would", takes);
+            self.wait(400).await;
+            self.picture("m4-dropped")?;
+            self.keys("enter")?;
+            self.says("and the shell can find it", 2000, |says| says.starts_with("found by its path")).await?;
+            self.terminal(|terminal, cx| terminal.put("clear; ls -l ", cx))?;
+            let carried = by_hand::bytes("a lake.png", &std::fs::read(shots().join("m1-colours.png"))?)?;
+            for step in [Step::Enter, Step::Over, Step::Drop] {
+                by_hand::go(step, &carried, window, middle)?;
+            }
+            self.says("a picture that wasn't a file has a path too", 3000, |says| says.replace('\n', "").contains("dropped/a lake.png\"")).await?;
+            self.keys("enter")?;
+            self.says("and is there", 2000, |says| says.starts_with("-rw")).await?;
+        }
+
+        self.run_in_it("clear; seq 1 400")?;
+        self.says("it scrolls along", 3000, |says| says.contains("\n400")).await?;
+        self.terminal(|terminal, cx| terminal.scroll(alacritty_terminal::grid::Scroll::Delta(50), cx))?;
+        self.wait(50).await;
+        self.picture("m5-scrolling")?;
+        self.wait(300).await;
+        let scrolled = self.terminal(|terminal, _| terminal.scrolled())?;
+        self.keys("a")?;
+        let after = self.terminal(|terminal, _| terminal.scrolled())?;
+        self.tell(&format!("it scrolls back by {scrolled}, and typing goes to the end"), scrolled == 50 && after == 0);
+        self.keys("backspace")?;
+        self.ask(|desk, _| desk.frames())?;
+        let began = std::time::Instant::now();
+        self.run_in_it("clear; cat many")?;
+        self.says("a flood of lines gets through", 20_000, |says| says.contains("\n300000")).await?;
+        let (frames, took) = (self.ask(|desk, _| desk.frames().0)?, began.elapsed().as_secs_f32());
+        eprintln!("[test] 300000 lines took {took:.1} s, and the window drew {:.0} times a second", frames as f32 / took);
+
+        for (theme, name) in [("tokyo-night", "m6-tokyo-night"), ("catppuccin-latte", "m7-latte"), ("white", "m8-white")] {
+            self.ask(|desk, cx| desk.choose_theme(None, Some(theme), cx))?;
+            self.run_in_it("clear; cat show")?;
+            self.dressed(name).await?;
+        }
+        self.ask(|desk, cx| desk.make_of(Made::Terminal, cx))?;
+        self.ask(|desk, cx| desk.choose_theme(None, Some("gruvbox"), cx))?;
+        self.dressed("m9-terminal-look").await?;
+        self.ask(|desk, _| desk.frames())?;
+        self.wait(6000).await;
+        let frames = self.ask(|desk, _| desk.frames().0)?;
+        self.tell(&format!("left alone for six seconds, it drew {frames} times"), frames < 4);
+
+        for (how, does) in [("exit closes its pane", "exit"), ("Alt+W ends the shell and what runs in it", "sleep 1000")] {
+            let pid = self.terminal(|terminal, _| terminal.pid())?.context("it isn't running")?;
+            self.run_in_it(does)?;
+            self.wait(300).await;
+            if does != "exit" {
+                self.keys("alt-w")?;
+            }
+            self.until(how, 3000, |desk| desk.panes().iter().all(|(_, screen, _)| *screen != Some(Screen::Terminal))).await?;
+            self.wait(700).await;
+            let listed = Command::new("tasklist").args(["/NH", "/FI", &format!("PID eq {pid}")]).output()?;
+            self.tell("and nothing of it is left", !String::from_utf8_lossy(&listed.stdout).contains(&pid.to_string()));
+            if does == "exit" {
+                self.ask(|desk, cx| desk.open(Screen::Terminal, None, cx))?;
+                self.wait(60).await;
+                self.says("another one opens", 8000, |says| says.contains('$')).await?;
+            }
+        }
         Ok(())
     }
 
@@ -848,7 +1061,7 @@ impl Check<'_> {
                 ("a sticker someone drew (SVG)", drawing.to_vec(), true),
             ] {
                 let before = self.ask(|desk, _| desk.things().len())?;
-                let carried = by_hand::bytes(&bytes)?;
+                let carried = by_hand::bytes(name, &bytes)?;
                 let at = Desk::in_window((400.0, 420.0));
                 for step in [Step::Enter, Step::Over, Step::Drop] {
                     by_hand::go(step, &carried, window, at)?;
@@ -1269,6 +1482,24 @@ impl Check<'_> {
 }
 
 // A picture for the test, wider than it is high.
+// Everything a program can do with letters and colours.
+fn a_show() -> String {
+    let names = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
+    let line = |start: u8| names.iter().enumerate().map(|(nth, name)| format!("\x1b[{}m{name:<9}\x1b[0m", start + nth as u8)).collect::<String>();
+    let colours = [30, 90, 40, 100].map(line).join("\n");
+    let fades: String = (0..72).map(|nth| format!("\x1b[48;2;{};90;{}m ", nth * 3, 255 - nth * 3)).collect();
+    let cube: String = (16..88).map(|nth| format!("\x1b[48;5;{nth}m ")).collect();
+    format!(
+        "{colours}\n\n\x1b[1mbold\x1b[0m \x1b[1;34mbold blue\x1b[0m \x1b[3mslanted\x1b[0m \x1b[4munder\x1b[0m \x1b[21mtwice\x1b[0m \x1b[4:3mwavy\x1b[0m \
+        \x1b[9mthrough\x1b[0m \x1b[2mdim\x1b[0m \x1b[7mturned\x1b[0m\n\
+        ┌──────┬──────┐ ╔══════╗ ╭────╮ ░▒▓█▀▄▌▐ \x1b[44m ~ \x1b[34;42m\u{e0b0}\x1b[30m main \x1b[32;49m\u{e0b0}\x1b[0m \u{f07c} \u{e7a8}\n\
+        │ left │ right│ ║ both ║ │soft│ ▁▂▃▄▅▆▇█\n\
+        ├──────┼──────┤ ╚══════╝ ╰────╯ ⠋⠙⠹⠸ → ✓ ✗\n\
+        └──────┴──────┘ 日本語 한국어 🎉👍 cafe\u{301} != => ->\n\
+        {fades}\x1b[0m\n{cube}\x1b[0m\nthe end\n"
+    )
+}
+
 fn test_photo() -> image::RgbImage {
     image::RgbImage::from_fn(1500, 1000, |x, y| {
         let hill = 620.0 + 130.0 * (x as f32 / 210.0).sin();

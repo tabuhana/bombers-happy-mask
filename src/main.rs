@@ -9,6 +9,7 @@ mod play;
 mod screens;
 mod settings;
 mod studio;
+mod terminal;
 mod theme;
 mod tree;
 
@@ -131,5 +132,6 @@ fn square_corners(window: isize) {
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    terminal::forget_who_started_us();
     gpui_platform::application().with_assets(look::Assets).run(open);
 }

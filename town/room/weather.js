@@ -19,10 +19,11 @@ export const isChanging = () => !Object.values(sky).every(is_there);
 // How much of the light it takes, and of the sky.
 export const over = () => Math.max(sky.rain.at, sky.snow.at);
 
-export function set(falls, wind) {
-  sky.rain.to = falls === 'rain' ? 1 : 0;
-  sky.snow.to = falls === 'snow' ? 1 : 0;
-  sky.wind.to = wind ? 1 : 0;
+// `much` and `wind` are from 0 to 1. An older window says only whether there is any wind.
+export function set(falls, wind, much = 1) {
+  sky.rain.to = falls === 'rain' ? much : 0;
+  sky.snow.to = falls === 'snow' ? much : 0;
+  sky.wind.to = Number(wind);
 }
 
 const AT = `

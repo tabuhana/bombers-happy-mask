@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use bombers_shared::{Level, SoundKind};
+use bombers_shared::{Level, Press, SoundKind};
 use gpui::{ScrollEvent, SharedString};
 
 use super::*;
@@ -82,7 +82,7 @@ fn knob(of: Option<&str>) -> f32 {
 
 impl Desk {
     // As it was last chosen, also while the brain hasn't answered yet.
-    fn volume_of(&self, one: Option<&str>) -> f32 {
+    pub(super) fn volume_of(&self, one: Option<&str>) -> f32 {
         if let Some(waits) = self.brain.waits("volume", one).and_then(|to| to.parse().ok()) {
             return waits;
         }
@@ -115,7 +115,7 @@ impl Desk {
     }
 
     // Turned up, it can be heard again.
-    fn turn_volume(&mut self, one: Option<&str>, to: f32, cx: &mut Context<Self>) {
+    pub(super) fn turn_volume(&mut self, one: Option<&str>, to: f32, cx: &mut Context<Self>) {
         let to = to.clamp(0.0, 100.0).round();
         if to > 0.0 && self.is_muted(one) {
             self.mute(one, false, cx);
@@ -240,7 +240,8 @@ impl Desk {
         let sign = level.map(|level| match level.sound.kind {
             SoundKind::Game => "pad",
             SoundKind::Town => "cube",
-            SoundKind::Music | SoundKind::Call | SoundKind::App => "sound",
+            SoundKind::Music => "music",
+            SoundKind::Call | SoundKind::App => "sound",
         });
         let (mutes, takes) = (one.map(str::to_owned), one.map(str::to_owned));
         let thick = if one.is_none() { 8.0 } else { 5.0 };
@@ -248,6 +249,31 @@ impl Desk {
         let high = knob + 4.0;
         let along = (long - knob) * volume / 100.0;
         let bar = |w: f32| at_rect(div(), Rect { x: 0.0, y: (high - thick) / 2.0, w, h: thick }).rounded_full();
+        // What is on, with the keys that whoever plays it takes.
+        let song = level.map(|level| &level.sound).filter(|sound| self.brain.state.lock.shows_sound(sound)).and_then(|sound| {
+            let song = sound.song.as_ref()?;
+            let says = if song.by.is_empty() { song.title.clone() } else { format!("{}, {}", song.title, song.by) };
+            let press = |id: &'static str, sign: &'static str| {
+                row()
+                    .id((id, nth))
+                    .justify_center()
+                    .size(px(26.0))
+                    .flex_none()
+                    .rounded(corners(border() + 5.0))
+                    .cursor_pointer()
+                    .hover(|key| key.bg(colours().hover))
+                    .child(icon(sign, 1.1, colours().ink))
+                    .on_click(cx.listener(move |desk, _, _, cx| desk.press_music(id, cx)))
+            };
+            // These are for whatever plays now, so only that one has them.
+            let is_now = self.brain.state.mixer.now.as_deref() == Some(sound.id.as_str());
+            let plays = if sound.is_playing { "pause" } else { "play" };
+            let keys = is_now.then(|| {
+                let has_next = sound.can.contains(&Press::Next);
+                [Some(press("play-pause", plays)), has_next.then(|| press("next", "next"))].into_iter().flatten()
+            });
+            Some(row().gap(px(4.0)).child(one_line(words(says, 0.88)).flex_1()).children(keys.into_iter().flatten()))
+        });
         column()
             .flex_none()
             .gap(px(4.0))
@@ -271,6 +297,7 @@ impl Desk {
                             .on_click(cx.listener(move |desk, _, _, cx| desk.mute(mutes.as_deref(), !is_muted, cx))),
                     ),
             )
+            .children(song)
             .child(
                 div()
                     .id(("volume of", nth))

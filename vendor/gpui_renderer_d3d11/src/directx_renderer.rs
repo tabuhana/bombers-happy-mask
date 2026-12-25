@@ -247,7 +247,7 @@ impl D3D11Renderer {
         self.atlas.clone()
     }
 
-    fn pre_draw(&self, clear_color: &[f32; 4], depth_scale: f32, has_glass: bool) -> Result<()> {
+    fn pre_draw(&self, clear_color: &[f32; 4], depth_scale: f32, in_order: bool) -> Result<()> {
         let resources = self.resources.as_ref().expect("resources missing");
         let device_context = &self
             .devices
@@ -270,7 +270,7 @@ impl D3D11Renderer {
                 subpixel_enhanced_contrast,
                 is_bgr: is_bgr as u32,
                 depth_scale,
-                glass_scale: if has_glass { crate::glass::scale_of(self.hwnd) } else { 0.0 },
+                glass_scale: if in_order { crate::glass::scale_of(self.hwnd) } else { 0.0 },
                 _pad: 0,
             }],
         )?;
@@ -427,14 +427,14 @@ impl D3D11Renderer {
         background_appearance: WindowBackgroundAppearance,
     ) -> Result<()> {
         let depth_scale = quad_depth_scale(scene.quads.len());
-        let has_glass = scene.quads.iter().any(|quad| Glass::of(quad).is_some());
+        let in_order = scene.quads.iter().any(|quad| Glass::of(quad).is_some() || shape_of(quad).is_some_and(|cut| cut.is_hole()));
         self.pre_draw(
             &match background_appearance {
                 WindowBackgroundAppearance::Opaque => [1.0f32; 4],
                 _ => [0.0f32; 4],
             },
             depth_scale,
-            has_glass,
+            in_order,
         )?;
         self.upload_scene_buffers(scene)?;
 
@@ -444,8 +444,8 @@ impl D3D11Renderer {
             .and_then(|devices| devices.annotation.clone())
             .filter(|annotation| unsafe { annotation.GetStatus().as_bool() });
 
-        // Drawn ahead of everything, they would be seen through the glass they lie on.
-        if !scene.quads.is_empty() && !has_glass {
+        // Drawn ahead of everything, they would be seen through the glass they lie on, and a hole under them would go through them.
+        if !scene.quads.is_empty() && !in_order {
             let _annotation = annotation.as_ref().map(|annotation| {
                 Annotation::new(
                     annotation,
@@ -825,8 +825,8 @@ impl D3D11Renderer {
             };
             if let Some(glass) = glass {
                 pipeline.draw(&devices.device_context, &target, &quads[at], &glass)?;
-            } else if let Some(round) = shape {
-                pipeline.cut(&devices.device_context, &target, &quads[at], round)?;
+            } else if let Some(cut) = shape {
+                pipeline.cut(&devices.device_context, &target, &quads[at], cut)?;
             }
         }
         self.draw_quads(from, range.end - from)

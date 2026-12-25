@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -4 120 176">
+  <!-- In front of the marbles: the glass with its light, and the rim. The cork goes on top of this. -->
+  <path d="M36 32 L36 40 C16 44 12 52 12 68 L12 146 Q12 160 26 160 L94 160 Q108 160 108 146 L108 68 C108 52 104 44 84 40 L84 32 Z" fill="#ffffff" fill-opacity="{{sheen}}" stroke="{{line}}" stroke-width="1.5"/>
+  <g fill="none" stroke="#ffffff" stroke-linecap="round">
+    <path d="M17 70 C15 95 15 122 17 146" stroke-opacity="{{light_a}}" stroke-width="3.2"/>
+    <path d="M23 76 L23 92" stroke-opacity="{{light_b}}" stroke-width="1.6"/>
+    <path d="M102 74 L102 100" stroke-opacity="{{light_c}}" stroke-width="1.8"/>
+    <path d="M22 50 C30 44 40 43 46 42.5" stroke-opacity="{{light_d}}" stroke-width="2"/>
+    <path d="M26 154 Q60 158 94 154" stroke-opacity="{{light_e}}" stroke-width="1.4"/>
+  </g>
+  <rect x="31.5" y="26" width="57" height="9" rx="3.5" fill="{{glass}}" stroke="{{line}}" stroke-width="1.4"/>
+  <path d="M35 29 L84 29" stroke="#ffffff" stroke-opacity="{{light_f}}" stroke-width="1.2" stroke-linecap="round"/>
+</svg>

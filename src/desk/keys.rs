@@ -10,7 +10,7 @@ use gpui::KeyDownEvent;
 
 use super::*;
 use crate::brain::written;
-use crate::field::Field;
+use crate::field::{self, Field};
 
 const WIDE: f32 = 520.0;
 const HEAD: f32 = 50.0;
@@ -324,10 +324,10 @@ impl Desk {
     }
 
     fn ask_for(&mut self, what: Do, key: Key, is_first: bool, from: Option<Do>) {
-        self.ask_brain(|n| if is_first { Ask::FirstKey { n, what, from } } else { Ask::Key { n, what, key: Some(key), from } });
+        self.ask_of_keys(|n| if is_first { Ask::FirstKey { n, what, from } } else { Ask::Key { n, what, key: Some(key), from } });
     }
 
-    fn ask_brain(&mut self, ask: impl FnOnce(u64) -> Ask) {
+    fn ask_of_keys(&mut self, ask: impl FnOnce(u64) -> Ask) {
         if !self.brain.ask(ask) {
             self.say(NOT_ON);
         }
@@ -340,14 +340,14 @@ impl Desk {
         match line.first {
             Some(key) => self.give(line.what, key, true, cx),
             // It came without one.
-            None => self.ask_brain(|n| Ask::FirstKey { n, what: line.what, from: None }),
+            None => self.ask_of_keys(|n| Ask::FirstKey { n, what: line.what, from: None }),
         }
         cx.notify();
     }
 
     fn put_all_back(&mut self, cx: &mut Context<Self>) {
         self.keys.change = None;
-        self.ask_brain(|n| Ask::FirstKeys { n });
+        self.ask_of_keys(|n| Ask::FirstKeys { n });
         cx.notify();
     }
 
@@ -415,21 +415,8 @@ impl Desk {
     }
 
     fn draw_search(&self, cx: &App) -> Div {
-        let search = self.keys.search.read(cx);
-        let (text, chosen) = (search.text().to_owned(), search.selected());
-        let part = |range: std::ops::Range<usize>| words(text[range].to_owned(), 1.0).flex_none().whitespace_nowrap();
-        let caret = div().w(px(1.5)).h(px(19.0)).flex_none().when(self.keys.change.is_none(), |caret| caret.bg(colours().accent));
-        let line = row()
-            .relative()
-            .flex_1()
-            .h_full()
-            .overflow_hidden()
-            .child(part(0..chosen.start))
-            .when(!chosen.is_empty(), |line| line.child(part(chosen.clone()).bg(colours().selected)))
-            .child(caret)
-            .child(part(chosen.end..text.len()))
-            .when(text.is_empty(), |line| line.child(words("Search the keys", 1.0).text_color(colours().ink_soft)))
-            .child(div().absolute().inset_0().child(self.keys.search.clone()));
+        let caret = self.keys.change.is_none().then(|| colours().accent);
+        let line = field::line(&self.keys.search, Some("Search the keys"), 1.0, colours().ink_soft, caret, cx);
         row().h(px(HEAD)).flex_none().px(px(AIR + 10.0)).gap(px(11.0)).child(icon("search", 1.2, colours().ink)).child(line)
     }
 

@@ -48,6 +48,7 @@ const LARGEST_PHOTO: u32 = 1600;
 const LARGEST_WALLPAPER: u32 = 2560;
 const MOST_PIXELS: u64 = 200_000_000;
 const THUMB: u32 = 260;
+const WALL_CARD: u32 = 900;
 // The shadow is soft, so a small one stretched looks the same.
 const SHADE_SHRUNK: f32 = 4.0;
 const SHADE: (u8, u8, u8) = (0x0E, 0x08, 0x18);
@@ -133,6 +134,12 @@ pub fn is_drawing(bytes: &[u8]) -> bool {
     start.trim_start_matches('\u{FEFF}').trim_start().starts_with('<') && start.contains("<svg")
 }
 
+// There is nothing in any of its corners.
+fn is_cut_out(picture: &impl GenericImageView<Pixel = image::Rgba<u8>>) -> bool {
+    let (w, h) = picture.dimensions();
+    w > 0 && h > 0 && [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)].into_iter().all(|(x, y)| picture.get_pixel(x, y).0[3] < 16)
+}
+
 // GPUI takes blue first.
 fn to_show(mut pixels: RgbaImage) -> Arc<RenderImage> {
     for pixel in pixels.pixels_mut() {
@@ -205,7 +212,7 @@ impl Studio {
         let (w, h) = picture.dimensions();
         anyhow::ensure!(w > 0 && h > 0, "a picture of {w} by {h}");
         let shape = w as f32 / h as f32;
-        let is_cut_out = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)].into_iter().all(|(x, y)| picture.get_pixel(x, y).0[3] < 16);
+        let is_cut_out = is_cut_out(&picture);
         let mut hash = DefaultHasher::new();
         bytes.hash(&mut hash);
         let name = format!("{:016x}.{}", hash.finish(), ending);
@@ -231,6 +238,25 @@ impl Studio {
 
     pub fn thumb(&self, source: &Source) -> anyhow::Result<Arc<RenderImage>> {
         Ok(to_show(self.read(source, THUMB)?))
+    }
+
+    // A picture that something to open brings, small.
+    pub fn sign(&self, bytes: &[u8], largest: u32) -> anyhow::Result<Arc<RenderImage>> {
+        Ok(to_show(self.picture_of(bytes, largest)?))
+    }
+
+    // The user's own pictures, the newest first.
+    pub fn own(&self) -> Vec<Source> {
+        let kept = std::fs::read_dir(&self.folder).into_iter().flatten().flatten();
+        let mut own: Vec<_> = kept.filter_map(|file| Some((file.metadata().ok()?.modified().ok()?, file.file_name().into_string().ok()?))).collect();
+        own.sort_by(|a, b| b.cmp(a));
+        own.into_iter().map(|(_, name)| Source::File(name)).collect()
+    }
+
+    // What the wallpaper picker shows of it. A picture that is cut out can't be a wallpaper.
+    pub fn wall_card(&self, source: &Source) -> anyhow::Result<Option<Arc<RenderImage>>> {
+        let picture = self.read(source, WALL_CARD)?;
+        Ok((!is_cut_out(&picture)).then(|| to_show(picture)))
     }
 
     // How wide words are on a card, in its own unit.

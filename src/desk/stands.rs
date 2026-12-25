@@ -42,6 +42,29 @@ pub enum Falls {
     Snow,
 }
 
+// What is behind the room. The page draws it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Behind {
+    Forest,
+    City,
+    River,
+    // As the page writes one: #4f8a5b.
+    Colour(String),
+}
+
+impl Behind {
+    pub fn colour(colour: u32) -> Behind {
+        Behind::Colour(format!("#{:06x}", colour & 0xFFFFFF))
+    }
+
+    pub fn is_colour(&self) -> Option<u32> {
+        let Behind::Colour(written) = self else { return None };
+        let digits = written.strip_prefix('#').filter(|digits| digits.len() == 6)?;
+        u32::from_str_radix(digits, 16).ok()
+    }
+}
+
 const TILES: [(Part, (u8, u8)); 6] = [
     (Part::Desk, (0, 0)),
     (Part::Television, (1, 0)),
@@ -68,13 +91,15 @@ pub struct Stands {
     pub weather: Option<Falls>,
     // It goes with any of them.
     pub wind: bool,
+    // None is only the sky.
+    pub behind: Option<Behind>,
     pub tiles: BTreeMap<Part, (u8, u8)>,
     pub wall: BTreeMap<Part, (Side, u8)>,
 }
 
 impl Default for Stands {
     fn default() -> Stands {
-        Stands { look: "cosy".into(), hour: None, weather: Some(Falls::Clear), wind: false, tiles: TILES.into(), wall: WALL.into() }
+        Stands { look: "cosy".into(), hour: None, weather: None, wind: false, behind: None, tiles: TILES.into(), wall: WALL.into() }
     }
 }
 
@@ -106,6 +131,7 @@ impl Stands {
         mend(&mut self.tiles, &TILES, &cells);
         mend(&mut self.wall, &WALL, &hooks);
         self.hour = self.hour.filter(|hour| (0.0..24.0).contains(hour));
+        self.behind = self.behind.filter(|behind| !matches!(behind, Behind::Colour(_)) || behind.is_colour().is_some());
         if !looks.iter().any(|look| look.id == self.look) {
             self.look = Stands::default().look;
         }
@@ -124,7 +150,7 @@ impl Stands {
 
     // Everything but the time and the weather.
     pub fn is_laid_out_as(&self, other: &Stands) -> bool {
-        (&self.look, &self.tiles, &self.wall) == (&other.look, &other.tiles, &other.wall)
+        (&self.look, &self.behind, &self.tiles, &self.wall) == (&other.look, &other.behind, &other.tiles, &other.wall)
     }
 }
 
@@ -172,12 +198,22 @@ mod tests {
     }
 
     #[test]
+    fn what_is_behind_it_is_written_as_the_page_reads_it() {
+        let written = |behind| serde_json::to_string(&Stands { behind, ..Stands::default() }).unwrap();
+        assert!(written(Some(Behind::Forest)).contains(r#""behind":"forest""#));
+        assert!(written(Some(Behind::colour(0x0F8A5B))).contains(r##""behind":{"colour":"#0f8a5b"}"##));
+        let read = |behind: &str| serde_json::from_str::<Stands>(&format!(r#"{{"behind":{behind}}}"#)).unwrap().mended(&cosy()).behind;
+        assert_eq!(read(r##"{"colour":"#0f8a5b"}"##).and_then(|behind| behind.is_colour()), Some(0x0F8A5B));
+        assert_eq!((read(r#"{"colour":"green"}"#), read("null")), (None, None));
+    }
+
+    #[test]
     fn every_part_has_a_place_of_its_own() {
         let odd = r#"{"look":"gone","hour":99,"tiles":{"desk":[1,1],"money":[1,1],"health":[9,0],"sun":[2,2]},"wall":{"clock":["right",0]}}"#;
         let stands = serde_json::from_str::<Stands>(odd).unwrap().mended(&cosy());
         assert_eq!((stands.look.as_str(), stands.hour), ("cosy", None));
         // It was kept before there was any weather.
-        assert_eq!((stands.weather, stands.wind), (Some(Falls::Clear), false));
+        assert_eq!((stands.weather, stands.wind), (None, false));
         assert_eq!(stands.tiles.keys().copied().collect::<Vec<_>>(), [Part::Desk, Part::Television, Part::RecordPlayer, Part::Notebook, Part::Health, Part::Money]);
         assert_eq!((stands.tiles[&Part::Desk], stands.wall[&Part::Clock]), ((1, 1), (Side::Right, 0)));
         let mut tiles: Vec<_> = stands.tiles.values().collect();

@@ -3,12 +3,12 @@
 The part of Bombers you look at: home and the panes, drawn in Rust with [GPUI](https://github.com/zed-industries/gpui), and
 the swap to a web view when a game opens.
 
-It is early. What the panes say is made up.
+It is early. What the parts say is what you write in them: Bombers' brain keeps it, in a notebook on your own PC.
 
 ## Run it
 
 Windows 11, with Rust from `rust-toolchain.toml` (rustup gets it by itself). [Bombers' brain](https://github.com/tabuhana/bombers-notebook) has to lie
-beside this folder, as `../brain`. It is the program that keeps the settings, the themes and the keys, and the window starts it by itself when it
+beside this folder, as `../brain`, and [Link](https://github.com/tabuhana/bombers-link) as `../link`. The brain is the program that keeps the settings, the themes and the keys, and the window starts it by itself when it
 finds `bombers.exe` beside its own program:
 
 ```
@@ -20,7 +20,9 @@ cargo run --release
 
 Without the brain the window looks as it did last, and what is chosen waits until the brain is back.
 
-The controller key in the bar opens a three.js game from `../../../../game-vibes-kit/games`, which isn't part of this repo.
+The controller key in the bar goes to the games: a desk with a computer on it, whose screen is the games menu, and the consoles beside it. The desk is
+`../games/desk` and the games are in `../../../../game-vibes-kit/games`; neither is part of this repo, and without the desk the menu opens by itself.
+The programs that run console games are in `../consoles`. No console game comes with them: you point them at a file of your own.
 The key beside the window's own three switches between two looks: bars that float inside, or bars on the outside.
 
 Drop a picture on Home from a folder or a web page, or paste one, and it comes out in a frame. A sticker of your own works too: an
@@ -29,8 +31,21 @@ things, write on a picture's edge, change its frame and its tape, and take widge
 How new pictures come in is set there too, under Pictures. Home and copies of its pictures are kept in `saves/`. It remembers the file each came from,
 and the folder key in a picture's tools shows it. One that wasn't a file yet is saved in `saves/dropped/`.
 
+**Notebook, Calendar, Habits and Moods** are parts you open in a pane or keep small on Home. In the notebook you type, and `/` brings what else a line can be:
+headings, lists, boxes to tick, tables, columns, a picture, or a drawing with the pens. In the calendar, Alt+C, type a line such as `Swim every Friday at 18:00` under
+the date and it shows what it will be before you add it; pull over the hours of a day to make something there. Habits has a square for each day of the year, darker for
+more. In Moods a day's marbles fall in the month's jar. Ctrl+Z takes back the last thing in any of them.
+
+They are in the bar at the top too. A press there opens a small panel, and the key in its corner, or Return, makes it the whole part.
+
+**Weather** asks for a town once, and never guesses it. **Music** plays files, links and radio stations, and goes on when the window is closed. **Monitor** is how busy
+this PC is.
+
+**Alt+Space** opens everything there is; type a few letters of it. **Alt+B** opens the wallpapers. **Alt+L** locks parts, or all of Bombers, behind a PIN.
+
 The bar at the bottom opens what is used most: everything there is, the notebook, the terminal and the game. It stays out of sight until the mouse touches
-the bottom edge, or until Alt+M. The weather and the wind of the 3D Home are in Arrange, and left alone the room turns back to how it was looked at first.
+the bottom edge, or until Alt+M. Drag what is in it to another place, and right click it to keep it or take it out.
+The weather and the wind of the 3D Home are in Arrange, or follow the real forecast. Left alone the room turns back to how it was looked at first.
 
 The speaker in the bar has the volume of everything, of each thing that can be heard, and which speakers to use. The wheel over it turns everything up and
 down. Windows' own volume stays as it is.
@@ -64,7 +79,7 @@ The ring around it is the day. The sun follows the real time; drag it to pick an
 Arrange lets you pick things up and drop them on another place, and change the models, the time, the wallpaper and the theme.
 
 It is a page, in `town/room/`, made with Fuse, Bombers' games engine, which it looks for in `../games/engines/3d` and which isn't in this repo. It draws
-only while something moves. A set of models is a folder in `town/looks/` with a `look.json`; what it doesn't have comes from `cosy`.
+only while something moves. What lies behind the room, a forest, a city, a river or a colour, is in `town/behind/`. A set of models is a folder in `town/looks/` with a `look.json`; what it doesn't have comes from `cosy`.
 
 The models are made by scripts, in Blender 5.3. Name the parts to make only those:
 
@@ -79,7 +94,9 @@ In a game, touch the top edge for the bar, or press F10 to go between the game a
 cargo run --release --features pictures -- --check
 ```
 
-tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, `--check-glass` tries glass, `--check-terminal` tries the terminal with a shell that knows nothing of yours, `--check-town` tries Home in 3D and says how smooth it is, `--check-brain` tries the brain and its keys, `--check-keys` the keys as Windows sends them, `--check-key-list` the list of keys, `--check-picker` the theme picker, `--check-saver` the screensaver, and `--check-alone` doing without the brain. You don't see them: their window is outside every screen. Each has
+tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, `--check-glass` tries glass, `--check-terminal` tries the terminal with a shell that knows nothing of yours, `--check-town` tries Home in 3D and says how smooth it is, `--check-brain` tries the brain and its keys, `--check-keys` the keys as Windows sends them, `--check-key-list` the list of keys, `--check-picker` the theme picker, `--check-saver` the screensaver, `--check-parts` the built-in parts with a notebook of its own, `--check-shown` the weather, the music and the monitor
+from made-up numbers, `--check-games` the games menu, `--check-desk` the desk and the consoles, `--check-walls` the wallpapers, `--check-apps` the menu of everything,
+`--check-added` an app that was added with [Link](https://github.com/tabuhana/bombers-link), `--check-lock` the lock, and `--check-alone` doing without the brain. You don't see them: their window is outside every screen. Each has
 a Home and a brain of its own, and saves what it drew in `shots/`.
 
 ## Good to know
@@ -93,6 +110,6 @@ What takes the keys for words on a picture, `src/field.rs`, follows GPUI's own `
 
 `vendor/gpui_renderer_d3d11` is GPUI's own Windows renderer (Apache-2.0) with two changes, which have to be made again at each GPUI update:
 - One word in `src/directx_renderer.rs` has it draw over the web view instead of under it.
-- It draws glass, and gives the window its own corners: `src/glass.rs` and `src/glass.hlsl`, with a few lines for them in `build.rs`, `src/directx_renderer.rs` and `src/shaders.hlsl`.
+- It draws glass, gives the window its own corners, and leaves a hole where the page of an added app shows through: `src/glass.rs` and `src/glass.hlsl`, with a few lines for them in `build.rs`, `src/directx_renderer.rs` and `src/shaders.hlsl`.
   How the glass bends and catches light follows [liquid-glass-studio](https://github.com/iyinchao/liquid-glass-studio) (MIT,
   `vendor/gpui_renderer_d3d11/LICENSE-liquid-glass-studio`), by way of today's Bombers.

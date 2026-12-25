@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use bombers_shared::Do;
 use serde::{Deserialize, Serialize};
 
 use crate::screens::Screen;
@@ -285,6 +286,7 @@ impl Look {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum What {
     Widget(Screen),
+    // Only read, from before a picture could open something.
     Icon(Screen),
     Picture(Look),
 }
@@ -294,6 +296,12 @@ pub struct Thing {
     pub id: u32,
     pub what: What,
     pub at: Place,
+    // What a press on a picture does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens: Option<Do>,
+    // Which page of the notebook a widget shows. Without one it is the last that was open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
 }
 
 // A thing on the page as it is now: its middle, its size and how far it is turned.
@@ -497,7 +505,7 @@ impl What {
         match self {
             What::Widget(Screen::Weather) => (0.25, 0.31),
             What::Widget(Screen::Moods) => (0.21, 0.27),
-            What::Widget(Screen::Food | Screen::Calendar) => (0.24, 0.36),
+            What::Widget(Screen::Habits | Screen::Calendar) => (0.24, 0.36),
             What::Widget(_) => (0.2, 0.37),
             What::Icon(_) => (0.066, 0.0),
             What::Picture(look) => (look.size().0 / DRAWN_W, 0.0),
@@ -528,15 +536,13 @@ impl Board {
         for (what, x, y, w, h, turn) in [
             (What::Widget(Screen::Weather), 0.16, 0.215, 0.25, 0.31, 0.0),
             (art("art-poster", 2.0 / 3.0), 0.3825, 0.26, 0.155, 0.0, -2.2),
-            (What::Widget(Screen::Gifts), 0.5775, 0.26, 0.185, 0.36, 0.0),
+            (What::Widget(Screen::Notebook), 0.5775, 0.26, 0.185, 0.36, 0.0),
             (What::Picture(lake), 0.785, 0.24, 0.17, 0.0, 3.5),
             (art("art-sticker", 1.0), 0.286, 0.415, 0.073, 0.0, 8.0),
             (What::Widget(Screen::Moods), 0.155, 0.565, 0.21, 0.27, 0.0),
-            (What::Widget(Screen::Food), 0.4175, 0.7, 0.275, 0.36, 0.0),
-            (What::Widget(Screen::Piranesi), 0.685, 0.68, 0.2, 0.38, 0.0),
+            (What::Widget(Screen::Habits), 0.4175, 0.7, 0.275, 0.36, 0.0),
+            (What::Widget(Screen::Calendar), 0.685, 0.68, 0.2, 0.38, 0.0),
             (art("art-flowers", 8.0 / 15.0), 0.8825, 0.695, 0.141, 0.0, -2.5),
-            (What::Icon(Screen::Notebook), 0.1, 0.83, 0.066, 0.0, 0.0),
-            (What::Icon(Screen::Calendar), 0.185, 0.83, 0.066, 0.0, 0.0),
         ] {
             board.add(what, Place { x, y, w, h, turn });
         }
@@ -559,7 +565,7 @@ impl Board {
 
     fn add(&mut self, what: What, at: Place) -> u32 {
         self.made += 1;
-        self.things.push(Thing { id: self.made, what, at });
+        self.things.push(Thing { id: self.made, what, at, opens: None, page: None });
         self.made
     }
 
@@ -568,11 +574,26 @@ impl Board {
         self.add(what, Place { x: x / page.w, y: y / page.h, w, h, turn: 0.0 })
     }
 
+    pub fn put_page(&mut self, page: String, at: (f32, f32), on: Page) -> u32 {
+        let id = self.put_new(What::Widget(Screen::Notebook), at, on);
+        self.say_page(id, Some(page));
+        id
+    }
+
+    fn say_page(&mut self, id: u32, page: Option<String>) {
+        if let Some(thing) = self.thing_mut(id) {
+            thing.page = page;
+        }
+    }
+
     pub fn copy(&mut self, id: u32, page: Page) -> Option<u32> {
-        let Thing { what, mut at, .. } = self.thing(id)?.clone();
+        let Thing { what, mut at, opens, page: shows, .. } = self.thing(id)?.clone();
         at.x += 18.0 / page.w;
         at.y += 18.0 / page.h;
-        Some(self.add(what, at))
+        let id = self.add(what, at);
+        self.set_opens(id, opens);
+        self.say_page(id, shows);
+        Some(id)
     }
 
     pub fn thing(&self, id: u32) -> Option<&Thing> {
@@ -583,8 +604,15 @@ impl Board {
         self.things.iter_mut().find(|thing| thing.id == id)
     }
 
+    pub fn set_opens(&mut self, id: u32, opens: Option<Do>) {
+        if let Some(thing) = self.thing_mut(id).filter(|thing| matches!(thing.what, What::Picture(_))) {
+            thing.opens = opens;
+        }
+    }
+
+    // A page that was put here by itself doesn't count.
     pub fn has(&self, what: &What) -> bool {
-        self.things.iter().any(|thing| thing.what == *what)
+        self.things.iter().any(|thing| thing.what == *what && thing.page.is_none())
     }
 
     // The one on top at that point.
@@ -613,6 +641,20 @@ mod tests {
 
     fn near(a: (f32, f32), b: (f32, f32)) -> bool {
         (a.0 - b.0).hypot(a.1 - b.1) < 0.05
+    }
+
+    #[test]
+    fn a_picture_that_opens_something_is_kept_and_copied_so() {
+        let mut board = Board::first();
+        let of = |board: &Board, is_picture: bool| board.things.iter().find(|thing| matches!(thing.what, What::Picture(_)) == is_picture).unwrap().id;
+        let (picture, widget) = (of(&board, true), of(&board, false));
+        board.set_opens(picture, Do::read("open weather"));
+        board.set_opens(widget, Do::read("open weather"));
+        assert!(board.thing(widget).unwrap().opens.is_none());
+        let copy = board.copy(picture, PAGE).unwrap();
+        assert_eq!(board.thing(copy).unwrap().opens, Do::read("open weather"));
+        let again: Board = serde_json::from_str(&serde_json::to_string(&board).unwrap()).unwrap();
+        assert_eq!(again, board);
     }
 
     #[test]
@@ -747,8 +789,8 @@ mod tests {
         let mut board = Board::first();
         board.raise(&[1, 3], true);
         let order: Vec<_> = board.things.iter().map(|thing| thing.id).collect();
-        assert_eq!(order, [2, 4, 5, 6, 7, 8, 9, 10, 11, 1, 3]);
-        board.raise(&[11], false);
-        assert_eq!(board.things[0].id, 11);
+        assert_eq!(order, [2, 4, 5, 6, 7, 8, 9, 1, 3]);
+        board.raise(&[9], false);
+        assert_eq!(board.things[0].id, 9);
     }
 }

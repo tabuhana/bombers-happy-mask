@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-7.4 -7.4 14.8 14.8">
+  <!-- One marble, 14.8 across in the jar's units (radius 7.4), centred on 0,0. Its colour is the mood's own, the user's. -->
+  <defs>
+    <radialGradient id="m" cx="36%" cy="30%" r="74%">
+      <stop offset="0" stop-color="{{mood_lit}}"/>
+      <stop offset=".5" stop-color="{{mood}}"/>
+      <stop offset="1" stop-color="{{mood_deep}}"/>
+    </radialGradient>
+  </defs>
+  <circle r="7.4" fill="url(#m)"/>
+  <path d="M-4.6 1.4c2-2.6 5.2-.9 6.3 1.3s2.8 1.9 3.4.6" fill="none" stroke="#ffffff" stroke-opacity=".38" stroke-width="1.05" stroke-linecap="round"/>
+  <ellipse cx="-2.6" cy="-3.3" rx="2.4" ry="1.55" fill="#ffffff" fill-opacity=".66" transform="rotate(-28 -2.6 -3.3)"/>
+</svg>

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -4 120 176">
+  <!-- Behind the marbles: the shadow on the shelf and the back of the glass. -->
+  <ellipse cx="60" cy="161.5" rx="50" ry="4.2" fill="{{shadow}}"/>
+  <path d="M36 32 L36 40 C16 44 12 52 12 68 L12 146 Q12 160 26 160 L94 160 Q108 160 108 146 L108 68 C108 52 104 44 84 40 L84 32 Z" fill="{{glass}}" fill-opacity="{{glass_opacity}}"/>
+</svg>

@@ -1,16 +1,18 @@
 // Bombers' brain is a program of its own. It keeps the settings, the themes and the keys, and has the one list of what can be
 // done. This is the line to it, and what it last said.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use bombers_shared::{Ask, Choice, Do, Heard, Home, Key, Look, Mixer, OPEN, Press, Sound, State, Takes, Talk, Tell};
+use bombers_shared::parts::Notice;
+use bombers_shared::see::{See, Seen};
+use bombers_shared::{Ask, Choice, Do, Heard, Home, Key, Lock, Look, Mixer, OPEN, Press, Sound, State, Takes, Talk, Tell};
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use futures::future::{Either, select};
 use futures::{FutureExt, StreamExt};
 use gpui::{BackgroundExecutor, Keystroke, Task};
 
-use crate::desk::{GAME, GAME_NAME};
 use crate::screens::Screen;
 use crate::settings::write;
 
@@ -20,9 +22,9 @@ const WAITS_LONGEST: Duration = Duration::from_secs(6);
 const COPIED_AFTER: Duration = Duration::from_millis(500);
 
 // What is over once.
-const DOES: [&str; 18] = [
-    "home", "game", "panes", "close", "split", "expand", "arrange", "widgets", "pictures", "wallpaper", "undo", "redo", "bottom-bar", "keys",
-    "screensaver", "minimize", "maximize", "close-window",
+const DOES: [&str; 21] = [
+    "home", "apps", "game", "panes", "close", "split", "expand", "arrange", "widgets", "pictures", "wallpaper", "undo", "redo", "bottom-bar", "keys",
+    "screensaver", "locks", "minimize", "maximize", "close-window", "start",
 ];
 
 pub struct Brain {
@@ -36,15 +38,24 @@ pub struct Brain {
     pub early: Vec<(u64, Do)>,
     // What it was told can be heard here.
     sounds: Vec<Sound>,
+    // What it was told is looked at here, and what it last said of each.
+    sees: Vec<See>,
+    seen: BTreeMap<See, Seen>,
     copying: Option<Task<()>>,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum News {
     Changed,
+    Nothing,
     Do(u64, Do),
-    Done(Option<String>),
+    Done(u64, Option<String>),
+    // A reminder, or a timer that ended.
+    Notice(Notice),
+    // What was new in what was written has these ids now, in turn.
+    Wrote(u64, Vec<Option<String>>),
     Mixed,
+    Seen(See),
     // The play key, and the ones beside it, for a sound of ours.
     Press(String, Press),
     Lost(String),
@@ -64,7 +75,7 @@ fn look() -> Look {
         look.can.insert(id.into(), Vec::new());
     }
     look.can.insert(OPEN.into(), Screen::ALL.map(|screen| Choice::new(screen.id(), screen.name(), "")).into());
-    look.can.insert("play".into(), vec![Choice::new(GAME, GAME_NAME, "")]);
+    look.can.insert("play".into(), crate::games().iter().map(|game| Choice::new(&game.id, &game.name, "")).collect());
     look
 }
 
@@ -94,17 +105,19 @@ pub fn remembered() -> State {
     saved().unwrap_or_else(nothing)
 }
 
+// Nothing in it is unlocked any more.
 fn saved() -> Option<State> {
-    serde_json::from_slice(&std::fs::read(copy()).ok()?).ok()
+    let state: State = serde_json::from_slice(&std::fs::read(copy()).ok()?).ok()?;
+    Some(State { lock: state.lock.closed(), ..state })
 }
 
-fn nothing() -> State {
-    State { list: Vec::new(), chosen: Default::default(), themes: Vec::new(), mixer: Mixer::default() }
+pub fn nothing() -> State {
+    State { list: Vec::new(), chosen: Default::default(), themes: Vec::new(), mixer: Mixer::default(), lock: Lock::default() }
 }
 
 impl Brain {
     fn new(state: State) -> Brain {
-        Brain { talk: None, state, is_here: false, last: 0, unanswered: Vec::new(), early: Vec::new(), sounds: Vec::new(), copying: None }
+        Brain { talk: None, state, is_here: false, last: 0, unanswered: Vec::new(), early: Vec::new(), sounds: Vec::new(), sees: Vec::new(), seen: BTreeMap::new(), copying: None }
     }
 
     // Comes back once it is known what everything looks like, or that it takes too long.
@@ -124,14 +137,14 @@ impl Brain {
             match select(heard.next(), &mut late).await {
                 Either::Left((Some(said), _)) => match brain.hear(said) {
                     News::Do(n, what) => brain.early.push((n, what)),
-                    News::Done(Some(trouble)) => eprintln!("{trouble}"),
+                    News::Done(_, Some(trouble)) => eprintln!("{trouble}"),
                     News::Lost(why) => {
                         eprintln!("{why}");
                         break;
                     }
                     // There is no window yet to close.
                     News::Quit => std::process::exit(0),
-                    News::Changed | News::Done(None) | News::Mixed | News::Press(..) | News::Show => {}
+                    News::Changed | News::Nothing | News::Done(_, None) | News::Notice(_) | News::Wrote(..) | News::Mixed | News::Seen(_) | News::Press(..) | News::Show => {}
                 },
                 _ => break,
             }
@@ -146,6 +159,10 @@ impl Brain {
         let tell = match heard {
             Heard::Lost(why) => {
                 self.is_here = false;
+                // Nobody is there to say what is still open, or what plays.
+                self.state.lock = std::mem::take(&mut self.state.lock).closed();
+                self.hide_locked();
+                self.seen.retain(|see, _| *see == See::Weather);
                 return News::Lost(why);
             }
             Heard::Tell(tell) => tell,
@@ -159,6 +176,20 @@ impl Brain {
                     self.send(Ask::Do { n: *n, what: what.clone() });
                 }
                 self.send(Ask::Sounds(self.sounds.clone()));
+                self.send(Ask::Sees(self.sees.clone()));
+                self.hide_locked();
+            }
+            Tell::Lock(lock) => {
+                self.state.lock = lock;
+                self.hide_locked();
+            }
+            Tell::Seen { see, seen } => {
+                // The last words of something nobody looks at any more.
+                if !self.sees.contains(&see) {
+                    return News::Nothing;
+                }
+                self.seen.insert(see.clone(), *seen);
+                return News::Seen(see);
             }
             Tell::List(list) => self.state.list = list,
             Tell::Themes(themes) => self.state.themes = themes,
@@ -171,10 +202,13 @@ impl Brain {
             Tell::Do { n, what } => return News::Do(n, what),
             Tell::Done { n, trouble } => {
                 self.unanswered.retain(|(asked, _)| *asked != n);
-                return News::Done(trouble);
+                return News::Done(n, trouble);
             }
             // An AI's answer. There is no pane for it yet.
-            Tell::Words { .. } => return News::Done(None),
+            Tell::Words { .. } => return News::Nothing,
+            Tell::Wrote { n, ids } => return News::Wrote(n, ids),
+            // It has rung already.
+            Tell::Notice(notice) => return News::Notice(notice),
             Tell::Show => return News::Show,
             Tell::Quit => return News::Quit,
             Tell::Refused(why) => return News::Lost(why),
@@ -200,11 +234,50 @@ impl Brain {
 
     // Something that can't wait for it: whether the brain is there to hear it. What is wrong with it comes back like the rest.
     pub fn ask(&mut self, ask: impl FnOnce(u64) -> Ask) -> bool {
-        if self.is_here {
+        self.ask_for(ask).is_some()
+    }
+
+    // The same, with the number its answer will have.
+    pub fn ask_for(&mut self, ask: impl FnOnce(u64) -> Ask) -> Option<u64> {
+        self.is_here.then(|| {
             self.last += 1;
             self.send(ask(self.last));
+            self.last
+        })
+    }
+
+    // Link may have added some since. When it did, the list comes again.
+    pub fn look_for_apps(&self) {
+        if self.is_here {
+            self.send(Ask::Apps);
         }
-        self.is_here
+    }
+
+    // All that is on the screen now of what it knows. Said only when that is something else than before.
+    pub fn see(&mut self, mut sees: Vec<See>) {
+        sees.retain(|see| self.state.lock.shows(see.section()));
+        sees.sort();
+        if self.sees != sees {
+            self.sees = sees;
+            // These two are still worth showing until they are said again.
+            self.seen.retain(|see, _| self.sees.contains(see) || matches!(see, See::Weather | See::Music));
+            if self.is_here {
+                self.send(Ask::Sees(self.sees.clone()));
+            }
+        }
+    }
+
+    pub fn seen(&self, see: &See) -> Option<&Seen> {
+        self.seen.get(see)
+    }
+
+    pub fn forget(&mut self, see: &See) {
+        self.seen.remove(see);
+    }
+
+    fn hide_locked(&mut self) {
+        let lock = &self.state.lock;
+        self.seen.retain(|see, _| lock.shows(see.section()));
     }
 
     pub fn say_sounds(&mut self, sounds: Vec<Sound>) {
@@ -274,7 +347,7 @@ mod tests {
     }
 
     fn brain() -> Brain {
-        Brain::new(State { list: Vec::new(), chosen: chosen("happy-mask"), themes: Vec::new(), mixer: Mixer::default() })
+        Brain::new(State { list: Vec::new(), chosen: chosen("happy-mask"), themes: Vec::new(), mixer: Mixer::default(), lock: Lock::default() })
     }
 
     #[test]
@@ -290,6 +363,24 @@ mod tests {
         }
         brain.hear(Heard::Tell(Tell::Done { n: 3, trouble: None }));
         assert!(brain.is_settled());
+    }
+
+    #[test]
+    fn what_is_locked_is_forgotten_and_not_asked_for() {
+        let mut brain = brain();
+        let monitor = || Tell::Seen { see: See::Monitor, seen: Box::new(Seen::Trouble("a word".into())) };
+        brain.see(vec![See::Weather, See::Monitor]);
+        assert_eq!(brain.hear(Heard::Tell(monitor())), News::Seen(See::Monitor));
+        assert!(brain.seen(&See::Monitor).is_some());
+
+        let lock = Lock { is_made: true, locked: ["monitor".to_owned()].into(), ..Lock::default() };
+        brain.hear(Heard::Tell(Tell::Lock(lock)));
+        assert!(brain.seen(&See::Monitor).is_none());
+        brain.see(vec![See::Weather, See::Monitor]);
+        assert_eq!(brain.sees, [See::Weather]);
+        // One that was on its way.
+        assert_eq!(brain.hear(Heard::Tell(monitor())), News::Nothing);
+        assert!(brain.seen(&See::Monitor).is_none());
     }
 
     #[test]
@@ -324,6 +415,7 @@ mod tests {
             id: "game".into(),
             name: "Game".into(),
             kind: bombers_shared::SoundKind::Game,
+            section: None,
             is_playing: false,
             has_music: false,
             song: None,

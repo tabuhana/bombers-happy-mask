@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -4 120 176">
+  <!-- The cork, on top of everything. -->
+  <defs>
+    <linearGradient id="cork" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="{{cork_top}}"/>
+      <stop offset="1" stop-color="{{cork_foot}}"/>
+    </linearGradient>
+  </defs>
+  <path d="M38.5 8.5 Q60 4.5 81.5 8.5 L79.5 28 Q60 30.5 40.5 28 Z" fill="url(#cork)"/>
+  <ellipse cx="60" cy="8.3" rx="21.5" ry="3.4" fill="{{cork_lid}}"/>
+  <g fill="{{cork_pits}}" fill-opacity=".5">
+    <circle cx="47" cy="15" r=".9"/><circle cx="56" cy="21" r=".8"/><circle cx="68" cy="14" r="1"/>
+    <circle cx="74" cy="22" r=".8"/><circle cx="52" cy="25" r=".7"/><circle cx="63" cy="18" r=".7"/>
+  </g>
+</svg>

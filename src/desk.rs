@@ -1,59 +1,95 @@
 // The whole window: the inner screen area that holds Home, the panes over it, or a game, and the bar that slides over it.
 
+mod added;
+mod apps;
+mod books;
+pub mod calendar;
+mod cards;
+mod consoles;
 mod dock;
 mod does;
-mod dress;
+mod drawings;
+pub(crate) mod dress;
+mod flaps;
+mod games;
+pub mod habits;
 mod home;
 mod keys;
+mod locks;
+pub mod moods;
+mod parts;
 mod picker;
+pub mod player;
 mod saver;
+mod sees;
 mod sound;
 mod stands;
+mod table;
 pub mod town;
 mod volume;
+mod walls;
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use bombers_shared::{Do, Heard};
+use bombers_shared::{Do, Heard, Sound, SoundKind};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, Context, CursorStyle, DispatchPhase, Div, Entity, FocusHandle, InteractiveElement, IntoElement, ObjectFit,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Rgba, ScrollHandle, Stateful, StatefulInteractiveElement, Styled, StyledImage, Task,
+    MouseButton, SharedString, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Rgba, ScrollHandle, Stateful, StatefulInteractiveElement, Styled, StyledImage, Task,
     Window, WindowBackgroundAppearance, WindowControlArea, actions, canvas, div, img, point, prelude::FluentBuilder, px, rgb, rgba,
 };
 
 use crate::art::Art;
+use crate::book::Notebook;
 use crate::brain::Brain;
 use crate::drops::{self, Carried};
+use crate::field::{Redo, Undo};
+use crate::games::{Game, Runs};
+use crate::jar::Jars;
+use crate::kit::emoji;
 use crate::look::*;
 use crate::play::{self, News, Order};
-use crate::screens::{Said, Screen, choose};
+use crate::screens::{Screen, choose};
 use crate::settings::Settings;
 use crate::terminal::{Tells, Terminal};
 use crate::theme::{Theme, faint};
 use gpui_renderer_d3d11::{Glass, window_shape};
 use crate::tree::{Aim, Along, Rect, Side, Tree, way_to_split};
 
-use dock::Dock;
+use added::Added;
+use apps::Apps;
+use books::Books;
+use calendar::DatePage;
+use consoles::{Consoles, Runner};
+use dock::{Dock, Held};
 use dress::Dress;
+use flaps::Flap;
+use habits::HabitPage;
 pub use home::Ready;
 pub use stands::Falls;
+use games::Menu;
 use home::{Grip, Home};
 use keys::Keys;
 pub use keys::Spot as KeySpot;
+use locks::Locks;
+pub use locks::Spot as LockSpot;
+use moods::MoodPage;
 use picker::Picker;
+use table::Table;
+use player::{Player, Slide};
 pub use saver::Launch;
 use saver::Saver;
+use parts::Written;
+use sees::Towns;
+pub use sees::Watched;
 use town::Town;
 pub use volume::Spot as SoundSpot;
 use volume::Volume;
+use walls::Walls;
 
 actions!(bombers, [LetGo]);
-
-pub const GAME: &str = "apex-burn";
-pub const GAME_NAME: &str = "Apex Burn";
 
 const PANE_MOVES: Duration = Duration::from_millis(460);
 const PANE_FADES: Duration = Duration::from_millis(300);
@@ -62,7 +98,7 @@ const NUDGE: Duration = Duration::from_millis(320);
 // How far the mouse goes before a press on a pane's bar is a drag.
 const LIFTS_AFTER: f32 = 6.0;
 const VIEW_FADES: Duration = Duration::from_millis(420);
-const GAME_FADES: Duration = Duration::from_millis(380);
+const GAME_FADES: Duration = Duration::from_millis(520);
 // A game that hasn't drawn by then is shown as it is, with the way back over it.
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
 // How far the bar reaches into the inner area. Home and the panes start under it, a game doesn't.
@@ -123,36 +159,6 @@ impl Glide {
     }
 }
 
-// Something between there and not there. Turning back halfway carries on from where it was.
-struct Fade {
-    on: bool,
-    from: f32,
-    since: Instant,
-    takes: Duration,
-}
-
-impl Fade {
-    fn still(on: bool, takes: Duration) -> Fade {
-        let long_ago = Instant::now().checked_sub(takes).unwrap_or_else(Instant::now);
-        Fade { on, from: if on { 1.0 } else { 0.0 }, since: long_ago, takes }
-    }
-
-    fn now(&self) -> f32 {
-        let to = if self.on { 1.0 } else { 0.0 };
-        self.from + (to - self.from) * ease(share(self.since, self.takes))
-    }
-
-    fn go(&mut self, on: bool) {
-        if self.on != on {
-            (self.from, self.since, self.on) = (self.now(), Instant::now(), on);
-        }
-    }
-
-    fn is_moving(&self) -> bool {
-        self.since.elapsed() < self.takes
-    }
-}
-
 // The window's bar, which comes out from under the rim and goes back there.
 struct Bar {
     out: Fade,
@@ -176,10 +182,10 @@ enum Hand {
     Town,
     // How loud that is, or everything.
     Volume(Option<String>),
-}
-
-fn share(began: Instant, of: Duration) -> f32 {
-    (began.elapsed().as_secs_f32() / of.as_secs_f32()).min(1.0)
+    // Something for the bar at the bottom.
+    Dock(Held),
+    // A line or a band of the music player.
+    Music(Slide),
 }
 
 struct Pane {
@@ -187,6 +193,9 @@ struct Pane {
     // Nothing yet, while the user picks what to open here.
     screen: Option<Screen>,
     terminal: Option<Entity<Terminal>>,
+    book: Option<Entity<Notebook>>,
+    // One that was added with Link, instead of a screen of Bombers' own.
+    app: Option<Added>,
     filled: Instant,
     nudged: Option<Instant>,
     // Put behind the one that is expanded.
@@ -226,7 +235,14 @@ pub struct Desk {
     troubles: Vec<String>,
     home: Home,
     pub town: Town,
-    pub said: Said,
+    pub jars: Jars,
+    pub moods: MoodPage,
+    pub habits: HabitPage,
+    pub calendar: DatePage,
+    flap: Flap,
+    pub towns: Towns,
+    watched: Vec<Watched>,
+    pub player: Player,
     pub focus: FocusHandle,
     tree: Option<Tree>,
     panes: Vec<Pane>,
@@ -248,8 +264,14 @@ pub struct Desk {
     space: (f32, f32),
     bar: Bar,
     volume: Volume,
+    apps: Apps,
     keys: Keys,
+    locks: Locks,
     picker: Picker,
+    walls: Walls,
+    menu: Menu,
+    pub table: Table,
+    consoles: Consoles,
     saver: Saver,
     // When it was first there.
     opened: Instant,
@@ -261,6 +283,8 @@ pub struct Desk {
     strips_outside: Fade,
     mouse_was_here: bool,
     stage: Stage,
+    // The one that is open, or was last.
+    game: Game,
     game_is_open: bool,
     game_drew: bool,
     // Anything of it can be heard, its page can be told how loud it may be, and what it was told.
@@ -269,6 +293,14 @@ pub struct Desk {
     game_told: Option<String>,
     // What is under the window can be seen through it.
     sees_through: bool,
+    // What the pages of added apps were told: whether the mouse is theirs, which one has the keys, and what each of Bombers' own does.
+    pages_mouse: bool,
+    pages_keys: Option<u32>,
+    page_keys: Vec<Do>,
+    // Dots to a point, as the pages were last laid out.
+    pages_scale: f32,
+    written: Written,
+    books: Books,
     pub paces: Vec<String>,
     // When each frame was drawn, once the self-check has asked.
     times: Option<Vec<Option<Instant>>>,
@@ -317,6 +349,7 @@ impl Desk {
                 let ticks = desk.update(cx, |desk, cx| {
                     if !crate::is_checking() {
                         desk.saver_by_itself(play::idle(), cx);
+                        desk.lock_by_itself(play::idle(), cx);
                     }
                     cx.notify();
                 });
@@ -327,13 +360,21 @@ impl Desk {
         })
         .detach();
         let settings = Settings::of(&brain.state.chosen);
+        crate::region::follow(crate::region::Region::of(&brain.state.chosen));
         brain.keep_copy(cx.background_executor());
-        let desk = Desk {
+        let mut desk = Desk {
             window,
             troubles: Vec::new(),
             home: Home::new(ready, cx),
             town: Town::new(settings.in_3d),
-            said: Said::default(),
+            jars: Jars::new(cx.svg_renderer()),
+            moods: MoodPage::new(cx),
+            habits: HabitPage::new(cx),
+            calendar: DatePage::new(cx),
+            flap: Flap::new(),
+            towns: Towns::new(cx),
+            watched: Vec::new(),
+            player: Player::new(cx),
             focus: cx.focus_handle(),
             tree: None,
             panes: Vec::new(),
@@ -359,8 +400,15 @@ impl Desk {
                 has_mouse: false,
             },
             volume: Volume::default(),
+            apps: Apps::new(cx),
             keys: Keys::new(cx),
+            locks: Locks::new(!brain.state.lock.shows_anything(), cx),
             picker: Picker::default(),
+            walls: Walls::default(),
+            menu: Menu::new(crate::games()),
+            // The other checks are of the menu by itself.
+            table: Table::new(crate::games_desk().is_some() && (!crate::is_checking() || crate::check::asked() == "--check-desk")),
+            consoles: Consoles::new(crate::console_program().filter(|_| !crate::is_checking() || crate::check::asked() == "--check-desk"), cx),
             saver: Saver::after(launch),
             opened: Instant::now(),
             dock: Dock::default(),
@@ -371,17 +419,36 @@ impl Desk {
             brain,
             mouse_was_here: false,
             stage: Stage::Bombers,
+            game: Game::default(),
             game_is_open: false,
             game_drew: false,
             game_plays: false,
             game_hears: false,
             game_told: None,
             sees_through: false,
+            pages_mouse: false,
+            pages_keys: None,
+            page_keys: Vec::new(),
+            pages_scale: 1.0,
+            written: Written::default(),
+            books: Books::new(),
             paces: Vec::new(),
             times: None,
         };
-        play::order(Order::GameKey(desk.game_key()));
+        desk.tell_own_keys();
         desk
+    }
+
+    // Before another one comes: only one of them is ever out.
+    fn put_panels_away(&mut self, cx: &mut Context<Self>) {
+        self.show_apps(false, cx);
+        self.show_picker(false, cx);
+        self.show_walls(false, cx);
+        self.show_keys(false, cx);
+        self.show_locks(false, cx);
+        self.show_volume(false, cx);
+        self.show_flap(None, cx);
+        self.call_dock(false, cx);
     }
 
     fn whole(&self) -> Rect {
@@ -450,11 +517,13 @@ impl Desk {
         }
         self.in_use = Some(id);
         let to = self.placed().into_iter().find(|(placed, _)| *placed == id).map(|(_, rect)| rect).unwrap_or_default();
-        let now = Instant::now();
+        let (now, book) = (Instant::now(), self.book_for(screen, cx));
         self.panes.push(Pane {
             id,
             screen,
             terminal: terminal_for(id, screen, cx),
+            book,
+            app: None,
             filled: now,
             nudged: None,
             tucked: Fade::still(false, PANE_FADES),
@@ -465,9 +534,10 @@ impl Desk {
     }
 
     pub fn choose(&mut self, id: u32, screen: Screen, cx: &mut Context<Self>) {
-        let terminal = terminal_for(id, Some(screen), cx);
+        self.leave_book(id, cx);
+        let (terminal, book) = (terminal_for(id, Some(screen), cx), self.book_for(Some(screen), cx));
         if let Some(pane) = self.pane(id) {
-            (pane.screen, pane.terminal) = (Some(screen), terminal);
+            (pane.screen, pane.terminal, pane.book, pane.app) = (Some(screen), terminal, book, None);
             pane.filled = Instant::now();
             pane.scroll = ScrollHandle::new();
         }
@@ -498,6 +568,9 @@ impl Desk {
 
     // Draws it over the others on its way.
     fn raise(&mut self, id: u32) {
+        if self.panes.iter().any(|pane| pane.id == id && pane.app.is_some()) {
+            play::order(Order::Added(id, crate::added::Order::Raise));
+        }
         self.panes.sort_by_key(|pane| pane.id == id);
     }
 
@@ -529,10 +602,16 @@ impl Desk {
             let one = one.clone();
             return self.drag_volume(one.as_deref(), to.0, cx);
         }
+        if matches!(self.hand, Some(Hand::Dock(_))) {
+            return self.drag_dock(to, cx);
+        }
+        if let Some(Hand::Music(slide)) = self.hand {
+            return self.drag_slide(slide, to, cx);
+        }
         let (all, gap) = (self.whole(), self.gap());
         let Some(tree) = &mut self.tree else { return };
         match &mut self.hand {
-            None | Some(Hand::Board(_) | Hand::Town | Hand::Volume(_)) => return,
+            None | Some(Hand::Board(_) | Hand::Town | Hand::Volume(_) | Hand::Dock(_) | Hand::Music(_)) => return,
             Some(Hand::Line { after, off }) => {
                 let Some(line) = tree.place(all, gap).1.into_iter().find(|line| line.after == *after) else { return };
                 let along = if line.along == Along::Row { to.0 } else { to.1 };
@@ -568,27 +647,39 @@ impl Desk {
     // ---- terminals ----
 
     fn is_in_panes(&self) -> bool {
-        self.stage == Stage::Bombers && self.view == View::Panes
+        self.stage == Stage::Bombers && self.view == View::Panes && !self.is_at_games()
     }
 
     // The one the keys go to.
     pub fn terminal_in_use(&self) -> Option<&Entity<Terminal>> {
         let pane = self.panes.iter().find(|pane| Some(pane.id) == self.in_use && pane.closed.is_none())?;
-        pane.terminal.as_ref().filter(|_| self.is_in_panes())
+        pane.terminal.as_ref().filter(|_| self.is_in_panes() && self.shows_screen(Screen::Terminal))
     }
 
     // Those that can be seen, and where.
     fn terminals(&self) -> impl Iterator<Item = (u32, &Entity<Terminal>, Rect)> {
-        let seen = |pane: &&Pane| self.is_in_panes() && pane.closed.is_none() && self.expanded.is_none_or(|expanded| expanded == pane.id);
+        let shows = self.is_in_panes() && self.shows_screen(Screen::Terminal);
+        let seen = move |pane: &&Pane| shows && pane.closed.is_none() && self.expanded.is_none_or(|expanded| expanded == pane.id);
         self.panes.iter().filter(seen).filter_map(|pane| Some((pane.id, pane.terminal.as_ref()?, pane.glide.to)))
     }
 
     // What takes things dropped on it, in the window's own units.
     fn takes_drops(&self) -> Vec<Rect> {
-        if self.saver.has_window() || (self.view == View::Home && self.stage == Stage::Bombers && !self.in_3d()) {
+        if !self.brain.state.lock.shows_anything() {
+            return Vec::new();
+        }
+        let is_on_board = self.view == View::Home && self.stage == Stage::Bombers && !self.in_3d() && !self.is_at_games();
+        if self.saver.has_window() || self.walls.round.out.on || is_on_board || self.desk_takes_drops() {
             return vec![Rect { x: 0.0, y: 0.0, w: self.space.0 + RIM * 2.0, h: self.space.1 + RIM * 2.0 }];
         }
-        self.terminals().map(|(.., at)| Rect { x: at.x + RIM, y: at.y + RIM, ..at }).collect()
+        let places = self.terminals().map(|(.., at)| at).chain(self.books_seen().map(|(.., at)| at)).chain(self.music_at().map(|(_, at)| at));
+        places.map(|at| Rect { x: at.x + RIM, y: at.y + RIM, ..at }).collect()
+    }
+
+    // The music player's pane, while it can be seen.
+    fn music_at(&self) -> Option<(u32, Rect)> {
+        let is_seen = |pane: &&Pane| self.is_in_panes() && self.shows_screen(Screen::Music) && pane.closed.is_none() && self.expanded.is_none_or(|expanded| expanded == pane.id);
+        self.panes.iter().filter(is_seen).find(|pane| pane.screen == Some(Screen::Music)).map(|pane| (pane.id, pane.glide.to))
     }
 
     // Before each frame: every terminal knows its colours and how much room it has.
@@ -609,6 +700,9 @@ impl Desk {
             play::order(Order::TownMouse(does, at.0, at.1));
             return cx.notify();
         }
+        if matches!(hand, Hand::Music(_)) {
+            return self.drop_slide(lands, cx);
+        }
         if matches!(hand, Hand::Volume(_)) {
             // It can have been let go anywhere.
             if lands {
@@ -617,9 +711,11 @@ impl Desk {
             return cx.notify();
         }
         self.marker_shows.go(false);
-        if let Hand::Board(grip) = hand {
-            return self.drop_page(grip, cx);
-        }
+        let hand = match hand {
+            Hand::Board(grip) => return self.drop_page(grip, cx),
+            Hand::Dock(held) => return self.drop_in_dock(held, lands, cx),
+            hand => hand,
+        };
         if let (Hand::Pane { id, aim: Some(aim), .. }, Some(tree), true) = (hand, &mut self.tree, lands) {
             *tree = tree.moved(id, aim);
             self.raise(id);
@@ -629,6 +725,7 @@ impl Desk {
     }
 
     pub fn close(&mut self, id: u32, cx: &mut Context<Self>) {
+        self.leave_book(id, cx);
         let Some(pane) = self.pane(id) else { return };
         pane.closed = Some(Instant::now());
         if self.expanded == Some(id) {
@@ -719,6 +816,7 @@ impl Desk {
         self.strips_outside.go(self.settings.bars_outside);
         self.panes_key.go(self.tree.is_some());
         let stands = match (self.stage, self.view) {
+            _ if self.is_at_games() => Stands::Game,
             (Stage::Waiting | Stage::Leaving(_) | Stage::Game, _) => Stands::Game,
             (_, View::Home) => Stands::Home,
             (_, View::Panes) => Stands::Panes,
@@ -788,19 +886,41 @@ impl Desk {
         self.game_is_open
     }
 
-    fn to_game(&mut self, cx: &mut Context<Self>) {
+    // One at a time: another one that was going on ends.
+    fn to_game(&mut self, game: Game, cx: &mut Context<Self>) {
         if self.stage != Stage::Bombers {
             return;
         }
+        if !self.brain.state.lock.shows(bombers_shared::GAMES) {
+            return self.ask_for_games(Do::new("play").with(&game.id), cx);
+        }
+        if self.game_is_open && self.game != game {
+            self.game_opens(false);
+            // Its program saves and ends the one before by itself.
+            if !(self.is_on_console() && game.runs == Runs::OnConsole) {
+                self.run_game(Runner::Close);
+            }
+        }
+        if game.runs != Runs::OnConsole {
+            self.forget_the_desk();
+        }
+        self.stay_in_menu();
+        self.game = game;
         self.stage = Stage::Waiting;
         cx.notify();
         self.game_drew = self.game_is_open;
+        if self.menu.out.on {
+            self.menu.dive.go(true);
+        }
         if self.game_is_open {
-            play::order(Order::Show);
+            self.run_game(Runner::Show);
+            // Asleep it may not have heard how loud it can be.
+            self.game_told = None;
+            self.tell_level();
             return;
         }
         self.game_opens(true);
-        play::order(Order::Open(GAME));
+        self.run_game(Runner::Open);
         cx.spawn(async move |desk, cx| {
             cx.background_executor().timer(LONGEST_WAIT).await;
             let _ = desk.update(cx, |desk, cx| {
@@ -811,9 +931,9 @@ impl Desk {
         .detach();
     }
 
-    fn leave(&mut self, cx: &mut Context<Self>) {
+    fn go_in(&mut self, cx: &mut Context<Self>) {
         self.stage = Stage::Leaving(Instant::now());
-        play::order(Order::Enter);
+        self.run_game(Runner::Enter);
         cx.notify();
     }
 
@@ -821,21 +941,29 @@ impl Desk {
         match self.stage {
             Stage::Leaving(_) | Stage::Game => {
                 self.stage = Stage::Returning { began: Instant::now(), ends_game };
-                play::order(Order::Leave);
+                self.run_game(Runner::Leave);
+                self.hand_game_to_desk(cx);
             }
             Stage::Waiting => {
                 self.stage = Stage::Bombers;
+                self.menu.dive.go(false);
                 self.game_opens(self.game_is_open && !ends_game && self.game_drew);
-                play::order(if self.game_is_open { Order::Hide } else { Order::Close });
+                self.run_game(if self.game_is_open { Runner::Hide } else { Runner::Close });
+                self.turn_desk_round();
             }
             Stage::Bombers | Stage::Returning { .. } => {}
         }
         cx.notify();
     }
 
+    // Between the games menu and a game that is going on. Without one Games only comes and goes.
     pub fn swap(&mut self, cx: &mut Context<Self>) {
         match self.stage {
-            Stage::Bombers => self.to_game(cx),
+            Stage::Bombers if self.menu.out.on && self.game_is_open => {
+                self.forget_the_desk();
+                self.to_game(self.game.clone(), cx);
+            }
+            Stage::Bombers => self.show_games(!self.menu.out.on && !self.table.on, cx),
             _ => self.back(false, cx),
         }
     }
@@ -851,7 +979,15 @@ impl Desk {
             News::Pictured => {}
             News::Town(words) => self.hear_town(&words, cx),
             News::TownBroke(why) => self.town_broke(&why, cx),
+            News::Table(words) => self.hear_table(&words, cx),
+            News::TableBroke(why) => self.table_broke(&why, cx),
+            News::TableWantsLevel => self.table_wants_level(),
+            News::Added(pane, news) => self.hear_added(pane, news, cx),
+            News::Room(w, h) => self.console_has_room((w, h)),
+            News::Heard(on) => self.console_is_heard(on),
+            News::Key { code, down } => self.press_on_console(code, down),
             News::Back => self.back(false, cx),
+            News::Lock => self.choose_it(Do::new("lock"), cx),
             News::Top if self.stage == Stage::Game => self.mouse_at((0.0, 0.0), cx),
             // Out of the window, or over to the bar, which then hears of it.
             News::OverTop if !self.mouse_was_here => self.linger(cx),
@@ -862,11 +998,11 @@ impl Desk {
                 self.linger(cx);
             }
             News::Pace(pace) => {
-                eprintln!("[test] {GAME_NAME}: {pace}");
+                eprintln!("[test] {}: {pace}", self.game.name);
                 self.paces.push(pace);
             }
             News::Broke(why) => {
-                eprintln!("[test] {GAME_NAME} stopped: {why}");
+                eprintln!("[test] {} stopped: {why}", self.game.name);
                 self.back(true, cx);
             }
         }
@@ -886,20 +1022,26 @@ impl Desk {
             }
             Stage::Returning { began, ends_game } => {
                 let along = share(began, GAME_FADES);
-                if along >= 1.0 {
+                // The desk takes the window only once the game's last picture is on its glass.
+                if along >= 1.0 && !self.consoles.hides_desk() {
                     self.stage = Stage::Bombers;
+                    self.menu.dive.go(false);
                     self.game_opens(self.game_is_open && !ends_game);
-                    play::order(if ends_game { Order::Close } else { Order::Hide });
+                    self.run_game(if ends_game { Runner::Close } else { Runner::Hide });
                 }
                 ease(along)
             }
         }
     }
 
-    // The bomb mark: out of a game, or between Home and the panes.
+    // The bomb mark: out of a game or the games menu, or between Home and the panes.
     pub fn press_mark(&mut self, cx: &mut Context<Self>) {
         if self.stage != Stage::Bombers {
+            self.leave_menu(cx);
             self.back(true, cx);
+        } else if self.menu.out.on || self.table.on {
+            self.look_at(View::Home);
+            self.show_games(false, cx);
         } else if self.tree.is_some() {
             self.look_at(if self.view == View::Home { View::Panes } else { View::Home });
             cx.notify();
@@ -909,6 +1051,7 @@ impl Desk {
     // To the panes, also out of a game, which goes on behind them.
     fn press_panes(&mut self, cx: &mut Context<Self>) {
         if self.tree.is_some() {
+            self.leave_menu(cx);
             self.look_at(View::Panes);
             self.back(false, cx);
         }
@@ -917,7 +1060,7 @@ impl Desk {
     // ---- drawing ----
 
     fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let in_bombers = self.stage == Stage::Bombers;
+        let in_bombers = self.stage == Stage::Bombers && !self.is_at_games();
         let outside = self.outside.now();
         div()
             .relative()
@@ -926,16 +1069,7 @@ impl Desk {
             .size_full()
             .occlude()
             .child(floats(false, colours().plate, 1.0 - outside, false))
-            .child(
-                row()
-                    .absolute()
-                    .inset_0()
-                    .justify_center()
-                    .gap(em(0.6))
-                    .window_control_area(WindowControlArea::Drag)
-                    .child(strong(clock(), 0.96))
-                    .child(words(day(), 0.9).text_color(colours().ink_soft)),
-            )
+            .child(div().absolute().inset_0().window_control_area(WindowControlArea::Drag))
             .px(px(mix(4.0, 4.0 + RIM, outside)))
             .child(self.places(cx))
             .child(div().flex_1())
@@ -943,6 +1077,8 @@ impl Desk {
                 row()
                     .occlude()
                     .gap(px(BETWEEN))
+                    .child(self.draw_chips(cx))
+                    .child(div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(edge(false)))
                     .child(self.volume_key(cx))
                     .when(in_bombers && self.view == View::Home, |keys| keys.child(self.home_keys(cx)))
                     .when(in_bombers, |keys| {
@@ -1030,17 +1166,28 @@ impl Desk {
 
     fn widget_in_its_theme(&self, id: u32, screen: Screen, at: Rect, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let out = self.strips_outside.now();
-        let face = div().size_full().pt(px(under_strip(out))).children(screen.face(&self.said, at.h - (STRIP_AIR + STRIP) - frame_rim() * 2.0));
+        let room = (at.w - frame_rim() * 2.0, at.h - (STRIP_AIR + STRIP) - frame_rim() * 2.0);
+        let is_page = screen == Screen::Notebook && self.shows_screen(screen);
+        let face = match screen {
+            _ if !self.shows_screen(screen) => Some(self.draw_locked_face()),
+            _ if is_page => Some(self.draw_pinned(id, (room.1, under_strip(out)), cx)),
+            _ => screen.face(self, room, cx),
+        };
+        let (sign, name) = if is_page { self.pin_is_called(id) } else { (sign_of(screen.icon()), screen.name().into()) };
+        let face = div().size_full().pt(px(under_strip(out))).children(face);
         at_rect(frame(false, out), at)
             .shadow(shadow())
             .id(("widget", id))
             .child(paper().child(face))
-            .child(over_paper(out).child(strip(screen.icon(), screen.name(), false, out)))
+            .child(over_paper(out).child(strip(sign, name, false, out)))
             .when(live, |widget| {
                 widget
                     .cursor_pointer()
                     .hover(hovered)
-                    .on_click(cx.listener(move |desk, _, _, cx| desk.open(screen, Some(desk.from_home(at)), cx)))
+                    .on_click(cx.listener(move |desk, _, _, cx| match desk.from_home(at) {
+                        from if is_page => desk.open_pin(id, from, cx),
+                        from => desk.open(screen, Some(from), cx),
+                    }))
             })
     }
 
@@ -1052,25 +1199,23 @@ impl Desk {
         let id = pane.id;
         let in_use = self.in_use == Some(id);
         let is_expanded = self.expanded == Some(id);
-        let gone = pane.closed.map_or(0.0, |since| ease(share(since, PANE_FADES)));
-        let tucked = pane.tucked.now();
+        let (gone, tucked) = (pane.gone(), pane.tucked.now());
         let lifted = match self.hand {
             Some(Hand::Pane { id: carried, lifted: Some(since), .. }) if carried == id => ease(share(since, PANE_FADES)),
             _ => 0.0,
         };
-        let mut at = pane.glide.now().shrunk(1.0 - 0.06 * gone - 0.04 * tucked - 0.015 * lifted);
-        if let Some(since) = pane.nudged {
-            let along = share(since, NUDGE);
-            at.x -= 5.0 * (along * std::f32::consts::TAU).sin() * (1.0 - along * 0.3);
-        }
+        let at = pane.drawn_at().shrunk(1.0 - 0.015 * lifted);
         let (w, h) = pane.room();
         let out = self.strips_outside.now();
         let key_shows = self.expand_key.now();
         let came = ease(share(pane.filled, PANE_FADES));
-        let (sign, name) = pane.screen.map_or(("plus", "Open here"), |screen| (screen.icon(), screen.name()));
+        let (sign, name) = pane.called(cx);
         let content = match (&pane.terminal, pane.screen) {
+            _ if pane.app.is_some() => pane.app.as_ref().map(|app| self.draw_added(app, h, cx)),
+            (_, Some(screen)) if !self.shows_screen(screen) => Some(self.draw_locked_pane(screen, h - under_strip(out), cx)),
             (Some(terminal), _) => Some(terminal.clone().into_any_element()),
-            (None, Some(screen)) => screen.full(id, (w, h, under_strip(out)), &self.said, cx),
+            _ if pane.book.is_some() => pane.book.as_ref().map(|book| book.update(cx, |book, cx| book.draw((w, h, under_strip(out)), in_use, cx))),
+            (None, Some(screen)) => screen.full(id, (w, h), self, cx),
             (None, None) => Some(choose::full(id, h, cx)),
         };
         at_rect(frame(in_use, out), at)
@@ -1097,7 +1242,7 @@ impl Desk {
             .child(
                 over_paper(out)
                     .child(
-                        strip(sign, name, in_use, out)
+                        strip(sign, name.clone(), in_use, out)
                             .occlude()
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -1162,7 +1307,7 @@ impl Desk {
     }
 
     // Over the panes while one is carried: where it would land, and its name under the mouse.
-    fn draw_hand(&self) -> Vec<AnyElement> {
+    fn draw_hand(&self, cx: &App) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let shows = self.marker_shows.now();
         if shows > 0.0 {
@@ -1184,8 +1329,7 @@ impl Desk {
                 if row { CursorStyle::ResizeLeftRight } else { CursorStyle::ResizeUpDown }
             }
             Some(Hand::Pane { id, at, lifted: Some(since), .. }) => {
-                let screen = self.panes.iter().find(|pane| pane.id == *id).and_then(|pane| pane.screen);
-                let (sign, name) = screen.map_or(("plus", "Open here"), |screen| (screen.icon(), screen.name()));
+                let (sign, name) = self.panes.iter().find(|pane| pane.id == *id).map_or_else(|| (sign_of("plus"), "Open here".into()), |pane| pane.called(cx));
                 // A box as wide as any name, so the pill's middle stays under the mouse.
                 out.push(
                     div()
@@ -1205,7 +1349,7 @@ impl Desk {
                                 .px(em(0.9))
                                 .gap(em(0.5))
                                 .text_color(colours().ink)
-                                .child(icon(sign, 0.95, colours().ink))
+                                .child(sign)
                                 .child(strong(name, 0.86)),
                         )
                         .into_any_element(),
@@ -1231,18 +1375,23 @@ impl Desk {
         let turned = ease(share(self.view_since, VIEW_FADES));
         let home = if self.view == View::Home { turned } else { 1.0 - turned };
         let board = self.town.board.now();
+        // Under the games menu nothing of it is seen, and where the games desk is it would hide that.
+        let hides = self.menu_hides() || self.table.hides_all();
+        let stays = 1.0 - self.table.shows.now();
         let mut panes: Vec<AnyElement> = Vec::new();
-        if home < 1.0 {
+        if home < 1.0 && !hides {
             panes.extend(self.panes.iter().filter(|pane| pane.tucked.now() < 1.0).map(|pane| self.draw_pane(pane, cx)));
             panes.extend(self.draw_lines(cx));
-            panes.extend(self.draw_hand());
+            panes.extend(self.draw_hand(cx));
         }
         div()
             .absolute()
             .size_full()
             .when(self.town.shows.on, |desk| desk.child(self.draw_town(cx)))
-            .when(home > 0.0 && board > 0.0, |desk| desk.child(div().absolute().size_full().opacity(board).child(self.draw_home(home, cx))))
-            .when(home < 1.0, |desk| desk.child(div().absolute().size_full().opacity(1.0 - home).children(panes)))
+            .when(home > 0.0 && board > 0.0 && !hides, |desk| desk.child(div().absolute().size_full().opacity(board * stays).child(self.draw_home(home, cx))))
+            .when(home < 1.0 && !hides, |desk| desk.child(div().absolute().size_full().opacity((1.0 - home) * stays).children(panes)))
+            .when(self.is_at_table(), |desk| desk.child(self.draw_table(cx)))
+            .children(self.draw_menu(cx))
             .children(self.draw_dock(cx))
             .children(self.draw_note())
     }
@@ -1286,11 +1435,21 @@ impl Desk {
             || self.panes_key.is_moving()
             || self.stepped.elapsed() < STEPS
             || self.volume.is_moving()
+            || self.apps.out.is_moving()
+            || self.flap.out.is_moving()
+            || self.moods.is_moving()
+            || self.habits.is_moving()
+            || self.player.small.is_moving()
             || self.keys.out.is_moving()
-            || self.picker.is_moving()
+            || self.locks.is_moving()
+            || self.picker.round.is_moving()
+            || self.walls.round.is_moving()
+            || self.menu_moves()
+            || self.table.shows.is_moving()
             || self.saver.is_moving()
             || self.dock.is_moving()
             || self.home.is_moving()
+            || self.books.is_moving()
             || self.town.is_moving()
             || self.dress.is_changing()
             || self.marker.is_moving()
@@ -1301,6 +1460,7 @@ impl Desk {
                 pane.closed.is_some()
                     || pane.glide.is_moving()
                     || pane.tucked.is_moving()
+                    || pane.app.as_ref().is_some_and(Added::is_moving)
                     || pane.filled.elapsed() < PANE_FADES
                     || pane.nudged.is_some_and(|since| since.elapsed() < NUDGE)
             })
@@ -1318,9 +1478,18 @@ impl Render for Desk {
         }
         self.panes.retain(|pane| pane.closed.is_none_or(|since| since.elapsed() < PANE_FADES));
         self.keep_saver();
+        self.keep_locks(cx);
+        self.keep_seen(cx);
+        self.keep_books(window, cx);
+        self.jars.begin(window);
+        self.keep_added(window.scale_factor());
         self.keep_town(cx);
         let cover = self.cover();
-        let sees_through = matches!(self.stage, Stage::Leaving(_) | Stage::Game | Stage::Returning { .. }) || self.town.shows.now() > 0.0;
+        self.put_menu_behind(cx);
+        self.keep_menu();
+        self.keep_consoles();
+        self.keep_table(window.scale_factor(), cx);
+        let sees_through = matches!(self.stage, Stage::Leaving(_) | Stage::Game | Stage::Returning { .. }) || self.town.shows.now() > 0.0 || self.table.shows.now() > 0.0 || self.sees_pages();
         if self.sees_through != sees_through {
             self.sees_through = sees_through;
             window.set_background_appearance(if sees_through {
@@ -1332,14 +1501,21 @@ impl Render for Desk {
         let (outer, inner) = self.rounds(window, cover);
         self.keep_bar(cx);
         self.keep_dock();
+        self.keep_small_player();
         // A game has the keys to itself.
         if self.stage != Stage::Bombers {
             if self.saver.has_window() {
                 self.show_saver(false, cx);
             }
+            self.show_apps(false, cx);
+            self.show_flap(None, cx);
             self.show_picker(false, cx);
+            self.show_walls(false, cx);
             if self.keys.out.on {
                 self.show_keys(false, cx);
+            }
+            if self.locks.out.on {
+                self.show_locks(false, cx);
             }
         }
         self.fit_terminals(window, cx);
@@ -1362,7 +1538,7 @@ impl Render for Desk {
         let (side, rim) = (mix(BAR_AIR, 0.0, outside), mix(RIM, 0.0, outside));
         let desk = cx.entity().downgrade();
         // Under it nothing is seen, so nothing is drawn.
-        let hides = self.saver.has_window() && self.saver.hides_all();
+        let hides = self.is_all_hidden();
         let goes_on = self.is_moving();
         self.count_frame(goes_on);
         if goes_on {
@@ -1373,6 +1549,9 @@ impl Render for Desk {
             .relative()
             .track_focus(&self.focus)
             .on_action(cx.listener(|desk, _: &LetGo, _, cx| desk.let_go(cx)))
+            // What was typed is taken back where it was typed. This is for what comes before that.
+            .on_action(cx.listener(|desk, _: &Undo, _, cx| _ = desk.step_in_books(false, cx) || desk.step_in_parts(false, cx)))
+            .on_action(cx.listener(|desk, _: &Redo, _, cx| _ = desk.step_in_books(true, cx) || desk.step_in_parts(true, cx)))
             .capture_key_down(cx.listener(Self::press_own_key))
             .on_key_down(cx.listener(Self::press_key))
             .font_family(sans())
@@ -1380,7 +1559,7 @@ impl Render for Desk {
             .text_color(colours().ink)
             // Under the rim too, for when that is glass.
             .when(cover > 0.0 && !hides, |window| {
-                let shown = cover * (1.0 - self.town.shows.now());
+                let shown = cover * (1.0 - self.town.shows.now()) * (1.0 - self.table.shows.now()) * self.menu_leaves();
                 window.child(div().absolute().inset_0().opacity(shown).child(self.draw_wallpaper()))
             })
             .child(
@@ -1391,12 +1570,13 @@ impl Render for Desk {
                     .right(px(RIM))
                     .bottom(px(RIM))
                     .overflow_hidden()
-                    .opacity(cover)
+                    // The menu falls apart by itself in front of a game.
+                    .opacity(if self.menu.out.on { 1.0 } else { cover })
                     .when(cover > 0.0 && !hides, |inner| inner.child(self.bombers(cx))),
             )
             .child(self.plate(inner))
             // Over a game too.
-            .children([self.draw_volume(cx), self.draw_keys(cx), self.draw_picker(cx)].into_iter().flatten().map(|panel| {
+            .children([self.draw_locked_games(cx), self.draw_volume(cx), self.draw_flap(cx), self.draw_apps(cx), self.draw_keys(cx), self.draw_locks(cx), self.draw_picker(cx), self.draw_walls(cx), self.draw_over_dock(cx)].into_iter().flatten().map(|panel| {
                 div().absolute().top(px(RIM)).left(px(RIM)).right(px(RIM)).bottom(px(RIM)).overflow_hidden().child(panel)
             }))
             // Floating, it comes out from under the rim, and its shadow stays off it.
@@ -1411,6 +1591,7 @@ impl Render for Desk {
                         .child(self.bar(cx)),
                 ),
             )
+            .children(self.draw_lock(cx))
             .children(self.draw_saver(cx))
             .when(outer > 0.0, |window| {
                 let line = div().absolute().inset_0().rounded(px(outer)).border_1().border_color(edge(false));
@@ -1449,6 +1630,32 @@ impl Render for Desk {
 }
 
 impl Pane {
+    fn called(&self, cx: &App) -> (AnyElement, SharedString) {
+        match (&self.app, &self.book, self.screen) {
+            (Some(app), ..) => (sign_of("box"), app.name()),
+            (None, Some(book), Some(screen)) => {
+                let (sign, name) = book.read(cx).called();
+                (sign.map_or_else(|| sign_of(screen.icon()), |sign| emoji(sign.to_owned(), 0.95).into_any_element()), name.into())
+            }
+            (None, None, Some(screen)) => (sign_of(screen.icon()), screen.name().into()),
+            (None, _, None) => (sign_of("plus"), "Open here".into()),
+        }
+    }
+
+    // How far it has gone since it was closed.
+    fn gone(&self) -> f32 {
+        self.closed.map_or(0.0, |since| ease(share(since, PANE_FADES)))
+    }
+
+    fn drawn_at(&self) -> Rect {
+        let mut at = self.glide.now().shrunk(1.0 - 0.06 * self.gone() - 0.04 * self.tucked.now());
+        if let Some(since) = self.nudged {
+            let along = share(since, NUDGE);
+            at.x -= 5.0 * (along * std::f32::consts::TAU).sin() * (1.0 - along * 0.3);
+        }
+        at
+    }
+
     // Laid out for where it is going, so nothing jumps about on the way.
     fn room(&self) -> (f32, f32) {
         let edges = (border() + frame_rim()) * 2.0;
@@ -1471,7 +1678,7 @@ fn terminal_for(id: u32, screen: Option<Screen>, cx: &mut Context<Desk>) -> Opti
 }
 
 // A point of the window, counted from the inner area.
-fn inside(at: gpui::Point<gpui::Pixels>) -> (f32, f32) {
+pub fn inside(at: gpui::Point<gpui::Pixels>) -> (f32, f32) {
     (f32::from(at.x) - RIM, f32::from(at.y) - RIM)
 }
 
@@ -1500,7 +1707,12 @@ fn over_paper(outside: f32) -> Div {
         .overflow_hidden()
 }
 
-fn strip(sign: &'static str, name: &'static str, in_use: bool, outside: f32) -> Div {
+// The sign in a pane's or a widget's bar.
+fn sign_of(name: &'static str) -> AnyElement {
+    icon(name, 1.12, colours().ink).into_any_element()
+}
+
+fn strip(sign: AnyElement, name: impl Into<SharedString>, in_use: bool, outside: f32) -> Div {
     let air = px(STRIP_AIR * (1.0 - outside));
     div()
         .absolute()
@@ -1514,7 +1726,7 @@ fn strip(sign: &'static str, name: &'static str, in_use: bool, outside: f32) -> 
         .pr(px(2.0))
         .text_color(colours().ink)
         .when(outside < 1.0, |strip| strip.child(floats(in_use, if in_use { colours().item_in_use } else { colours().item }, 1.0 - outside, true)))
-        .child(icon(sign, 1.12, colours().ink).mr(em(0.5)))
+        .child(row().flex_none().mr(em(0.5)).child(sign))
         .child(one_line(strong(name, 0.86)).flex_1())
 }
 
@@ -1562,15 +1774,11 @@ fn window_key(sign: &'static str, does: WindowControlArea, hover: Rgba) -> State
 }
 
 fn clock() -> String {
-    let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-    format!("{}:{:02}", now.wHour, now.wMinute)
+    crate::region::region().time(jiff::Zoned::now().time())
 }
 
 fn day() -> String {
-    let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-    let days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    format!("{} {} {}", days[now.wDayOfWeek as usize % 7], now.wDay, months[(now.wMonth as usize + 11) % 12])
+    crate::region::region().day(jiff::Zoned::now().date(), true)
 }
 
 pub fn bind(cx: &mut App) {

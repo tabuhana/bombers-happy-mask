@@ -62,6 +62,7 @@ pub(super) enum Tab {
     Models,
     Time,
     Weather,
+    Behind,
 }
 
 const TABS: [(Tab, &str, &str); 4] = [
@@ -70,10 +71,11 @@ const TABS: [(Tab, &str, &str); 4] = [
     (Tab::Wallpaper, "wall", "Wallpaper"),
     (Tab::Theme, "theme", "Theme"),
 ];
-const TABS_IN_3D: [(Tab, &str, &str); 4] = [
+const TABS_IN_3D: [(Tab, &str, &str); 5] = [
     (Tab::Models, "cube", "Models"),
     (Tab::Time, "time", "Time"),
     (Tab::Weather, "rain", "Weather"),
+    (Tab::Behind, "trees", "Behind"),
     (Tab::Theme, "theme", "Theme"),
 ];
 
@@ -103,6 +105,10 @@ pub(super) enum Dial {
     Gap,
     Glass,
     Frost,
+    // The colour behind the 3D Home.
+    Hue,
+    Depth,
+    Light,
 }
 
 impl Dial {
@@ -116,13 +122,16 @@ impl Dial {
             Dial::Gap => 5,
             Dial::Glass => 6,
             Dial::Frost => 7,
+            Dial::Hue => 8,
+            Dial::Depth => 9,
+            Dial::Light => 10,
         }
     }
 
     // The setting it turns, if it is one.
     pub(super) fn id(self) -> Option<&'static str> {
         match self {
-            Dial::Border(_) | Dial::TapeWidth => None,
+            Dial::Border(_) | Dial::TapeWidth | Dial::Hue | Dial::Depth | Dial::Light => None,
             Dial::Round => Some("corners"),
             Dial::Thick => Some("border"),
             Dial::Gap => Some("gaps"),
@@ -169,7 +178,9 @@ pub(super) struct Shown {
 pub struct Ready {
     pub(super) studio: Studio,
     file: PathBuf,
-    board: Board,
+    pub(super) board: Board,
+    // Told once Home can be seen.
+    pub(super) icons_went: bool,
     cards: HashMap<u32, Shown>,
     pub(super) wall: Arc<RenderImage>,
     art: Vec<(Look, Arc<RenderImage>)>,
@@ -188,7 +199,7 @@ pub(super) struct Home {
     // The tape of the picked picture is picked, rather than the picture.
     on_tape: bool,
     // Where each slider's track begins, as it was last drawn.
-    tracks: Rc<[Cell<(f32, f32)>; 8]>,
+    tracks: Rc<[Cell<(f32, f32)>; 11]>,
     arranging: Fade,
     picked: Vec<u32>,
     shelf: Fade,
@@ -212,17 +223,33 @@ pub(super) struct Home {
     drawing: HashSet<u32>,
     broken: HashSet<u32>,
     wall_was: Option<(Arc<RenderImage>, Instant)>,
+    // The one that is on, or about to be. The picker tries on others than the board's.
+    wears: Source,
     note: Option<(SharedString, Instant)>,
 }
 
-fn load(file: &Path) -> Board {
-    let Ok(saved) = std::fs::read(file) else { return Board::first() };
-    serde_json::from_slice(&saved).unwrap_or_else(|error| {
+// Up to 20 Home was kept in another file. Those versions still read it, so it stays there as they left it.
+const FILE_BEFORE: &str = "home.json";
+
+fn read(file: &Path) -> Option<Board> {
+    let saved = std::fs::read(file).ok()?;
+    serde_json::from_slice(&saved).inspect_err(|error| eprintln!("{} could not be read: {error}", file.display())).ok()
+}
+
+// Home, and whether icons of apps by themselves went from it. The apps menu has all of them now.
+fn load(file: &Path) -> (Board, bool) {
+    if let Some(board) = read(file) {
+        return (board, false);
+    }
+    if file.exists() {
         // Kept aside, so whatever is wrong with it can still be put right by hand.
-        eprintln!("Home could not be read ({error}). It is kept as home-broken.json.");
-        let _ = std::fs::rename(file, file.with_file_name("home-broken.json"));
-        Board::first()
-    })
+        let _ = std::fs::rename(file, file.with_file_name("board-broken.json"));
+    }
+    let Some(mut board) = read(&file.with_file_name(FILE_BEFORE)) else { return (Board::first(), false) };
+    let many = board.things.len();
+    board.things.retain(|thing| !matches!(thing.what, What::Icon(_)));
+    let went = board.things.len() < many;
+    (board, went)
 }
 
 fn draw(studio: &Studio, look: Look, wide: u32, turn: f32, known: Option<Arc<Card>>) -> anyhow::Result<Shown> {
@@ -236,7 +263,7 @@ fn draw(studio: &Studio, look: Look, wide: u32, turn: f32, known: Option<Arc<Car
 
 impl Ready {
     pub fn make(studio: Studio, file: PathBuf, page: (f32, f32)) -> anyhow::Result<Ready> {
-        let board = load(&file);
+        let (board, icons_went) = load(&file);
         let page = Page { w: page.0 - RIM * 2.0, h: page.1 - RIM * 2.0 - UNDER_BAR };
         let mut cards = HashMap::new();
         for thing in &board.things {
@@ -258,15 +285,20 @@ impl Ready {
         let art = art.collect::<anyhow::Result<_>>()?;
         let walls = WALLPAPERS.iter().map(|name| Ok((Source::art(name), studio.thumb(&Source::art(name))?)));
         let walls = walls.collect::<anyhow::Result<_>>()?;
-        Ok(Ready { studio, file, board, cards, wall, art, walls })
+        Ok(Ready { studio, file, board, icons_went, cards, wall, art, walls })
     }
 }
 
 impl Home {
+    pub(super) fn widgets(&self) -> impl Iterator<Item = Screen> {
+        self.ready.board.things.iter().filter_map(|thing| if let What::Widget(screen) = thing.what { Some(screen) } else { None })
+    }
+
     pub fn new(ready: Ready, cx: &mut Context<Desk>) -> Home {
         let words = cx.new(|cx| Field::new(LONGEST_WORDS, cx));
         cx.observe(&words, |desk, _, cx| desk.words_changed(cx)).detach();
         Home {
+            wears: ready.board.wallpaper.clone(),
             ready,
             was: None,
             before: Vec::new(),
@@ -386,6 +418,25 @@ impl Home {
     }
 }
 
+impl Home {
+    pub(super) fn wallpaper(&self) -> &Source {
+        &self.ready.board.wallpaper
+    }
+
+    pub(super) fn wears(&self, source: &Source) -> bool {
+        self.wears == *source && self.wall_was.is_none()
+    }
+
+    pub(super) fn studio(&self) -> &Studio {
+        &self.ready.studio
+    }
+
+    // What the file was called that it was taken from.
+    pub(super) fn name_of(&self, source: &Source) -> Option<String> {
+        Some(self.ready.board.came_from(source)?.file_stem()?.to_string_lossy().into_owned())
+    }
+}
+
 impl Desk {
     fn page(&self) -> Page {
         Page { w: self.space.0.max(1.0), h: (self.space.1 - UNDER_BAR).max(1.0) }
@@ -396,7 +447,7 @@ impl Desk {
     }
 
     // A change made by a key rather than by hand: everything glides to where it goes.
-    fn change(&mut self, cx: &mut Context<Self>, does: impl FnOnce(&mut Board, Page)) {
+    pub(super) fn change(&mut self, cx: &mut Context<Self>, does: impl FnOnce(&mut Board, Page)) {
         self.stop_writing(cx);
         let (was, page) = (self.home.ready.board.clone(), self.page());
         does(self.board(), page);
@@ -406,6 +457,10 @@ impl Desk {
         self.home.picked.retain(|id| self.home.ready.board.thing(*id).is_some());
         self.follow_picks();
         cx.notify();
+    }
+
+    pub fn make_it_open(&mut self, picture: u32, opens: Option<Do>, cx: &mut Context<Self>) {
+        self.change(cx, |board, _| board.set_opens(picture, opens));
     }
 
     // Whether there was a step to take.
@@ -430,15 +485,34 @@ impl Desk {
 
     fn follow_wallpaper(&mut self, was: &Board, cx: &mut Context<Self>) {
         let source = self.home.ready.board.wallpaper.clone();
-        if source == was.wallpaper {
+        if source != was.wallpaper {
+            self.wear_wall(source, cx);
+        }
+    }
+
+    pub(super) fn choose_wall(&mut self, source: Source, cx: &mut Context<Self>) {
+        self.change(cx, |board, _| board.wallpaper = source);
+    }
+
+    pub(super) fn choose_wall_file(&mut self, cx: &mut Context<Self>) {
+        self.choose_picture(Goes::Wall, cx);
+    }
+
+    pub(super) fn take_wall(&mut self, given: Vec<Given>, cx: &mut Context<Self>) {
+        self.take_in(given, Goes::Wall, cx);
+    }
+
+    pub(super) fn wear_wall(&mut self, source: Source, cx: &mut Context<Self>) {
+        if self.home.wears == source {
             return;
         }
+        self.home.wears = source.clone();
         let studio = self.home.ready.studio.clone();
         cx.spawn(async move |desk, cx| {
             let wanted = source.clone();
             let drawn = cx.background_spawn(async move { studio.wallpaper(&source) }).await;
             let _ = desk.update(cx, |desk, cx| {
-                if desk.home.ready.board.wallpaper != wanted {
+                if desk.home.wears != wanted {
                     return;
                 }
                 match drawn {
@@ -623,6 +697,7 @@ impl Desk {
                     });
                 }
             }
+            Dial::Hue | Dial::Depth | Dial::Light => self.turn_tone(dial, along, cx),
             _ => {
                 if let Some(id) = dial.id() {
                     self.turn_shape(id, along, cx);
@@ -878,6 +953,7 @@ impl Desk {
         if let Some(was) = self.home.was.take() {
             self.home.commit(was);
         }
+        self.town.keep_tone();
         self.follow_picks();
         if let Grip::Things { moves: false, writes: Some((id, side)), .. } = grip {
             self.write_on(id, side, cx);
@@ -889,18 +965,37 @@ impl Desk {
     pub(super) fn let_go(&mut self, cx: &mut Context<Self>) {
         if self.saver.has_window() {
             self.show_saver(false, cx);
-        } else if self.picker.out.on {
+        } else if self.stage == Stage::Waiting && self.is_from_desk() {
+            // Its camera is still on the way to the console.
+            self.back(false, cx);
+        } else if self.let_go_of_locks(cx) {
+        } else if self.dock.is_asking() {
+            self.stop_asking(cx);
+        } else if self.picker.round.out.on {
             self.show_picker(false, cx);
+        } else if self.walls.round.out.on {
+            self.show_walls(false, cx);
+        } else if self.apps.out.on {
+            self.let_go_of_apps(cx);
         } else if self.keys.out.on {
             self.let_go_of_keys(cx);
         } else if self.hand.is_none() && self.volume.out.on {
             self.show_volume(false, cx);
+        } else if self.hand.is_none() && self.let_go_in_parts(cx) {
         } else if self.hand.is_none() && self.dock_is_called() {
             self.call_dock(false, cx);
+        } else if self.hand.is_none() && self.stage == Stage::Bombers && (self.menu.out.on || self.table.on) {
+            self.step_out_of_games(cx);
+        } else if self.hand.is_none() && self.let_go_in_books(cx) {
+        } else if self.hand.is_none() && self.types_in_music() {
+            self.type_in_music(false, cx);
+        } else if self.hand.is_none() && self.types_town() {
+            self.choose_town(false, cx);
         } else if matches!(self.hand, Some(Hand::Board(_))) {
             self.hand = None;
             self.home.tucked.go(false);
             self.home.guides.clear();
+            self.town.drop_tone();
             if let Some(was) = self.home.was.take() {
                 let now = std::mem::replace(self.board(), was);
                 self.home.set_off(&now);
@@ -964,8 +1059,17 @@ impl Desk {
             cx.stop_propagation();
             return self.show_saver(false, cx);
         }
-        if self.picker.out.on {
+        if self.press_in_locks(press, cx) {
+            return;
+        }
+        if self.picker.round.out.on {
             return self.press_in_picker(press, cx);
+        }
+        if self.walls.round.out.on {
+            return self.press_in_walls(press, cx);
+        }
+        if self.apps.out.on {
+            return self.press_in_apps(press, cx);
         }
         if self.keys.out.on {
             return self.press_in_keys(press, cx);
@@ -973,6 +1077,12 @@ impl Desk {
         if (self.hand.is_some() || self.volume.out.on || self.dock_is_called()) && press.keystroke.key == "escape" {
             cx.stop_propagation();
             return self.let_go(cx);
+        }
+        if (self.menu_is_on() && self.press_in_menu(press, cx)) || (self.is_at_table() && self.press_in_table(press)) {
+            return cx.stop_propagation();
+        }
+        if (self.types_town() && self.press_in_towns(press, cx)) || self.press_in_parts(press, cx) || self.press_in_music(press, cx) || self.press_in_books(press, cx) {
+            return cx.stop_propagation();
         }
         if let Some(what) = self.brain.does(&press.keystroke).cloned() {
             cx.stop_propagation();
@@ -984,7 +1094,7 @@ impl Desk {
     }
 
     pub(super) fn press_key(&mut self, press: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.view != View::Home || self.stage != Stage::Bombers {
+        if self.view != View::Home || self.stage != Stage::Bombers || self.is_at_games() || self.takes_pin() {
             return;
         }
         let (key, keys) = (press.keystroke.key.as_str(), press.keystroke.modifiers);
@@ -1040,7 +1150,7 @@ impl Desk {
     fn press_shelf(&mut self, what: What, cx: &mut Context<Self>) {
         let shelf = if self.home.shelf.on { RAIL + SHELF + INSET } else { 0.0 };
         if !matches!(what, What::Picture(_)) && self.home.ready.board.has(&what) {
-            self.change(cx, |board, _| board.things.retain(|thing| thing.what != what));
+            self.change(cx, |board, _| board.things.retain(|thing| thing.what != what || thing.page.is_some()));
             return;
         }
         let mut fresh = 0;
@@ -1076,9 +1186,28 @@ impl Desk {
 
     // What Windows says about pictures and files dragged over the window.
     pub(super) fn hear_carried(&mut self, carried: Carried, cx: &mut Context<Self>) {
+        if !self.brain.state.lock.shows_anything() {
+            return;
+        }
         if self.saver.has_window() {
             if let Carried::Dropped { given, .. } = carried {
                 self.take_art(given, cx);
+            }
+            return;
+        }
+        if self.walls.round.out.on {
+            match carried {
+                Carried::Dropped { given, .. } if given.is_empty() => self.say("That picture couldn’t be taken from there"),
+                Carried::Dropped { given, .. } => self.drop_wall(given, cx),
+                Carried::Over { .. } | Carried::Gone => return,
+            }
+            return cx.notify();
+        }
+        if self.desk_takes_drops() {
+            match carried {
+                Carried::Over { .. } => self.drag_over_desk(true),
+                Carried::Gone => self.drag_over_desk(false),
+                Carried::Dropped { given, .. } => self.drop_on_desk(given),
             }
             return;
         }
@@ -1098,6 +1227,25 @@ impl Desk {
                     self.say("That couldn’t be taken from there");
                 }
                 terminal.update(cx, |terminal, cx| terminal.take(given, cx));
+            }
+            return cx.notify();
+        }
+        let onto_book = over.and_then(|(x, y)| self.books_seen().find(|(.., at)| at.has(x, y)).map(|(id, book, at)| (id, book.clone(), at)));
+        if let Some((id, book, pane)) = onto_book {
+            self.mark((self.hand.is_none() && !is_dropped).then_some(pane));
+            if let Carried::Dropped { at, given } = carried {
+                self.use_pane(id, cx);
+                self.drop_in_book(book, at, given, cx);
+            }
+            return cx.notify();
+        }
+        let onto_music = over.and_then(|(x, y)| self.music_at().filter(|(_, at)| at.has(x, y)));
+        if let Some((id, at)) = onto_music {
+            self.mark((self.hand.is_none() && !is_dropped).then_some(at));
+            if let Carried::Dropped { given, .. } = carried {
+                self.use_pane(id, cx);
+                let paths = given.into_iter().filter_map(|given| if let Given::Path(path) = given { Some(path.to_string_lossy().into_owned()) } else { None });
+                self.add_music(paths.collect(), cx);
             }
             return cx.notify();
         }
@@ -1206,12 +1354,20 @@ impl Desk {
     // Sees to it that every picture is drawn as it should look now. The old one stays until the new one is ready.
     pub(super) fn draw_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.home.tidy();
-        // The keys go to a terminal while its pane is in use, and to the words while there is an edge to write on. The list of keys
+        // The keys go to a terminal or a notebook while its pane is in use, and to the words while there is an edge to write on. The list of keys
         // and the themes lie over all of it.
-        let wanted = match self.terminal_in_use() {
-            _ if self.picker.out.on || self.saver.has_window() => self.focus.clone(),
+        let types = self.terminal_in_use().filter(|_| !self.flap.out.on).map(|terminal| terminal.read(cx).focus.clone()).or_else(|| self.book_in_use().map(|book| book.read(cx).wants(cx)));
+        let wanted = match types {
+            _ if self.picker.round.out.on || self.walls.round.out.on || self.saver.has_window() => self.focus.clone(),
+            _ if self.takes_pin() => self.focus_of_pin(cx),
+            _ if self.apps.out.on => self.apps.focus(cx),
             _ if self.keys.out.on => self.keys.focus(cx).unwrap_or_else(|| self.focus.clone()),
-            Some(terminal) => terminal.read(cx).focus.clone(),
+            // The panel under the bar lies over the panes.
+            _ if self.flap.out.on => self.parts_want(cx).unwrap_or_else(|| self.focus.clone()),
+            Some(focus) => focus,
+            None if self.part_in_use().is_some() && self.parts_want(cx).is_some() => self.parts_want(cx).unwrap_or_else(|| self.focus.clone()),
+            None if self.types_in_music() => self.player.focus(cx),
+            None if self.types_town() => self.towns.search.read(cx).focus.clone(),
             None if self.home.writing.is_some() => self.home.words.read(cx).focus.clone(),
             None => self.focus.clone(),
         };
@@ -1377,30 +1533,23 @@ impl Desk {
         let around = |w: f32, h: f32| Rect { x: spot.x - w * size / 2.0, y: spot.y - h * size / 2.0, w: w * size, h: h * size };
         match &thing.what {
             What::Widget(screen) => self.widget(thing.id, *screen, around(spot.w, spot.h), live, cx).opacity(come).into_any_element(),
-            What::Icon(screen) => wearing(self.worn(Some(*screen)), || {
-                let (screen, at) = (*screen, around(spot.w, spot.h));
-                let part = at.w / 80.0;
-                at_rect(surface(false), at)
-                    .id(("icon", thing.id))
-                    .opacity(come)
-                    .shadow(shadow())
-                    .p(px(frame_rim() * part))
-                    .text_color(colours().ink)
-                    .child(token(screen, sheet(), 1.7 * part, 0.8 * part))
-                    .when(live, |tile| {
-                        tile.cursor_pointer()
-                            .hover(hovered)
-                            .on_click(cx.listener(move |desk, _, _, cx| desk.open(screen, Some(desk.from_home(at)), cx)))
-                    })
-                    .into_any_element()
-            }),
+            What::Icon(_) => div().into_any_element(),
             What::Picture(look) => match self.home.ready.cards.get(&thing.id) {
                 Some(shown) => {
                     // What is drawn may still have the look from before, so it goes where its own photo belongs.
                     let spot = refit(spot, look, &shown.look);
                     let (w, h) = (spot.w * shown.drawn.w * size, spot.w * shown.drawn.h * size);
                     let at = Rect { x: spot.x - w / 2.0, y: spot.y - h / 2.0, w, h };
-                    at_rect(img(shown.drawn.image.clone()).object_fit(ObjectFit::Fill), at).opacity(come).into_any_element()
+                    let picture = at_rect(img(shown.drawn.image.clone()).object_fit(ObjectFit::Fill), at).opacity(come);
+                    let Some(does) = thing.opens.clone().filter(|_| live) else { return picture.into_any_element() };
+                    // Only the picture itself, not the corners it leaves when it is turned.
+                    let takes = at_rect(div().id(("opens", thing.id)).cursor_pointer(), at).on_click(cx.listener(move |desk, press: &gpui::ClickEvent, _, cx| {
+                        let (x, y) = desk.on_page(press.position());
+                        if spot.has(x, y) {
+                            desk.go_or_do(does.clone(), cx);
+                        }
+                    }));
+                    div().child(picture).child(takes).into_any_element()
                 }
                 None => div().into_any_element(),
             },
@@ -1556,7 +1705,7 @@ impl Desk {
 
     // ---- the shelf, on the left ----
 
-    fn tabs(&self) -> &'static [(Tab, &'static str, &'static str); 4] {
+    fn tabs(&self) -> &'static [(Tab, &'static str, &'static str)] {
         if self.in_3d() { &TABS_IN_3D } else { &TABS }
     }
 
@@ -1577,7 +1726,7 @@ impl Desk {
         let tabs = self.tabs();
         let nth = |wanted: Tab| tabs.iter().position(|(tab, ..)| *tab == wanted).unwrap_or_default() as f32;
         let slid = mix(nth(home.tab_was), nth(home.tab), ease(share(home.tab_since, SLIDES)));
-        let keys = tabs.map(|(tab, sign, name)| {
+        let keys = tabs.iter().map(|&(tab, sign, name)| {
             column()
                 .id(name)
                 .items_center()
@@ -1590,6 +1739,7 @@ impl Desk {
                 .child(words(name, 0.74))
                 .on_click(cx.listener(move |desk, _, _, cx| desk.press_rail(tab, cx)))
         });
+        let keys: Vec<_> = keys.collect();
         let inner = match home.tab {
             Tab::Widgets => self.shelf_widgets(cx),
             Tab::Pictures => self.shelf_pictures(cx),
@@ -1598,6 +1748,7 @@ impl Desk {
             Tab::Models => self.shelf_looks(cx),
             Tab::Time => self.shelf_times(cx),
             Tab::Weather => self.shelf_weather(cx),
+            Tab::Behind => self.shelf_behind(cx),
         };
         // One piece: the shelf grows out of the rail, whose keys stay where they are.
         let (w, short) = (RAIL + SHELF * out, step * tabs.len() as f32 - BETWEEN + RAIL_AIR * 2.0 + 2.0);
@@ -1671,9 +1822,7 @@ impl Desk {
         let grid = |choices: Vec<Stateful<Div>>| div().flex().flex_wrap().gap(px(8.0)).children(choices);
         let widgets = Screen::ALL.into_iter().filter(|screen| screen.has_widget()).enumerate();
         let widgets = widgets.map(|(nth, screen)| choice("widget", nth, screen, What::Widget(screen), (TILE, 78.0))).collect();
-        let icons = Screen::ALL.into_iter().enumerate();
-        let icons = icons.map(|(nth, screen)| choice("icon", nth, screen, What::Icon(screen), (69.0, 69.0))).collect();
-        column().gap(px(8.0)).child(strong("Widgets", 0.9)).child(grid(widgets)).child(strong("Icons", 0.9).mt(px(6.0))).child(grid(icons))
+        column().gap(px(8.0)).child(strong("Widgets", 0.9)).child(grid(widgets))
     }
 
     fn shelf_pictures(&self, cx: &mut Context<Self>) -> Div {
@@ -1884,6 +2033,20 @@ impl Desk {
         if on_tape.is_none() && home.picked.iter().any(is_picture) {
             keys.push(tool("copy").on_click(cx.listener(|desk, _, _, cx| desk.copy_picked(cx))).into_any_element());
         }
+        // What it opens. One press more chooses something else, and the cross takes that away.
+        if look.is_some() && on_tape.is_none() {
+            let id = first.id;
+            let choose = bare_tool("opens").on_click(cx.listener(move |desk, _, _, cx| desk.choose_what_it_opens(id, cx)));
+            keys.push(line().into_any_element());
+            match &first.opens {
+                None => keys.push(choose.child(icon("opens", 1.15, colours().ink)).into_any_element()),
+                Some(does) => {
+                    keys.push(choose.bg(colours().on).child(self.draw_sign(does, 21.0)).into_any_element());
+                    keys.push(tool("x").on_click(cx.listener(move |desk, _, _, cx| desk.make_it_open(id, None, cx))).into_any_element());
+                }
+            }
+            keys.push(line().into_any_element());
+        }
         // Its file, in the folder it is in.
         if let Some(path) = look.filter(|_| on_tape.is_none()).and_then(|look| self.path_of(&look.source)) {
             keys.push(tool("folder").on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&path))).into_any_element());
@@ -1967,7 +2130,7 @@ impl Desk {
     }
 
     pub fn is_saved(&self) -> bool {
-        load(&self.home.ready.file) == self.home.ready.board
+        read(&self.home.ready.file).as_ref() == Some(&self.home.ready.board)
     }
 
     // Where to take hold of a slider, and to let go for that much of it. The picked picture's border, the new ones', the tape's width.
@@ -2050,7 +2213,7 @@ fn line() -> Div {
     div().w(px(1.0)).h(px(20.0)).flex_none().mx(px(3.0)).bg(edge(false))
 }
 
-fn ring(id: (&'static str, usize), chosen: bool) -> Stateful<Div> {
+pub(super) fn ring(id: (&'static str, usize), chosen: bool) -> Stateful<Div> {
     row()
         .id(id)
         .justify_center()
@@ -2062,7 +2225,7 @@ fn ring(id: (&'static str, usize), chosen: bool) -> Stateful<Div> {
         .hover(move |ring| if chosen { ring } else { ring.border_color(colours().grip) })
 }
 
-fn swatch(colour: u32) -> AnyElement {
+pub(super) fn swatch(colour: u32) -> AnyElement {
     div().size(px(15.0)).rounded_full().border_1().border_color(edge(false)).bg(rgb(colour)).into_any_element()
 }
 
@@ -2095,7 +2258,7 @@ fn token(screen: Screen, sheet: Sheet, sign: f32, name: f32) -> Div {
                 .bg(sheet.paper())
                 .child(icon(screen.icon(), sign, sheet.ink)),
         )
-        .child(one_line(words(screen.short_name(), name)).flex_none().max_w_full().pt(em(0.12 * name)))
+        .child(one_line(words(screen.name(), name)).flex_none().max_w_full().pt(em(0.12 * name)))
 }
 
 fn tile(id: (&'static str, usize), high: f32) -> Stateful<Div> {

@@ -37,7 +37,7 @@ fn seed() -> u32 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |since| since.subsec_nanos() ^ since.as_secs() as u32)
 }
 
-fn read_art() -> Rc<Art> {
+pub(super) fn read_art() -> Rc<Art> {
     let folder = crate::brain::home().inspect_err(|error| eprintln!("no folder to read art from: {error:#}")).ok();
     Rc::new(Art::of(folder.as_ref().map(|home| home.folder.as_path())))
 }
@@ -59,18 +59,28 @@ fn colour_of(seen: &Seen, worn: &Worn) -> Rgba {
     faint(blend(colour, hot, seen.heat), seen.shows)
 }
 
-// The ground, the dust that drifts over it, and the letters. Without an act they are all there, for as long as it takes.
 fn draw(art: &Art, act: Option<Act>, at: f32, worn: &Worn, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-    let scale = window.scale_factor();
+    draw_ground(act.map(|_| at), worn, bounds, window);
+    draw_letters(art, act, at, worn, bounds, window, cx);
+}
+
+// The ground, and the dust that drifts over it.
+pub(super) fn draw_ground(dust: Option<f32>, worn: &Worn, bounds: Bounds<Pixels>, window: &mut Window) {
     let room = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     window.paint_quad(fill(bounds, Rgba { a: 1.0, ..worn.colours.plate }));
-    if act.is_some() {
+    if let Some(at) = dust {
         for nth in 0..DUST {
             let mote = art::mote(nth, at);
             let spot = bounds.origin + point(px(mote.at.0 * room.0), px(mote.at.1 * room.1));
             window.paint_quad(fill(Bounds::new(spot, size(px(mote.size), px(mote.size))), faint(worn.colours.ink_soft, mote.shows)));
         }
     }
+}
+
+// Without an act they are all there, for as long as it takes.
+pub(super) fn draw_letters(art: &Art, act: Option<Act>, at: f32, worn: &Worn, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let scale = window.scale_factor();
+    let room = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     let cell = letter(art, room, scale);
     let (wide, high) = (cell.0 as f32 / scale, cell.1 as f32 / scale);
     let dots = |n: f32| (n * scale).round() / scale;
@@ -142,10 +152,7 @@ impl Saver {
 impl Desk {
     pub(super) fn show_saver(&mut self, on: bool, cx: &mut Context<Self>) {
         if on && !self.saver.has_window() {
-            self.show_picker(false, cx);
-            self.show_keys(false, cx);
-            self.show_volume(false, cx);
-            self.call_dock(false, cx);
+            self.put_panels_away(cx);
             self.saver = Saver { out: Fade::still(false, FADES), is_launch: false, art: read_art(), act: Act::after(None, seed()), began: Instant::now() };
         }
         self.saver.out.go(on);
@@ -159,6 +166,9 @@ impl Desk {
         if saver.is_launch {
             if is_there || self.opened.elapsed() > WAITS_FOR_TOWN {
                 saver.out.go(false);
+                if std::mem::take(&mut self.home.ready.icons_went) {
+                    self.say("The icons of apps left Home. Alt+Space has all of them");
+                }
             }
         } else if saver.out.on && Act::is_over(saver.began.elapsed().as_secs_f32()) {
             (saver.act, saver.began) = (Act::after(Some(saver.act), seed()), Instant::now());
@@ -182,14 +192,28 @@ impl Desk {
         let Saver { is_launch, ref art, act, began, .. } = self.saver;
         let (art, at, worn) = (art.clone(), began.elapsed().as_secs_f32(), worn());
         let act = (!is_launch).then_some(act);
+        let song = self.saver.has_window().then(|| self.draw_song_below()).flatten();
         let saver = div()
             .id("screensaver")
             .absolute()
             .inset_0()
             .opacity(out)
             .when(self.saver.has_window(), |saver| saver.occlude().on_any_mouse_down(cx.listener(|desk, _, _, cx| desk.show_saver(false, cx))))
-            .child(canvas(|_, _, _| (), move |bounds, _, window, cx| draw(&art, act, at, &worn, bounds, window, cx)).absolute().size_full());
+            .child(canvas(|_, _, _| (), move |bounds, _, window, cx| draw(&art, act, at, &worn, bounds, window, cx)).absolute().size_full())
+            .children(song);
         Some(saver.into_any_element())
+    }
+
+    // What plays, below the art.
+    fn draw_song_below(&self) -> Option<Div> {
+        let music = self.music().filter(|music| music.is_playing)?;
+        let track = music.now.as_ref()?;
+        let song = column()
+            .min_w_0()
+            .child(one_line(strong(track.song.title.clone(), 1.05)))
+            .children(player::by_whom(track).map(|by| one_line(words(by, 0.92).text_color(colours().ink_soft))));
+        let line = row().max_w(px(460.0)).gap(px(14.0)).text_color(colours().ink).child(self.draw_cover(track, 48.0)).child(song);
+        Some(row().absolute().left_0().right_0().bottom(px(46.0)).justify_center().child(line))
     }
 
     // ---- art of the user's own ----

@@ -38,6 +38,13 @@ pub fn window_shape(round: f32) -> Background {
     linear_gradient(-1.0 - pack([round, 0.0, 0.0]), linear_color_stop(black, SHAPES), linear_color_stop(black, 0.0))
 }
 
+/// Cuts a hole into all that is drawn so far, as round at its corners below. What lies under the window's drawing is seen
+/// through it. It fades with what it belongs to.
+pub fn window_hole(round: f32) -> Background {
+    let black = Hsla { h: 0.0, s: 0.0, l: 0.0, a: 1.0 };
+    linear_gradient(-1.0 - pack([round, HOLE, 0.0]), linear_color_stop(black, SHAPES), linear_color_stop(black, 0.0))
+}
+
 /// The colour for a shadow that glass casts, which falls that many of the app's pixels, whole ones. It isn't drawn under
 /// the glass, where it would be seen through it.
 pub fn shadow_of_glass(colour: Hsla, falls: f32) -> Hsla {
@@ -70,16 +77,35 @@ impl Parts {
     }
 }
 
-/// How round the window is to be, if that is what this is for.
-pub(crate) fn shape_of(quad: &Quad) -> Option<f32> {
-    let parts = Parts::of_ours(&quad.background)?;
-    (parts.first[4] == SHAPES).then(|| unpack(-1.0 - parts.angle)[0])
+/// What is cut: all but a shape that is this round, or a hole that is, and how much of that.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Cut {
+    round: f32,
+    hole: f32,
+}
+
+impl Cut {
+    pub(crate) fn is_hole(self) -> bool {
+        self.hole > 0.0
+    }
+
+    fn read(fill: &Background) -> Option<Cut> {
+        let parts = Parts::of_ours(fill)?;
+        let [round, kind, _] = unpack(-1.0 - parts.angle);
+        (parts.first[4] == SHAPES).then(|| Cut { round, hole: if kind == HOLE { parts.first[3] } else { 0.0 } })
+    }
+}
+
+pub(crate) fn shape_of(quad: &Quad) -> Option<Cut> {
+    Cut::read(&quad.background)
 }
 
 const _: () = assert!(size_of::<Parts>() == size_of::<Background>());
 const GRADIENT: u32 = 1;
 /// Where a pane has how strong its colour is, which is never over 1.
 const SHAPES: f32 = 2.0;
+/// Where a pane has how far in its hole begins.
+const HOLE: f32 = 1.0;
 const FROSTS: f32 = 32.0;
 const GRAIN: f32 = 0.045;
 
@@ -323,15 +349,21 @@ impl GlassPipeline {
         Ok(())
     }
 
-    pub fn cut(&self, context: &ID3D11DeviceContext, on: &Target, quad: &Quad, round: f32) -> Result<()> {
-        let place = quad.bounds;
-        let place = [place.origin.x, place.origin.y, place.size.width, place.size.height].map(|side| side.as_f32());
+    pub fn cut(&self, context: &ID3D11DeviceContext, on: &Target, quad: &Quad, cut: Cut) -> Result<()> {
+        let sides = |of: Bounds<ScaledPixels>| [of.origin.x, of.origin.y, of.size.width, of.size.height].map(|side| side.as_f32());
+        let place = sides(quad.bounds);
+        // The corners reach out of what they belong to, and a hole never does.
+        let part = if cut.is_hole() { sides(quad.bounds.intersect(&quad.content_mask.bounds)) } else { place };
+        if part[2] <= 0.0 || part[3] <= 0.0 {
+            return Ok(());
+        }
         let params = GlassParams {
             place,
-            part: place,
+            part,
             window_size: [self.size.0 as f32, self.size.1 as f32],
             scale: scale_of(on.hwnd),
-            corner: round,
+            corner: cut.round,
+            shows: cut.hole,
             ..GlassParams::default()
         };
         let buffer = self.glass_params.as_ref().context("no buffer for glass")?;
@@ -412,6 +444,10 @@ mod tests {
         assert!((back.tint.r - 0.2).abs() < 0.01 && (back.tint.b - 0.6).abs() < 0.01 && back.tint.a == 0.3);
         assert_eq!(shows, 0.5);
         assert!(Glass::read(&window_shape(26.0)).is_none());
+        assert!(Glass::read(&window_hole(8.0)).is_none() && Cut::read(&glass.fill()).is_none());
+        assert_eq!(Cut::read(&window_shape(26.0)), Some(Cut { round: 26.0, hole: 0.0 }));
+        assert!([window_hole(8.0), window_shape(26.0)].map(|fill| Cut::read(&fill).is_some_and(Cut::is_hole)) == [true, false]);
+        assert_eq!(Cut::read(&window_hole(8.25).opacity(0.5)), Some(Cut { round: 8.25, hole: 0.5 }));
         assert!(Glass::read(&linear_gradient(165.0, linear_color_stop(glass.tint, 0.0), linear_color_stop(glass.tint, 1.0))).is_none());
     }
 }

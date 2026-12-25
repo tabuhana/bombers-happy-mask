@@ -60,16 +60,24 @@ def shade(made, hidden):
     made.data.color_attributes.active_color = kept
     made.data.color_attributes.render_color_index = 0
     bpy.ops.object.bake(type='AO', target='VERTEX_COLORS')
-    # Every corner of a point gets the same, or the edges look dotted. Never quite black, and a little warm.
+    # Corners of a point that face alike get the same, or the edges look dotted. Blender leaves one of them black now and then, so of
+    # those facing exactly alike the brightest counts. What faces elsewhere has its own light. Never quite black, and a little warm.
     mesh = made.data
-    sums = [[0.0, 0] for _ in mesh.vertices]
-    for corner, loop in zip(kept.data, mesh.loops):
-        sums[loop.vertex_index][0] += corner.color[0]
-        sums[loop.vertex_index][1] += 1
-    for corner, loop in zip(kept.data, mesh.loops):
-        light, many = sums[loop.vertex_index]
-        seen = min(1.0, light / many * 1.12)
-        corner.color = [0.42 + 0.58 * seen, 0.36 + 0.64 * seen, 0.38 + 0.62 * seen, 1]
+    around = [[] for _ in mesh.vertices]
+    for face in mesh.polygons:
+        way = face.normal.copy()
+        for nth in face.loop_indices:
+            seen, ways = kept.data[nth].color[0], around[mesh.loops[nth].vertex_index]
+            same = next((one for one in ways if one[0].dot(way) > 0.999), None)
+            if same:
+                same[1] = max(same[1], seen)
+            else:
+                ways.append([way, seen])
+    for face in mesh.polygons:
+        for nth in face.loop_indices:
+            alike = [seen for way, seen in around[mesh.loops[nth].vertex_index] if way.dot(face.normal) > 0.64] or [1]
+            seen = min(1.0, sum(alike) / len(alike) * 1.12)
+            kept.data[nth].color = [0.42 + 0.58 * seen, 0.36 + 0.64 * seen, 0.38 + 0.62 * seen, 1]
 
 
 def make(name, to):

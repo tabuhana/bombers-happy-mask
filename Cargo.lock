@@ -592,6 +592,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "interprocess",
+ "jiff",
  "serde",
  "serde_json",
  "tokio",
@@ -2252,6 +2253,7 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
+ "base64 0.22.1",
  "bombers-shared",
  "env_logger",
  "futures",
@@ -2259,12 +2261,14 @@ dependencies = [
  "gpui_platform",
  "gpui_renderer_d3d11",
  "image",
+ "jiff",
  "raw-window-handle",
  "serde",
  "serde_json",
  "tiny-skia",
  "unicode-segmentation",
  "webview2-com",
+ "window",
  "windows 0.61.3",
  "windows-core 0.61.2",
 ]
@@ -5999,6 +6003,17 @@ name = "winapi-x86_64-pc-windows-gnu"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
+
+[[package]]
+name = "window"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "webview2-com",
+ "windows 0.61.3",
+]
 
 [[package]]
 name = "windows"

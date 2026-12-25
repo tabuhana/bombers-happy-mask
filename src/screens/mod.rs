@@ -1,11 +1,11 @@
-// The screens a pane can hold, each with a small face for Home. What they say is made up, from the sketch.
+// The built-in parts a pane can hold, each with a small face for Home.
 
-mod calendar;
+pub mod calendar;
 pub mod choose;
-mod food;
-mod moods;
-mod notebook;
-mod notes;
+pub mod habits;
+mod monitor;
+pub mod moods;
+mod music;
 pub mod weather;
 
 use serde::{Deserialize, Serialize};
@@ -14,104 +14,101 @@ use gpui::{AnyElement, Context, rgb, rgba};
 
 use crate::desk::Desk;
 use crate::theme::Sheet;
-use moods::Mood;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+// Boards from before these were real still open: what was on them is now the part that does it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Screen {
-    Gifts,
-    Piranesi,
-    Food,
-    Weather,
-    Moods,
-    Calendar,
+    #[serde(alias = "Gifts", alias = "Piranesi")]
     Notebook,
+    Calendar,
+    Habits,
+    Moods,
+    Clock,
+    Money,
+    #[serde(alias = "Food")]
+    Fitness,
+    Weather,
+    Music,
     Terminal,
-}
-
-// What the user has changed on the screens. Two panes on the same screen show the same thing.
-pub struct Said {
-    ticked: [bool; 6],
-    mood: Mood,
-    // The note open in the notebook.
-    note: usize,
-}
-
-impl Default for Said {
-    fn default() -> Said {
-        Said { ticked: [true, true, false, false, false, false], mood: Mood::Great, note: 0 }
-    }
+    Monitor,
 }
 
 impl Screen {
-    pub const ALL: [Screen; 8] = [
+    pub const ALL: [Screen; 11] = [
         Screen::Notebook,
-        Screen::Terminal,
         Screen::Calendar,
-        Screen::Weather,
+        Screen::Habits,
         Screen::Moods,
-        Screen::Food,
-        Screen::Gifts,
-        Screen::Piranesi,
+        Screen::Clock,
+        Screen::Money,
+        Screen::Fitness,
+        Screen::Weather,
+        Screen::Music,
+        Screen::Terminal,
+        Screen::Monitor,
     ];
 
     // The rest are only opened.
     pub fn has_widget(self) -> bool {
-        !matches!(self, Screen::Notebook | Screen::Terminal)
+        self != Screen::Terminal
     }
 
-    // What Bombers knows it by.
+    // What Bombers knows it by. It is also what is locked.
     pub fn id(self) -> &'static str {
         match self {
-            Screen::Gifts => "gifts",
-            Screen::Piranesi => "piranesi",
-            Screen::Food => "food",
-            Screen::Weather => "weather",
-            Screen::Moods => "moods",
-            Screen::Calendar => "calendar",
             Screen::Notebook => "notebook",
+            Screen::Calendar => "calendar",
+            Screen::Habits => "habits",
+            Screen::Moods => "moods",
+            Screen::Clock => "clock",
+            Screen::Money => "money",
+            Screen::Fitness => "fitness",
+            Screen::Weather => "weather",
+            Screen::Music => "music",
             Screen::Terminal => "terminal",
+            Screen::Monitor => "monitor",
         }
     }
 
     pub fn of(id: &str) -> Option<Screen> {
+        // A theme of its own was once given to the food calendar.
+        let id = if id == "food" { "fitness" } else { id };
         Screen::ALL.into_iter().find(|screen| screen.id() == id)
-    }
-
-    // For where there is little room.
-    pub fn short_name(self) -> &'static str {
-        match self {
-            Screen::Food => "Food",
-            Screen::Piranesi => "Piranesi",
-            _ => self.name(),
-        }
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Screen::Gifts => "Gift ideas",
-            Screen::Piranesi => "Piranesi, reading notes",
-            Screen::Food => "Food calendar",
-            Screen::Weather => "Weather",
-            Screen::Moods => "Moods",
-            Screen::Calendar => "Calendar",
             Screen::Notebook => "Notebook",
+            Screen::Calendar => "Calendar",
+            Screen::Habits => "Habits",
+            Screen::Moods => "Moods",
+            Screen::Clock => "Clock",
+            Screen::Money => "Money",
+            Screen::Fitness => "Fitness",
+            Screen::Weather => "Weather",
+            Screen::Music => "Music",
             Screen::Terminal => "Terminal",
+            Screen::Monitor => "Monitor",
         }
     }
 
     pub fn icon(self) -> &'static str {
         match self {
-            Screen::Gifts | Screen::Piranesi => "note",
-            Screen::Food => "food",
-            Screen::Weather => "rain",
-            Screen::Moods => "smile",
-            Screen::Calendar => "calendar",
             Screen::Notebook => "book",
+            Screen::Calendar => "calendar",
+            Screen::Habits => "flame",
+            Screen::Moods => "smile",
+            Screen::Clock => "time",
+            Screen::Money => "wallet",
+            Screen::Fitness => "dumbbell",
+            Screen::Weather => "rain",
+            Screen::Music => "music",
             Screen::Terminal => "terminal",
+            Screen::Monitor => "monitor",
         }
     }
 
-    // Its own paper and inks, for the look that lets every app have them. A terminal always has the theme's.
+    // Its own paper and inks, for the look that lets every app have them. The rest always have the theme's.
     pub fn sheet(self) -> Option<Sheet> {
         let note = Sheet {
             top: rgb(0xFBF8F2),
@@ -131,8 +128,8 @@ impl Screen {
             magenta: rgb(0x74588F),
         };
         Some(match self {
-            Screen::Terminal => return None,
-            Screen::Gifts | Screen::Piranesi | Screen::Notebook => note,
+            Screen::Terminal | Screen::Monitor | Screen::Music | Screen::Clock => return None,
+            Screen::Notebook => note,
             Screen::Calendar => Sheet {
                 top: rgb(0xFBF3EC),
                 end: rgb(0xFBF3EC),
@@ -142,14 +139,25 @@ impl Screen {
                 orange: rgb(0xB9603F),
                 ..note
             },
-            Screen::Food => Sheet {
+            Screen::Habits | Screen::Fitness => Sheet {
                 top: rgb(0xF2F4EC),
                 end: rgb(0xF2F4EC),
                 ink: rgb(0x27321F),
                 soft: rgb(0x6B7660),
                 edge: rgb(0xE2E7D8),
                 tint_on: rgb(0xDDE8CC),
-                mark: rgb(0x9DB97C),
+                mark: rgb(0x5E8A3C),
+                ..note
+            },
+            Screen::Money => Sheet {
+                top: rgb(0xF4F2EA),
+                end: rgb(0xF4F2EA),
+                ink: rgb(0x26302E),
+                soft: rgb(0x68736E),
+                edge: rgb(0xE0DED0),
+                tint: rgb(0xE9E7DA),
+                tint_on: rgb(0xDAD9C6),
+                mark: rgb(0x2F7468),
                 ..note
             },
             Screen::Moods => Sheet {
@@ -181,30 +189,29 @@ impl Screen {
         })
     }
 
-    pub fn face(self, said: &Said, h: f32) -> Option<AnyElement> {
+    // A page of the notebook and a terminal are drawn by the widget or the pane they are in.
+    pub fn face(self, desk: &Desk, room: (f32, f32), cx: &mut Context<Desk>) -> Option<AnyElement> {
         match self {
-            Screen::Gifts => Some(notes::gifts_face(said)),
-            Screen::Piranesi => Some(notes::piranesi_face()),
-            Screen::Food => Some(food::face(h)),
-            Screen::Weather => Some(weather::face(h)),
-            Screen::Moods => Some(moods::face(said)),
-            Screen::Calendar => Some(calendar::face(h)),
-            Screen::Notebook | Screen::Terminal => None,
+            Screen::Calendar => Some(calendar::face(desk, room, cx)),
+            Screen::Habits => Some(habits::face(desk, room, cx)),
+            Screen::Moods => Some(moods::face(desk, room, cx)),
+            Screen::Weather => Some(weather::face(desk, room.1)),
+            Screen::Monitor => Some(monitor::face(desk, room.1)),
+            Screen::Music => Some(music::face(desk, room.1, cx)),
+            Screen::Clock | Screen::Money | Screen::Fitness | Screen::Notebook | Screen::Terminal => None,
         }
     }
 
-    // The whole screen, laid out for the size of its pane, and for what the pane keeps free above it. A terminal isn't the same
-    // in two panes, so each pane has its own.
-    pub fn full(self, pane: u32, (w, h, above): (f32, f32, f32), said: &Said, cx: &mut Context<Desk>) -> Option<AnyElement> {
-        Some(match self {
-            Screen::Terminal => return None,
-            Screen::Gifts => notes::gifts(pane, w, said, cx),
-            Screen::Piranesi => notes::piranesi(w),
-            Screen::Food => food::full(w),
-            Screen::Weather => weather::full(w, h),
-            Screen::Moods => moods::full(pane, w, h, said, cx),
-            Screen::Calendar => calendar::full(w, h),
-            Screen::Notebook => notebook::full(pane, (w, h, above), said, cx),
-        })
+    // The whole part, laid out for the size of its pane.
+    pub fn full(self, pane: u32, (w, h): (f32, f32), desk: &Desk, cx: &mut Context<Desk>) -> Option<AnyElement> {
+        match self {
+            Screen::Calendar => Some(calendar::full(pane, (w, h), desk, cx)),
+            Screen::Habits => Some(habits::full(pane, (w, h), desk, cx)),
+            Screen::Moods => Some(moods::full((w, h), desk, cx)),
+            Screen::Weather => Some(weather::full(pane, w, h, desk, cx)),
+            Screen::Monitor => Some(monitor::full(w, h, desk)),
+            Screen::Music => Some(music::full(w, h, desk, cx)),
+            Screen::Clock | Screen::Money | Screen::Fitness | Screen::Notebook | Screen::Terminal => None,
+        }
     }
 }

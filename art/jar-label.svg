@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -4 120 176">
+  <!-- The month, on a tag that hangs from the neck. -->
+  <g transform="rotate(-9 30 52)">
+    <path d="M40 39 C33 40 30 44 29 47" fill="none" stroke="{{soft}}" stroke-width="0.9"/>
+    <rect x="6" y="46" width="52" height="17" rx="3" fill="{{card}}" stroke="{{edge}}" stroke-width="0.9"/>
+    <circle cx="11.5" cy="54.5" r="1.6" fill="none" stroke="{{soft}}" stroke-width="0.8"/>
+    <text x="35.6" y="57.6" text-anchor="middle" font-size="7.8" font-weight="600" fill="{{ink}}" font-family="Segoe UI Variable Display, Segoe UI, sans-serif">{{name}}</text>
+  </g>
+</svg>

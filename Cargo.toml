@@ -14,6 +14,8 @@ pictures = ["gpui/test-support", "gpui_platform/test-support"]
 # Runs a shell and knows what is on its screen. Drawing it is ours.
 alacritty_terminal = "=0.26.0"
 anyhow = "1"
+# For handing the games desk a picture. The one GPUI already uses.
+base64 = "=0.22.1"
 # What Bombers' brain and whatever talks to it both use. It is in a repo of its own, beside this one.
 bombers-shared = { path = "../brain/crates/shared" }
 env_logger = "=0.11.8"
@@ -24,6 +26,10 @@ gpui_platform = "=0.3.0"
 gpui_renderer_d3d11 = "=0.3.0"
 # The same ones GPUI already uses.
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+# The clock the brain writes its times with.
+jiff = "=0.2.46"
+# Shows the page of an app that was added, closed off from everything else. In Link's own repo, beside this one.
+link-window = { package = "window", path = "../link/crates/window" }
 raw-window-handle = "0.6"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
@@ -32,7 +38,9 @@ unicode-segmentation = "=1.14.0"
 webview2-com = "=0.38.2"
 windows = { version = "0.61", features = [
   "Win32_Foundation",
+  "Win32_Graphics_DirectComposition",
   "Win32_Graphics_Dwm",
+  "Win32_Graphics_Dxgi",
   "Win32_Graphics_Gdi",
   "Win32_Graphics_Imaging",
   "Win32_Security",

@@ -3,30 +3,19 @@
 
 use std::rc::Rc;
 
-use gpui::{Bounds, KeyDownEvent, PathBuilder, Pixels, ScrollEvent};
+use gpui::{Bounds, KeyDownEvent, Pixels};
 
+use super::cards::{PICTURE, Round, Shown, leaning};
 use super::*;
 use crate::theme::{Sheet, Worn, blend, faint};
 
-const OUT: Duration = Duration::from_millis(320);
-const GLIDES: Duration = Duration::from_millis(380);
 // Going past many of them, they aren't all tried on.
 const TRIED_AFTER: Duration = Duration::from_millis(130);
 // What is typed later starts a new name.
 const TYPING: Duration = Duration::from_millis(1100);
-// The picture on a card is this big, in units of its own.
-const PICTURE: (f32, f32) = (160.0, 92.0);
-const LARGEST: f32 = 640.0;
-const SLICE: f32 = 46.0;
-const BETWEEN_CARDS: f32 = 9.0;
-// How much lower the slices are, and how far a card leans for each step up.
-const LOWER: f32 = 0.86;
-const LEANS: f32 = 0.13;
 // A slice shows the picture around here, where most of the colours are.
 const SLICE_SHOWS: f32 = 108.0;
 const VEIL: f32 = 0.6;
-// What Windows scrolls for a notch of the wheel.
-const NOTCH: f32 = 60.0;
 
 #[derive(Clone, Copy)]
 struct Shape {
@@ -45,45 +34,24 @@ struct Card {
 }
 
 pub(super) struct Picker {
-    pub(super) out: Fade,
+    pub(super) round: Round,
     cards: Rc<Vec<Card>>,
-    // Which one is in the middle. They go round, so it can be past the last or before the first.
-    nth: i32,
-    from: f32,
-    since: Instant,
     tries: Option<Task<()>>,
     typed: String,
     typed_at: Instant,
-    turned: f32,
-}
-
-// One that is shown: which, how far from the middle, and its place. It leans, so that is where it is halfway up.
-#[derive(Clone, Copy)]
-struct Shown {
-    nth: i32,
-    away: f32,
-    at: Rect,
 }
 
 impl Default for Picker {
     fn default() -> Picker {
         let now = Instant::now();
         let long_ago = now.checked_sub(TYPING).unwrap_or(now);
-        Picker { out: Fade::still(false, OUT), cards: Rc::default(), nth: 0, from: 0.0, since: long_ago, tries: None, typed: String::new(), typed_at: long_ago, turned: 0.0 }
+        Picker { round: Round::default(), cards: Rc::default(), tries: None, typed: String::new(), typed_at: long_ago }
     }
 }
 
 impl Picker {
-    pub(super) fn is_moving(&self) -> bool {
-        self.out.is_moving() || (self.out.on && self.since.elapsed() < GLIDES)
-    }
-
-    fn at(&self) -> f32 {
-        mix(self.from, self.nth as f32, ease(share(self.since, GLIDES)))
-    }
-
-    fn card(&self, nth: i32) -> Option<&Card> {
-        self.cards.get(nth.rem_euclid(self.cards.len().max(1) as i32) as usize)
+    fn card(&self) -> Option<&Card> {
+        self.cards.get(self.round.which(self.round.nth))
     }
 
     // The nearest one to go to that has that name, or begins with it, or has a word that does.
@@ -94,34 +62,7 @@ impl Picker {
             &|card| name(card).split_whitespace().any(|word| word.starts_with(typed)),
             &|card| name(card).contains(typed),
         ];
-        let many = self.cards.len() as i32;
-        let found = ways.iter().find_map(|fits| self.cards.iter().position(fits))? as i32;
-        let further = (found - self.nth).rem_euclid(many);
-        Some(self.nth + if further * 2 > many { further - many } else { further })
-    }
-
-    // The middle one comes last, so it lies over the others.
-    fn shown(&self, (w, h): (f32, f32)) -> Vec<Shown> {
-        let out = self.out.now();
-        let wide = (w * 0.5).min(LARGEST).min((h - 150.0).max(80.0) * PICTURE.0 / PICTURE.1);
-        let high = wide * PICTURE.1 / PICTURE.0;
-        let step = SLICE + BETWEEN_CARDS;
-        let first = (wide + SLICE) / 2.0 + BETWEEN_CARDS;
-        let fits = ((w / 2.0 - first) / step).ceil() as i32 + 2;
-        let many = fits.min((self.cards.len() as i32 - 1) / 2).max(0);
-        let at = self.at();
-        let place = |nth: i32| {
-            let away = nth as f32 - at;
-            let near = away.abs().min(1.0);
-            let off = (near * first + (away.abs() - 1.0).max(0.0) * step) * mix(0.72, 1.0, out);
-            let size = (mix(wide, SLICE, near), high * mix(1.0, LOWER, near));
-            let middle = (w / 2.0 + off.copysign(away), h * 0.47 + 26.0 * (1.0 - out));
-            Shown { nth, away, at: Rect { x: middle.0 - size.0 / 2.0, y: middle.1 - size.1 / 2.0, w: size.0, h: size.1 } }
-        };
-        let middle = at.round() as i32;
-        let mut shown: Vec<Shown> = (middle - many..=middle + many).map(place).collect();
-        shown.sort_by(|a, b| b.away.abs().total_cmp(&a.away.abs()));
-        shown
+        ways.iter().find_map(|fits| self.cards.iter().position(fits)).map(|found| self.round.nearest(found))
     }
 }
 
@@ -205,30 +146,6 @@ fn slab(window: &mut Window, from: gpui::Point<Pixels>, card: Rect, (scale, show
     leaning(window, from, card, (left, top, right, bottom), shape.round * scale, shape.fill);
 }
 
-fn leaning(window: &mut Window, from: gpui::Point<Pixels>, card: Rect, (left, top, right, bottom): (f32, f32, f32, f32), round: f32, fill: Rgba) {
-    let round = round.min((right - left) / 2.0).min((bottom - top) / 2.0);
-    let (x, y) = (card.x + card.w / 2.0, card.y + card.h / 2.0);
-    let spot = |(u, v): (f32, f32)| from + point(px(x + u - v * LEANS), px(y + v));
-    let mut line = PathBuilder::fill();
-    line.move_to(spot((left + round, top)));
-    // Each corner, what comes before it, and what comes after.
-    for (corner, before, after) in [
-        ((right, top), (right - round, top), (right, top + round)),
-        ((right, bottom), (right, bottom - round), (right - round, bottom)),
-        ((left, bottom), (left + round, bottom), (left, bottom - round)),
-        ((left, top), (left, top + round), (left + round, top)),
-    ] {
-        line.line_to(spot(before));
-        if round > 0.0 {
-            line.curve_to(spot(after), spot(corner));
-        }
-    }
-    line.close();
-    if let Ok(line) = line.build() {
-        window.paint_path(line, fill);
-    }
-}
-
 fn draw_cards(window: &mut Window, bounds: Bounds<Pixels>, cards: &[Card], shown: &[Shown], line: f32) {
     let many = cards.len() as i32;
     for Shown { nth, away, at } in shown {
@@ -252,22 +169,20 @@ fn draw_cards(window: &mut Window, bounds: Bounds<Pixels>, cards: &[Card], shown
 impl Desk {
     // Escape and its own key put the old one back.
     pub(super) fn show_picker(&mut self, on: bool, cx: &mut Context<Self>) {
-        if on == self.picker.out.on {
+        if on == self.picker.round.out.on {
             return;
         }
         if on {
-            self.show_keys(false, cx);
-            self.show_volume(false, cx);
+            self.put_panels_away(cx);
             self.draw_theme_cards();
-            let nth = self.dress.themes.iter().position(|theme| theme.id == self.settings.theme).unwrap_or(0) as i32;
-            (self.picker.nth, self.picker.from) = (nth, nth as f32);
+            let nth = self.dress.themes.iter().position(|theme| theme.id == self.settings.theme).unwrap_or(0);
+            self.picker.round.begin_at(nth);
             self.picker.typed.clear();
-            self.picker.turned = 0.0;
         } else {
             self.picker.tries = None;
             self.try_on(None, cx);
         }
-        self.picker.out.go(on);
+        self.picker.round.out.go(on);
         cx.notify();
     }
 
@@ -286,6 +201,7 @@ impl Desk {
             }
         });
         self.picker.cards = Rc::new(cards.collect());
+        self.picker.round.many = self.picker.cards.len();
     }
 
     // The whole window in that theme, without having chosen it.
@@ -299,15 +215,13 @@ impl Desk {
 
     fn turn_to(&mut self, nth: i32, cx: &mut Context<Self>) {
         cx.notify();
-        if nth == self.picker.nth {
+        if !self.picker.round.turn_to(nth) {
             return;
         }
-        (self.picker.from, self.picker.since) = (self.picker.at(), Instant::now());
-        self.picker.nth = nth;
         self.picker.tries = Some(cx.spawn(async move |desk, cx| {
             cx.background_executor().timer(TRIED_AFTER).await;
             let _ = desk.update(cx, |desk, cx| {
-                let id = desk.picker.card(desk.picker.nth).map(|card| card.id.clone());
+                let id = desk.picker.card().map(|card| card.id.clone());
                 desk.try_on(id, cx);
             });
         }));
@@ -315,13 +229,13 @@ impl Desk {
 
     // It stays on while the brain is told.
     fn keep_theme(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.picker.card(self.picker.nth).map(|card| card.id.clone()) else { return };
+        let Some(id) = self.picker.card().map(|card| card.id.clone()) else { return };
         if id == self.settings.theme || !self.brain.is_here {
             self.show_picker(false, cx);
         } else {
             self.picker.tries = None;
             self.try_on(Some(id.clone()), cx);
-            self.picker.out.go(false);
+            self.picker.round.out.go(false);
         }
         if id != self.settings.theme {
             self.choose_theme(None, Some(&id), cx);
@@ -331,7 +245,7 @@ impl Desk {
 
     // The brain has said what is chosen now, so nothing is only tried on any more.
     pub(super) fn is_done_trying(&mut self) -> bool {
-        !self.picker.out.on && self.brain.is_settled() && self.dress.tries.take().is_some()
+        !self.picker.round.out.on && self.brain.is_settled() && self.dress.tries.take().is_some()
     }
 
     pub(super) fn press_in_picker(&mut self, press: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -345,7 +259,7 @@ impl Desk {
             }
             return;
         }
-        let nth = self.picker.nth;
+        let nth = self.picker.round.nth;
         match press.keystroke.key.as_str() {
             "escape" => self.show_picker(false, cx),
             "enter" if press.is_held => {}
@@ -379,35 +293,22 @@ impl Desk {
         }
     }
 
-    fn wheel_picker(&mut self, wheel: &ScrollEvent, cx: &mut Context<Self>) {
-        let turned = wheel.delta.pixel_delta(px(NOTCH / 3.0));
-        let (x, y) = (f32::from(turned.x), f32::from(turned.y));
-        self.picker.turned -= if x.abs() > y.abs() { x } else { y } / NOTCH;
-        let whole = self.picker.turned.trunc();
-        self.picker.turned -= whole;
-        if whole != 0.0 {
-            self.turn_to(self.picker.nth + whole as i32, cx);
-        }
-    }
-
-    fn press_card(&mut self, (x, y): (f32, f32), cx: &mut Context<Self>) {
-        let shown = self.picker.shown(self.space);
-        let on = shown.iter().rev().find(|card| card.at.has(x + (y - card.at.y - card.at.h / 2.0) * LEANS, y));
-        match on.map(|card| card.nth) {
-            Some(nth) if nth == self.picker.nth => self.keep_theme(cx),
+    fn press_card(&mut self, at: (f32, f32), cx: &mut Context<Self>) {
+        match self.picker.round.hit(self.space, at) {
+            Some(nth) if nth == self.picker.round.nth => self.keep_theme(cx),
             Some(nth) => self.turn_to(nth, cx),
             None => self.show_picker(false, cx),
         }
     }
 
     pub(super) fn draw_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let out = self.picker.out.now();
+        let out = self.picker.round.out.now();
         if out == 0.0 || self.picker.cards.is_empty() {
             return None;
         }
-        let shown = self.picker.shown(self.space);
+        let shown = self.picker.round.shown(self.space);
         let middle = shown.last()?.at;
-        let name = self.picker.card(self.picker.nth).map_or("", |card| &card.name).to_owned();
+        let name = self.picker.card().map_or("", |card| &card.name).to_owned();
         let cards = self.picker.cards.clone();
         let line = border().max(2.0);
         let name = row().absolute().left_0().right_0().top(px(middle.y + middle.h + 24.0)).justify_center().child(
@@ -420,10 +321,13 @@ impl Desk {
             .inset_0()
             .opacity(out)
             .bg(veil)
-            .when(self.picker.out.on, |picker| {
+            .when(self.picker.round.out.on, |picker| {
                 picker
                     .occlude()
-                    .on_scroll(cx.listener(|desk, wheel, _, cx| desk.wheel_picker(wheel, cx)))
+                    .on_scroll(cx.listener(|desk, wheel, _, cx| {
+                        let nth = desk.picker.round.wheel(wheel);
+                        desk.turn_to(nth, cx);
+                    }))
                     .on_mouse_down(MouseButton::Left, cx.listener(|desk, press: &MouseDownEvent, _, cx| desk.press_card(inside(press.position), cx)))
             })
             .child(canvas(|_, _, _| (), move |bounds, _, window, _| draw_cards(window, bounds, &cards, &shown, line)).absolute().size_full())
@@ -434,24 +338,22 @@ impl Desk {
     // ---- for the self-check ----
 
     pub fn picker_is_out(&self) -> bool {
-        self.picker.out.on && !self.picker.is_moving()
+        self.picker.round.out.on && !self.picker.round.is_moving()
     }
 
     pub fn picker_is_away(&self) -> bool {
-        !self.picker.out.on && !self.picker.out.is_moving()
+        !self.picker.round.out.on && !self.picker.round.out.is_moving()
     }
 
     // The theme in the middle, and the one the window wears now.
     pub fn picked_theme(&self) -> (String, String) {
-        let middle = self.picker.card(self.picker.nth).map_or(String::new(), |card| card.id.clone());
+        let middle = self.picker.card().map_or(String::new(), |card| card.id.clone());
         (middle, self.dress.tries.as_ref().unwrap_or(&self.settings.theme).clone())
     }
 
     // The middle of the card that many further, in the window.
     pub fn card_spot(&self, further: i32) -> Option<(f32, f32)> {
-        let shown = self.picker.shown(self.space);
-        let at = shown.iter().find(|card| card.nth == self.picker.nth + further)?.at;
-        Some((at.x + at.w / 2.0 + RIM, at.y + at.h / 2.0 + RIM))
+        self.picker.round.spot(self.space, further)
     }
 }
 
@@ -459,9 +361,12 @@ impl Desk {
 mod tests {
     use super::*;
 
-    fn picker(names: &[&str], nth: i32) -> Picker {
+    fn picker(names: &[&str], nth: usize) -> Picker {
         let card = |name: &&str| Card { name: name.to_string(), id: name.to_lowercase(), edge: rgb(0), accent: rgb(0), round: 0.0, shapes: Vec::new() };
-        Picker { cards: Rc::new(names.iter().map(card).collect()), nth, from: nth as f32, ..Picker::default() }
+        let mut picker = Picker { cards: Rc::new(names.iter().map(card).collect()), ..Picker::default() };
+        picker.round.many = names.len();
+        picker.round.begin_at(nth);
+        picker
     }
 
     #[test]
@@ -472,17 +377,5 @@ mod tests {
         assert_eq!(picker.named("rest"), Some(-1));
         assert_eq!(picker.named("nord"), Some(0));
         assert_eq!(picker.named("zz"), None);
-    }
-
-    #[test]
-    fn the_middle_one_is_wide_and_no_theme_is_there_twice() {
-        let mut picker = picker(&["a", "b", "c", "d", "e"], 7);
-        picker.out = Fade::still(true, OUT);
-        let shown = picker.shown((1400.0, 860.0));
-        let middle = shown.last().unwrap();
-        assert_eq!((middle.nth, middle.at.w), (7, LARGEST));
-        let mut which: Vec<i32> = shown.iter().map(|card| card.nth.rem_euclid(5)).collect();
-        which.sort();
-        assert_eq!(which, [0, 1, 2, 3, 4]);
     }
 }

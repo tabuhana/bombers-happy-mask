@@ -1,18 +1,34 @@
+mod added;
+mod area;
 mod art;
 mod board;
+mod book;
 mod brain;
+mod charts;
 mod check;
+mod console;
+mod days;
 mod desk;
 mod drops;
 mod field;
+mod games;
+mod grid;
+mod ink;
+mod jar;
+mod kit;
 mod look;
+mod pixels;
 mod play;
+mod rain;
+mod region;
 mod screens;
 mod settings;
+mod sorting;
 mod studio;
 mod terminal;
 mod theme;
 mod tree;
+mod writing;
 
 use std::path::{Path, PathBuf};
 
@@ -41,20 +57,44 @@ fn handle_of(window: &gpui::Window) -> anyhow::Result<isize> {
     }
 }
 
+const KIT: &str = "../../../../game-vibes-kit/games";
+const OWN_GAMES: &str = "../games";
+const GAMES_DESK: &str = "../games/desk";
+
 pub fn here() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
+pub fn games() -> Vec<games::Game> {
+    games::all(&here().join(KIT), &here().join(OWN_GAMES))
+}
+
+// The desk that Games opens on, if all of it is on this PC. It is written beside the games.
+pub fn games_desk() -> Option<PathBuf> {
+    let folder = std::path::absolute(here().join(GAMES_DESK)).ok()?;
+    ["index.html", "models/room.glb", "models/computer.glb"].iter().all(|file| folder.join(file).is_file()).then_some(folder)
+}
+
+// The program that plays console games, beside this one or where it is built. Without it no console stands on the desk.
+pub fn console_program() -> Option<PathBuf> {
+    const NAME: &str = "fuse-console.exe";
+    let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(NAME)));
+    let built = std::path::absolute(here().join("../consoles/target/release").join(NAME)).ok();
+    beside.into_iter().chain(built).find(|file| file.is_file())
+}
+
 fn folders() -> anyhow::Result<Folders> {
-    let find = |folder: &str| {
-        let folder = std::path::absolute(here().join(folder))?;
+    let find = |folder: PathBuf| {
+        let folder = std::path::absolute(folder)?;
         anyhow::ensure!(folder.is_dir(), "there is no {}", folder.display());
         Ok(folder)
     };
     Ok(Folders {
-        games: find("../../../../game-vibes-kit/games")?,
-        town: find("town")?,
-        fuse: find("../games/engines/3d/assets")?,
+        games: find(here().join(KIT))?,
+        own_games: find(here().join(OWN_GAMES))?,
+        town: find(here().join("town"))?,
+        fuse: find(here().join("../games/engines/3d/assets"))?,
+        table: games_desk(),
         saves: saves(),
     })
 }
@@ -76,7 +116,7 @@ fn open(cx: &mut App) {
     let window = open_window(cx);
     let studio = Studio::new(cx.svg_renderer(), saves().join("pictures"));
     cx.spawn(async move |cx| {
-        let ready = cx.background_spawn(async move { Ready::make(studio, saves().join("home.json"), SIZE) });
+        let ready = cx.background_spawn(async move { Ready::make(studio, saves().join("board.json"), SIZE) });
         let (window, ready, brain) = join3(window, ready, Brain::open(cx.background_executor().clone())).await;
         let moved_in = window.and_then(|window| cx.update(|cx| move_in(window, ready?, brain, cx)));
         if let Err(error) = moved_in {
@@ -131,6 +171,9 @@ fn move_in(window: WindowHandle<Launch>, ready: Ready, brain: (Brain, UnboundedR
         let handle = gpui::Window::window_handle(window);
         let desk = window.replace_root(cx, |_, cx| Desk::new(brain, ready, news, carried, handle, launch, cx));
         desk.read(cx).focus.clone().focus(window, cx);
+        // Windows closes it, and what was typed last is still on its way.
+        let closes = desk.downgrade();
+        window.on_window_should_close(cx, move |_, cx| closes.update(cx, |desk, cx| desk.leave(cx)).is_err());
         if checking {
             check::run(desk, window, cx);
         }

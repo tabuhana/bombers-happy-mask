@@ -10,13 +10,13 @@ use gpui::{
 use bombers_shared::Do;
 use serde::Deserialize;
 
-use super::home::TILE;
+use super::home::{Dial, TILE, ring, swatch};
 use super::stands::{Look, Stands, looks};
 use super::{BAR_SLIDES, Desk, Falls, Fade, Hand, MARKER_MOVES, Stage, UNDER_BAR, View, inside};
-pub use super::stands::Part;
+pub use super::stands::{Behind, Part};
 use crate::look::*;
 use crate::play::{self, Mouse, Order};
-use crate::screens::{Screen, weather};
+use crate::screens::Screen;
 use crate::tree::Rect;
 
 const UNDOS: usize = 100;
@@ -26,6 +26,13 @@ const TIMES: [(&str, Option<f32>); 5] = [("Live", None), ("Morning", Some(7.5)),
 // The weather to pick, in the order a press on it in the bar goes through. The last is what the forecast says.
 const SKIES: [(&str, &str, Option<Falls>); 4] =
     [("sun", "Clear", Some(Falls::Clear)), ("rain", "Rain", Some(Falls::Rain)), ("snow", "Snow", Some(Falls::Snow)), ("cloud", "Live", None)];
+
+// What can be behind the room, and the pictures of it. The first is only the sky.
+const PLACES: [(&str, &str, Option<Behind>); 4] =
+    [("sky", "Sky", None), ("forest", "Forest", Some(Behind::Forest)), ("city", "City", Some(Behind::City)), ("river", "River", Some(Behind::River))];
+const TONES: [u32; 14] = [
+    0x4F8A5B, 0x7FA88A, 0xA7B98C, 0xE0C27A, 0xD98F5F, 0xC96A5B, 0xD9A0A8, 0x9C7FB0, 0x5E6FA8, 0x4F8FA8, 0x8FB8C4, 0xEFE6D6, 0x8A8F96, 0x24282F,
+];
 
 enum Opens {
     Screen(Screen),
@@ -57,11 +64,13 @@ impl Part {
             Part::Television => Opens::Game,
             Part::Calendar => Opens::Screen(Screen::Calendar),
             Part::Notebook => Opens::Screen(Screen::Notebook),
-            // Health is one part one day. Food is what there is of it.
-            Part::Health => Opens::Screen(Screen::Food),
+            Part::Health => Opens::Screen(Screen::Fitness),
+            Part::Money => Opens::Screen(Screen::Money),
+            Part::Clock => Opens::Screen(Screen::Clock),
             Part::Weather => Opens::Screen(Screen::Weather),
             Part::Moods => Opens::Screen(Screen::Moods),
-            Part::RecordPlayer | Part::Clock | Part::Money | Part::Sun => Opens::Nothing,
+            Part::RecordPlayer => Opens::Screen(Screen::Music),
+            Part::Sun => Opens::Nothing,
         }
     }
 }
@@ -91,7 +100,9 @@ struct Told {
     // Nothing of it can be seen.
     covered: bool,
     falls: Falls,
-    wind: bool,
+    // From 0 to 1, how much comes down and how hard it blows.
+    much: f32,
+    wind: f32,
 }
 
 pub struct Town {
@@ -106,6 +117,10 @@ pub struct Town {
     file: PathBuf,
     looks: Vec<Look>,
     pub stands: Stands,
+    // What the sliders say: hue, depth and light. A grey has no hue of its own, and it has to stay where it was put.
+    tone: (f32, f32, f32),
+    // Before a slider was taken hold of: one step back takes all of it back.
+    untoned: Option<Stands>,
     before: Vec<Stands>,
     after: Vec<Stands>,
     name: Fade,
@@ -117,8 +132,11 @@ pub struct Town {
 impl Town {
     pub(super) fn new(in_3d: bool) -> Town {
         let (file, looks) = (crate::saves().join("town.json"), looks(&crate::here().join("town/looks")));
+        let stands = Stands::load(&file, &looks);
         Town {
-            stands: Stands::load(&file, &looks),
+            tone: tone_of(stands.behind.as_ref().and_then(Behind::is_colour).unwrap_or(TONES[0])),
+            untoned: None,
+            stands,
             file,
             looks,
             before: Vec::new(),
@@ -174,6 +192,22 @@ impl Town {
         true
     }
 
+    // The slider was let go of.
+    pub(super) fn keep_tone(&mut self) {
+        if let Some(was) = self.untoned.take() {
+            let now = std::mem::replace(&mut self.stands, was);
+            self.keep(now);
+        }
+    }
+
+    pub(super) fn drop_tone(&mut self) {
+        if let Some(was) = self.untoned.take() {
+            self.tone = tone_of(was.behind.as_ref().and_then(Behind::is_colour).unwrap_or(TONES[0]));
+            self.stands = was;
+            self.tell_stands();
+        }
+    }
+
     pub(super) fn is_moving(&self) -> bool {
         self.shows.is_moving() || self.board.is_moving() || self.name.is_moving()
     }
@@ -207,8 +241,10 @@ impl Desk {
     // Before each frame: whether it is there, and what it has to know.
     pub(super) fn keep_town(&mut self, cx: &mut Context<Self>) {
         let in_3d = self.in_3d();
-        // It goes when the panes come, like the flat one.
-        let wanted = in_3d && self.stage == Stage::Bombers && self.view == View::Home;
+        // It goes when the panes come, like the flat one, and makes room for the games menu and for a wallpaper to be seen.
+        let is_free = !self.is_at_games() && self.table.shows.now() == 0.0 && !self.walls.round.out.on;
+        let wanted = in_3d && is_free && self.stage == Stage::Bombers && self.view == View::Home;
+        let pages_are_covered = self.pages_are_covered();
         let town = &mut self.town;
         if !wanted && town.shows.on {
             // The mouse is on something else now, whatever it was doing here.
@@ -218,30 +254,33 @@ impl Desk {
             town.asked = true;
             play::order(Order::ShowTown(true));
         }
-        town.shows.go(wanted && town.drew);
+        town.shows.go(wanted && town.drew && pages_are_covered);
         town.board.go(!in_3d || (town.board.on && !town.shows.on));
         if !wanted && town.asked && town.shows.now() == 0.0 {
             town.asked = false;
             play::order(Order::ShowTown(false));
         }
-        if self.stage == Stage::Waiting && self.game_drew && self.town.shows.now() == 0.0 {
-            self.leave(cx);
+        let desk_makes_way = if self.is_from_desk() { self.consoles.is_near() } else { !self.table.is_asked() };
+        if self.stage == Stage::Waiting && self.game_drew && self.town.shows.now() == 0.0 && desk_makes_way && pages_are_covered && self.menu_has_dived() {
+            self.go_in(cx);
         }
         if !self.town.drew || !self.in_3d() {
             return;
         }
+        let (falls, much, wind) = self.over_town();
         let told = Told {
             left: if self.is_arranging() { self.rail_takes() } else { 0.0 },
             arranging: self.is_arranging(),
             free: self.space.0,
-            covered: (!self.town.shows.on && self.town.shows.now() == 0.0) || (self.saver.has_window() && self.saver.hides_all()),
-            // Without a forecast it stays clear, and says so.
-            falls: self.town.stands.weather.or_else(weather::falls).unwrap_or(Falls::Clear),
-            wind: self.town.stands.wind,
+            covered: (!self.town.shows.on && self.town.shows.now() == 0.0) || self.is_all_hidden(),
+            falls,
+            much,
+            wind,
         };
         if self.town.told.as_ref() != Some(&told) {
             let words = serde_json::json!({
-                "left": told.left, "free": told.free, "covered": told.covered, "arranging": told.arranging, "falls": told.falls, "wind": told.wind,
+                "left": told.left, "free": told.free, "covered": told.covered, "arranging": told.arranging, "falls": told.falls, "much": told.much,
+                "wind": told.wind,
             });
             play::order(Order::TellTown(words.to_string()));
             self.town.told = Some(told);
@@ -256,10 +295,10 @@ impl Desk {
         match says {
             Says::Hello => return self.town.tell_stands(),
             Says::Drew => self.town.drew = true,
-            // The page knows nothing of the weather but what it is told.
+            // The page says nothing of the weather and of what is behind the room but what it is told.
             Says::Stands(stands) => {
-                let Stands { weather, wind, .. } = self.town.stands;
-                self.town.keep(Stands { weather, wind, ..stands });
+                let Stands { weather, wind, behind, .. } = self.town.stands.clone();
+                self.town.keep(Stands { weather, wind, behind, ..stands });
             }
             Says::Over { part: Some(part), x, y } => {
                 self.town.over = Some((part, (x, y)));
@@ -397,6 +436,62 @@ impl Desk {
         div().flex().flex_wrap().w(px(TILE * 2.0 + 8.0)).gap(px(8.0)).children(times)
     }
 
+    pub fn put_behind(&mut self, behind: Option<Behind>, cx: &mut Context<Self>) {
+        if let Some(colour) = behind.as_ref().and_then(Behind::is_colour) {
+            self.town.tone = tone_of(colour);
+        }
+        self.change_town(cx, |stands| stands.behind = behind);
+    }
+
+    pub(super) fn turn_tone(&mut self, dial: Dial, along: f32, cx: &mut Context<Self>) {
+        let town = &mut self.town;
+        if town.untoned.is_none() {
+            town.untoned = Some(town.stands.clone());
+        }
+        match dial {
+            Dial::Hue => town.tone.0 = along,
+            Dial::Depth => town.tone.1 = along,
+            _ => town.tone.2 = along,
+        }
+        let (h, s, l) = town.tone;
+        let behind = Some(Behind::colour(written(gpui::hsla(h, s, l, 1.0).into())));
+        if town.stands.behind != behind {
+            town.stands.behind = behind;
+            town.tell_stands();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn shelf_behind(&self, cx: &mut Context<Self>) -> Div {
+        let is = &self.town.stands.behind;
+        let places = PLACES.iter().enumerate().map(|(nth, (file, name, behind))| {
+            choice(("behind", nth), behind == is)
+                .h(px(98.0))
+                .child(img(crate::here().join(format!("town/behind/{file}.jpg"))).w_full().h(px(70.0)).rounded(corners(5.0)).object_fit(ObjectFit::Cover))
+                .child(strong(*name, 0.82).py(px(3.0)))
+                .on_click(cx.listener(move |desk, _, _, cx| desk.put_behind(behind.clone(), cx)))
+        });
+        let places: Vec<_> = places.collect();
+        let colour = is.as_ref().and_then(Behind::is_colour);
+        let tones = TONES.into_iter().enumerate().map(|(nth, tone)| {
+            ring(("tone", nth), colour == Some(tone))
+                .cursor_pointer()
+                .child(swatch(tone))
+                .on_click(cx.listener(move |desk, _, _, cx| desk.put_behind(Some(Behind::colour(tone)), cx)))
+        });
+        let tones: Vec<_> = tones.collect();
+        let wide = TILE * 2.0 + 8.0;
+        let (hue, depth, light) = self.town.tone;
+        let dials = [("Hue", Dial::Hue, hue), ("Depth", Dial::Depth, depth), ("Light", Dial::Light, light)];
+        let dials: Vec<_> = dials.into_iter().map(|(name, dial, along)| self.dial(name, dial, along, cx).w(px(wide)).justify_between()).collect();
+        column()
+            .w(px(wide))
+            .gap(px(12.0))
+            .child(div().flex().flex_wrap().gap(px(8.0)).children(places))
+            .child(div().flex().flex_wrap().gap(px(8.0)).children(tones))
+            .child(column().gap(px(4.0)).children(dials))
+    }
+
     pub(super) fn shelf_weather(&self, cx: &mut Context<Self>) -> Div {
         let is = self.town.stands.weather;
         let key = |nth: usize, sign: &'static str, name: &'static str, is_on: bool| {
@@ -404,7 +499,7 @@ impl Desk {
         };
         let skies = SKIES.into_iter().enumerate().map(|(nth, (sign, name, falls))| {
             // Without a forecast there is nothing to be live.
-            let name = if falls.is_none() && weather::falls().is_none() { "No forecast" } else { name };
+            let name = if falls.is_none() && self.no_forecast().is_some() { "No forecast" } else { name };
             key(nth, sign, name, falls == is).on_click(cx.listener(move |desk, _, _, cx| desk.change_town(cx, |stands| stands.weather = falls)))
         });
         let skies: Vec<_> = skies.collect();
@@ -434,6 +529,11 @@ impl Desk {
         self.town.shows.now() == 1.0 && self.town.board.now() == 0.0
     }
 
+    // Something else has its place, and it comes back after.
+    pub fn town_is_gone_for_now(&self) -> bool {
+        self.town.shows.now() == 0.0
+    }
+
     pub fn town_is_gone(&self) -> bool {
         self.town.shows.now() == 0.0 && self.town.board.now() == 1.0
     }
@@ -454,6 +554,16 @@ impl Desk {
             }
         }
     }
+}
+
+fn tone_of(colour: u32) -> (f32, f32, f32) {
+    let is = gpui::Hsla::from(gpui::rgb(colour));
+    (is.h, is.s, is.l)
+}
+
+fn written(colour: gpui::Rgba) -> u32 {
+    let part = |part: f32| (part.clamp(0.0, 1.0) * 255.0).round() as u32;
+    part(colour.r) << 16 | part(colour.g) << 8 | part(colour.b)
 }
 
 fn choice(id: (&'static str, usize), is_on: bool) -> Stateful<Div> {

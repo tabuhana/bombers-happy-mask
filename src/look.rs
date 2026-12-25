@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AssetSource, BoxShadow, Div, FontWeight, Hsla, IntoElement, ParentElement, Pixels, Rgba, SharedString, Styled, Svg, div, point, px,
@@ -14,7 +15,7 @@ use crate::theme::{Colours, Font, Sheet, Worn, blend, faint};
 pub use crate::theme::ink_on;
 
 pub const WINDOWS_ICONS: &str = "Segoe Fluent Icons";
-const MONO: &str = "Cascadia Mono";
+pub const MONO: &str = "Cascadia Mono";
 // Marks on a picture or on the wallpaper, which no theme colours.
 pub const WHITE: u32 = 0xFFFFFF;
 
@@ -224,6 +225,40 @@ pub fn mix(from: f32, to: f32, along: f32) -> f32 {
     from + (to - from) * along
 }
 
+pub fn share(began: Instant, of: Duration) -> f32 {
+    (began.elapsed().as_secs_f32() / of.as_secs_f32()).min(1.0)
+}
+
+// Something between there and not there. Turning back halfway carries on from where it was.
+pub struct Fade {
+    pub on: bool,
+    from: f32,
+    since: Instant,
+    takes: Duration,
+}
+
+impl Fade {
+    pub fn still(on: bool, takes: Duration) -> Fade {
+        let long_ago = Instant::now().checked_sub(takes).unwrap_or_else(Instant::now);
+        Fade { on, from: if on { 1.0 } else { 0.0 }, since: long_ago, takes }
+    }
+
+    pub fn now(&self) -> f32 {
+        let to = if self.on { 1.0 } else { 0.0 };
+        self.from + (to - self.from) * ease(share(self.since, self.takes))
+    }
+
+    pub fn go(&mut self, on: bool) {
+        if self.on != on {
+            (self.from, self.since, self.on) = (self.now(), Instant::now(), on);
+        }
+    }
+
+    pub fn is_moving(&self) -> bool {
+        self.since.elapsed() < self.takes
+    }
+}
+
 pub fn row() -> Div {
     div().flex().items_center()
 }
@@ -266,7 +301,16 @@ pictures!(
     "plus", "split", "expand", "shrink", "bomb", "book", "calendar", "undo", "redo", "front", "back", "copy", "trash", "tape", "arrange",
     "type", "print-stripes", "print-dots", "print-checks", "panes", "widgets", "wall", "theme", "picture", "bars-in", "bars-out", "cube", "terminal",
     "sound", "sound-low", "sound-off", "speakers", "search", "dock-apps", "dock-apps-one", "dock-book", "dock-book-page", "dock-book-lines", "dock-book-rings",
-    "dock-shell-frame", "dock-shell", "dock-shell-sign", "dock-shell-line", "dock-pad", "dock-pad-cross", "dock-pad-one", "dock-pad-two", "art-poster", "art-lake", "art-flowers", "art-sticker", "wall-dusk", "wall-sea", "wall-meadow", "wall-paper", "wall-plum",
+    "dock-shell-frame", "dock-shell", "dock-shell-sign", "dock-shell-line", "dock-pad", "dock-pad-cross", "dock-pad-one", "dock-pad-two", "art-poster", "art-lake", "art-flowers", "art-sticker", "wall-dusk", "wall-sea", "wall-meadow", "wall-paper", "wall-plum", "opens", "moon", "partly-night", "fog", "drizzle", "storm", "heat", "drop", "monitor", "music", "play", "pause", "next", "previous",
+    "shuffle", "repeat", "repeat-one", "heart", "heart-full",
+    "dock-box-left", "dock-box-right", "dock-box-top", "dock-clock-dot", "dock-clock-face", "dock-clock-hands", "dock-clock", "dock-day-days",
+    "dock-day-one", "dock-day-top", "dock-day", "dock-days-full", "dock-days-none", "dock-days-some", "dock-disc-arm", "dock-disc-label",
+    "dock-disc-lines", "dock-disc", "dock-graph-line", "dock-graph", "dock-jar-lid", "dock-jar-one", "dock-jar-three", "dock-jar-two", "dock-jar",
+    "dock-lift-bar", "dock-lift-ends", "dock-lift", "dock-purse-clasp", "dock-purse-coin", "dock-purse-note", "dock-purse", "dock-sky-cloud",
+    "dock-sky-drops", "dock-sky-sun", "lock", "trees", "box",
+    "minus", "grip", "page", "chevron", "down", "graph", "link", "pen", "brush", "marker", "line", "boxpen", "oval", "fill", "eraser", "tag", "table",
+    "lies-left", "lies-middle", "lies-right", "list", "todo", "heading", "callout", "smileadd", "wallet", "dumbbell", "more", "sidebar", "rail", "feather", "jar", "journal", "sliders", "flame", "bell",
+    "arrowup", "arrowdown", "swap", "target", "back-one", "receipt", "bank", "globe", "timer", "stop", "tomato", "skip",
 );
 
 pub fn picture(name: &str) -> Option<&'static [u8]> {

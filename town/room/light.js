@@ -1,6 +1,7 @@
 // Day and night: a thin ring round the town with the sun on it and the moon across from it. Whichever is up lights the town, and
 // as it gets dark the lamps and the stars come on.
 
+import * as behind from './behind.js';
 import { eased, mix, smooth } from './eased.js';
 import { COLOURED, ribbon, shapeOf, THIN, thickness } from './thin.js';
 import { over, pixels } from './weather.js';
@@ -45,12 +46,13 @@ function halo(tint, strong) {
   return soft;
 }
 
+const line_colour = { value: new THREE.Color('#fbf3df') };
 function hangRing() {
   const many = 240, [here, there, side] = [[], [], []];
   const at = (k) => [Math.sin(k / many * TAU) * RING, 0, Math.cos(k / many * TAU) * RING];
   for (let k = 0; k < many; k++) for (const one of [1, -1]) here.push(...at(k)), there.push(...at(k + 1)), side.push(one);
   const paint = new THREE.ShaderMaterial({
-    uniforms: { ...thickness, colour: { value: new THREE.Color('#fbf3df') } },
+    uniforms: { ...thickness, colour: line_colour },
     vertexShader: `${THIN}
       attribute vec3 there;
       attribute float side;
@@ -73,10 +75,10 @@ function hangStars() {
   const [spots, sizes] = [[], []];
   let last = 5;
   const some = () => (last = last * 48271 % 2147483647) / 2147483647;
-  for (let k = 0; k < 900; k++) {
+  for (let k = 0; k < 2600; k++) {
     const up = some() * 2 - 1, way = some() * TAU, out = Math.sqrt(1 - up * up);
     spots.push(Math.cos(way) * out * 90, up * 90, Math.sin(way) * out * 90);
-    sizes.push(some() < 0.12 ? 2.6 : 1.2 + some() * 0.7);
+    sizes.push(some() < 0.1 ? 3.4 : 1.4 + some() * 0.9);
   }
   const paint = new THREE.ShaderMaterial({
     uniforms: { ...starry, pixels }, transparent: true, depthWrite: false,
@@ -166,10 +168,15 @@ export function shine(centre) {
   starry.shows.value = 0.85 * smooth(0.45, 1, dark) * (1 - grey * 0.9);
   stars.visible = starry.shows.value > 0;
   // Its own sky, the same whatever the wallpaper is: teal by day, blue at night.
-  const colours = SKY.map(([light, night, low, wet]) => {
+  const colours = behind.skyOf(SKY).map(([light, night, low, wet]) => {
     const now = between(colour, night, light, day).lerp(other.set(low), red * 0.42);
     return `#${now.lerp(other.set(wet), grey * mix(0.25, 0.6, day)).getHexString()}`;
   });
+  behind.shine(colours, { sun, sky, front, dark, centre });
+  // On a light colour of the user's own the line and the hour are dark.
+  const isPale = behind.isPale(colours[0]);
+  line_colour.value.set(isPale ? '#3a3340' : '#fbf3df');
+  document.body.classList.toggle('pale', isPale);
   document.body.style.background = `radial-gradient(ellipse at 50% 46%, ${colours[0]}, ${colours[1]} 52%, ${colours[2]})`;
   return at;
 }

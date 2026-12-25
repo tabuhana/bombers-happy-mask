@@ -92,6 +92,10 @@ impl Dress {
 }
 
 impl Desk {
+    pub fn worn_by(&self, screen: Screen) -> Worn {
+        self.worn(Some(screen))
+    }
+
     pub(super) fn worn(&self, screen: Option<Screen>) -> Worn {
         self.dress.now(screen.and_then(|screen| Screen::ALL.iter().position(|known| *known == screen)).map_or(0, |nth| nth + 1))
     }

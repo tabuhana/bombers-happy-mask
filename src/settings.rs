@@ -93,6 +93,6 @@ mod tests {
         assert_eq!((settings.theme.as_str(), settings.made, settings.bars_outside, settings.in_3d), ("nord", Made::Terminal, true, true));
         assert_eq!((settings.shape.corners, settings.shape.border, settings.shape.font), (3.0, 1.5, Font::Mono));
         assert_eq!(settings.shape.gaps, 8.0);
-        assert_eq!(settings.own_themes, BTreeMap::from([(Screen::Food, "white".into())]));
+        assert_eq!(settings.own_themes, BTreeMap::from([(Screen::Fitness, "white".into())]));
     }
 }

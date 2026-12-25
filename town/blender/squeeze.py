@@ -81,7 +81,8 @@ def squeeze(file):
             ways[:, :3] = np.round(normals * 127)
             inks = np.full((len(points), 4), 65535, np.uint16)
             inks[:, :3] = np.round(np.clip(colours, 0, 1) * 65535)
-            low, high = (spots[:, :3].min(0) / 65535).tolist(), (spots[:, :3].max(0) / 65535).tolist()
+            # As they are stored, which is what glTF asks for.
+            low, high = spots[:, :3].min(0).tolist(), spots[:, :3].max(0).tolist()
             has = {
                 'POSITION': packed.add(spots, 5123, 'VEC3', 8, normalized=True, min=low, max=high),
                 'NORMAL': packed.add(ways, 5120, 'VEC3', 4, normalized=True),

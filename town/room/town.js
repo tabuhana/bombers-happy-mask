@@ -1,6 +1,7 @@
 // Home in 3D, made with Fuse. Happy Mask shows this page under its window, tells it where everything stands and where the mouse
 // is, and is told what was clicked and what was moved. It draws only while something moves.
 
+import * as behind from './behind.js';
 import { eased, is_there, mix, smooth, step } from './eased.js';
 import * as light from './light.js';
 import { drawSky, drawToday, turnHands } from './live.js';
@@ -255,7 +256,7 @@ function hear(words) {
     zoom.to = Math.min(1.5, Math.max(0.4, zoom.to * Math.exp(-words.wheel * 0.0016)));
     waitAlone();
   }
-  if (words.falls) weather.set(words.falls, words.wind);
+  if (words.falls) weather.set(words.falls, words.wind, words.much);
   if (words.arranging !== undefined && words.arranging !== told.arranging) {
     told.arranging = words.arranging;
     stopGlide();
@@ -275,15 +276,17 @@ function hear(words) {
 let begins = null;
 const begun = new Promise((done) => { begins = done; });
 
-function hearStands({ look: wears, hour, tiles, wall }) {
+// An older window doesn't say what is behind the room, and then it is the sky.
+function hearStands({ look: wears, hour, tiles, wall, behind: is = null }) {
   holds = hour;
   if (begins) {
-    begins({ look: wears, tiles, wall });
+    begins({ look: wears, tiles, wall, is });
     begins = null;
     return;
   }
   places.stand({ tiles, wall });
   light.goTo(holds ?? light.nowIs(new Date()));
+  behind.set(is);
   if (wears !== look) change(wears);
 }
 
@@ -403,6 +406,7 @@ Fuse.start({
     light.hangLights();
     weather.hangWeather();
     places.build();
+    behind.set(began.is, true);
     for (const part of Object.keys(models)) parts[part] = new THREE.Group();
     for (const [part, made] of Object.entries(parts)) (part in began.wall ? places.walls : scene).add(made);
     places.stand({ tiles: began.tiles, wall: began.wall }, true);
@@ -432,6 +436,7 @@ Fuse.start({
       next = null;
       Object.assign(rises, { to: 1, speed: 4.5 });
     }
+    behind.grow(dt);
     place();
     // How light it is follows the hour, which is where it will be drawn.
     weather.blow(dt, places.centre, light.daylight());
@@ -444,7 +449,7 @@ Fuse.start({
     tellName();
     writeHour(at);
     if (++drawn === 3) say({ says: 'drew' });
-    const still = !mouse.held && !glide && [...sights, ...things()].every(is_there);
+    const still = !mouse.held && !glide && !behind.isMoving() && [...sights, ...things()].every(is_there);
     isCalm = still && !weather.isChanging();
     if (drawn > 3 && still && !weather.isMoving()) rest();
   },

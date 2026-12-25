@@ -20,7 +20,7 @@ pub fn full(pane: u32, h: f32, cx: &mut Context<Desk>) -> AnyElement {
             .bg(sheet().tint)
             .hover(|key| key.bg(sheet().tint_on))
             .child(icon(screen.icon(), 1.4, sheet().ink))
-            .child(words(screen.short_name(), 0.86).w_full().text_center())
+            .child(words(screen.name(), 0.86).w_full().text_center())
             .on_click(cx.listener(move |desk, _, _, cx| desk.choose(pane, screen, cx)))
     });
     column()

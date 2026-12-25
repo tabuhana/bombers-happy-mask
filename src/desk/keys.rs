@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use bombers_shared::{Ask, Do, Key};
+use bombers_shared::{Ask, Do, Key, Wrong, find};
 use gpui::KeyDownEvent;
 
 use super::*;
@@ -20,6 +20,8 @@ const AIR: f32 = 8.0;
 const CAP: f32 = 24.0;
 const SLIDES: Duration = Duration::from_millis(340);
 const LONGEST: usize = 60;
+// Of what has no key.
+const MOST_FOUND: usize = 12;
 const NOT_ON: &str = "Bombers isn’t on, so the keys stay as they are";
 
 // What can be pressed, for the self-check. The number is the line's.
@@ -198,6 +200,28 @@ impl Desk {
             let all = format!("{} {key} {} {more}", line.name, key.replace('+', " ")).to_lowercase();
             typed.split_whitespace().all(|word| all.contains(word))
         });
+        // What has no key can be done from here too, and be given one.
+        if !typed.trim().is_empty() {
+            let mut found: Vec<Do> = Vec::new();
+            for one in find(list, &typed) {
+                let what = one.does();
+                let is_there = |what: &Do| found.contains(what) || lines.iter().any(|line| line.what == *what);
+                if is_there(&what) {
+                    continue;
+                }
+                match what.check(list) {
+                    Ok(_) => found.push(what),
+                    // It can't be done without saying which, so each of them is there.
+                    Err(Wrong::Unfinished(_)) => {
+                        let each = one.thing.choices().iter().map(|choice| what.clone().with(&choice.id));
+                        let each: Vec<Do> = each.filter(|what| !is_there(what)).collect();
+                        found.extend(each);
+                    }
+                    Err(_) => {}
+                }
+            }
+            lines.extend(found.into_iter().take(MOST_FOUND).map(|what| Line { name: what.shown(list), what, key: None, first: None }));
+        }
         lines
     }
 

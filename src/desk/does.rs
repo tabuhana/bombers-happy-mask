@@ -114,6 +114,10 @@ impl Desk {
     // What comes back is why it couldn't be done.
     fn does(&mut self, what: &Do, cx: &mut Context<Self>) -> Option<String> {
         cx.notify();
+        // What is asked for has to be seen.
+        if self.saver.has_window() && what.id != "screensaver" {
+            self.show_saver(false, cx);
+        }
         let in_panes = self.stage == Stage::Bombers && self.view == View::Panes;
         let pane = self.in_use.filter(|_| in_panes);
         let no = |why: &str| Some(why.to_owned());
@@ -170,6 +174,8 @@ impl Desk {
             }
             "theme" if self.stage != Stage::Bombers => return no("Leave the game first"),
             "theme" => self.show_picker(!self.picker.out.on, cx),
+            "screensaver" if self.stage != Stage::Bombers => return no("Leave the game first"),
+            "screensaver" => self.show_saver(true, cx),
             "bottom-bar" if !self.has_dock() => return no("There is no bar at the bottom here"),
             "bottom-bar" => self.call_dock(!self.dock_is_called(), cx),
             "minimize" => self.with_window(cx, |window| {

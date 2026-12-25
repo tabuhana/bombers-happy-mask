@@ -168,6 +168,14 @@ impl Studio {
         }
     }
 
+    // Any picture there is, no larger than that.
+    pub fn picture_of(&self, bytes: &[u8], largest: u32) -> anyhow::Result<RgbaImage> {
+        if is_drawing(bytes) {
+            return self.drawing(bytes, largest, largest);
+        }
+        Ok(shrunk(decode(bytes).or_else(|_| by_windows(bytes))?, largest).into_rgba8())
+    }
+
     fn photo(&self, source: &Source) -> anyhow::Result<Arc<RgbaImage>> {
         let known = || self.photos.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(photo) = known().get(source) {

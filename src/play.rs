@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use futures::channel::mpsc::UnboundedSender;
 use bombers_shared::sound::{FromPage, IN_PAGE, SPEAKERS_LEAVE, from_page};
@@ -21,9 +22,10 @@ use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindo
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{STGM_CREATE, STGM_READWRITE};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetFocus, GetKeyState, MAPVK_VK_TO_VSC, MapVirtualKeyW, SetFocus, SetKeyboardState, VK_CONTROL, VK_F10, VK_MENU, VK_SHIFT, VkKeyScanW,
+    EnableWindow, GetFocus, GetKeyState, GetLastInputInfo, LASTINPUTINFO, MAPVK_VK_TO_VSC, MapVirtualKeyW, SetFocus, SetKeyboardState, VK_CONTROL, VK_F10, VK_MENU, VK_SHIFT, VkKeyScanW,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SHCreateStreamOnFileEx, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -806,6 +808,15 @@ pub fn press(key: Key) -> bool {
     let _ = unsafe { SetKeyboardState(&held) };
     let alt = key.held[1];
     held_keys(key).chain([key.number]).all(|number| send_key(number, true, alt)) && send_key(key.number, false, alt)
+}
+
+// How long nothing was done on this PC, with the keyboard or the mouse. It is only the time: not what was done, or where.
+pub fn idle() -> Duration {
+    let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    if !unsafe { GetLastInputInfo(&mut last) }.as_bool() {
+        return Duration::ZERO;
+    }
+    Duration::from_millis(unsafe { GetTickCount() }.wrapping_sub(last.dwTime).into())
 }
 
 // The window has been too busy to read it.

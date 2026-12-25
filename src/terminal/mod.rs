@@ -39,6 +39,7 @@ use crate::look::{ease, letters, words};
 use crate::theme::Lines;
 use draw::{Cells, Marks, Sight};
 use shell::Shell;
+pub use draw::Stamps;
 pub use shell::forget_who_started_us;
 
 // Clear of the paper's edge.

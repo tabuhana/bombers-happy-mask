@@ -20,9 +20,9 @@ const WAITS_LONGEST: Duration = Duration::from_secs(6);
 const COPIED_AFTER: Duration = Duration::from_millis(500);
 
 // What is over once.
-const DOES: [&str; 17] = [
+const DOES: [&str; 18] = [
     "home", "game", "panes", "close", "split", "expand", "arrange", "widgets", "pictures", "wallpaper", "undo", "redo", "bottom-bar", "keys",
-    "minimize", "maximize", "close-window",
+    "screensaver", "minimize", "maximize", "close-window",
 ];
 
 pub struct Brain {
@@ -89,6 +89,19 @@ pub fn written(press: &Keystroke) -> Option<String> {
     (!held.platform).then(|| format!("{names}{}", press.key))
 }
 
+// Before the brain is asked, what it said last time.
+pub fn remembered() -> State {
+    saved().unwrap_or_else(nothing)
+}
+
+fn saved() -> Option<State> {
+    serde_json::from_slice(&std::fs::read(copy()).ok()?).ok()
+}
+
+fn nothing() -> State {
+    State { list: Vec::new(), chosen: Default::default(), themes: Vec::new(), mixer: Mixer::default() }
+}
+
 impl Brain {
     fn new(state: State) -> Brain {
         Brain { talk: None, state, is_here: false, last: 0, unanswered: Vec::new(), early: Vec::new(), sounds: Vec::new(), copying: None }
@@ -96,10 +109,9 @@ impl Brain {
 
     // Comes back once it is known what everything looks like, or that it takes too long.
     pub async fn open(executor: BackgroundExecutor) -> (Brain, UnboundedReceiver<Heard>) {
-        let saved = std::fs::read(copy()).ok().and_then(|saved| serde_json::from_slice(&saved).ok());
+        let saved = saved();
         let longest = if saved.is_some() { WAITS } else { WAITS_LONGEST };
-        let nothing = State { list: Vec::new(), chosen: Default::default(), themes: Vec::new(), mixer: Mixer::default() };
-        let mut brain = Brain::new(saved.unwrap_or(nothing));
+        let mut brain = Brain::new(saved.unwrap_or_else(nothing));
         let (tell, mut heard) = unbounded();
         let hears = move |heard| drop(tell.unbounded_send(heard));
         match home().and_then(|home| Talk::open(home, &program(), Some(look()), hears)) {

@@ -1,6 +1,6 @@
 // What the window and each app wear: a theme, and what things are made of. The rail's Theme page changes it.
 
-use bombers_shared::{Do, SAME};
+use bombers_shared::{Do, SAME, State};
 use gpui::FontWeight;
 
 use super::home::{Dial, TILE};
@@ -48,6 +48,11 @@ fn put_on(themes: &[Theme], settings: &Settings) -> Vec<Worn> {
         }
     };
     [None].into_iter().chain(Screen::ALL.map(Some)).map(dress).collect()
+}
+
+// The window's own, by what the brain says.
+pub fn worn_by(state: &State) -> Worn {
+    put_on(&Theme::all(&state.themes), &Settings::of(&state.chosen))[0]
 }
 
 impl Dress {

@@ -47,6 +47,13 @@ it, Return keeps it, and Escape puts the old one back.
 something else has that key, and nothing changes until you pick. One press puts a key back as it came, and another puts all of them back. The keys are the
 brain's, so the list is never out of date.
 
+**The screensaver** plays a word in letters that come together, wave a while and fall apart, another way every time, in the theme's colours. Open it by typing
+its name in the list of keys, where it can also get a key. Any key or press leaves it, and music plays on. It comes by itself after 5 to 30 minutes if you
+turn that on, under the same name; it never comes over a game. The word is also there for a moment while Bombers opens.
+
+To have your own art, drop a text file, an SVG or a PNG on the screensaver. It is kept as `art.txt` in `.config/bombers` in your own folder, where you can also
+change it by hand. The one before stays beside it, and without the file it is the word Bombers again.
+
 **Terminal** is a pane like the others, with the shell Windows Terminal opens with, in the theme's own colours. A file dropped on it types its path, in
 quotes when it has to be, and a picture from a web page is kept in `saves/dropped/` first so it has one. Ctrl+C copies when something is chosen, Ctrl+V
 pastes, a right click does either, and the wheel or Shift+Page Up goes back through what was said. Hold Shift to choose text in a program that uses the mouse.
@@ -72,7 +79,7 @@ In a game, touch the top edge for the bar, or press F10 to go between the game a
 cargo run --release --features pictures -- --check
 ```
 
-tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, `--check-glass` tries glass, `--check-terminal` tries the terminal with a shell that knows nothing of yours, `--check-town` tries Home in 3D and says how smooth it is, `--check-brain` tries the brain and its keys, `--check-keys` the keys as Windows sends them, `--check-key-list` the list of keys, `--check-picker` the theme picker, and `--check-alone` doing without the brain. You don't see them: their window is outside every screen. Each has
+tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, `--check-glass` tries glass, `--check-terminal` tries the terminal with a shell that knows nothing of yours, `--check-town` tries Home in 3D and says how smooth it is, `--check-brain` tries the brain and its keys, `--check-keys` the keys as Windows sends them, `--check-key-list` the list of keys, `--check-picker` the theme picker, `--check-saver` the screensaver, and `--check-alone` doing without the brain. You don't see them: their window is outside every screen. Each has
 a Home and a brain of its own, and saves what it drew in `shots/`.
 
 ## Good to know

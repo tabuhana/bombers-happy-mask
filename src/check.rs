@@ -14,12 +14,14 @@ use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
 use gpui::{App, AsyncWindowContext, Entity, Keystroke, ScrollDelta, ScrollEvent, Window, px};
 
+use crate::art::{Comes, Goes};
 use crate::brain;
 use crate::board::{Cut, Look, Print, Side, Source, Spot, Style, What};
 use crate::desk::{Desk, Falls, GAME, KeySpot, SoundSpot};
 use crate::desk::town::Part;
 #[cfg(feature = "pictures")]
 use crate::drops::by_hand::{self, Step};
+use crate::look::picture;
 use crate::play::{self, Mouse, Order};
 use crate::screens::Screen;
 use crate::terminal::Terminal;
@@ -117,6 +119,8 @@ pub fn run(desk: Entity<Desk>, window: &mut Window, cx: &mut App) {
                 "--check-keys" => check.windows_keys().await,
                 "--check-key-list" => check.key_list().await,
                 "--check-picker" => check.picker().await,
+                "--check-saver" => check.saver().await,
+                "--check-art" => check.art().await,
                 "--check-brain" => check.brain().await,
                 "--check-alone" => check.alone().await,
                 _ => check.swap().await,
@@ -283,7 +287,7 @@ impl Check<'_> {
         for key in ["n", "o", "t", "e"] {
             self.press(key).await?;
         }
-        self.until("typing searches it", 1000, |desk| desk.key_lines().len() == 1 && has(desk, "Open Notebook", "alt-n")).await?;
+        self.until("typing searches it", 1000, |desk| desk.key_lines().first().is_some_and(|(name, key)| name == "Open Notebook" && key == "alt-n")).await?;
         self.picture("q2-search")?;
         self.press("enter").await?;
         self.until("return does it, and the list goes", 1500, |desk| desk.keys_are_away() && desk.panes().len() == 1).await?;
@@ -467,6 +471,138 @@ impl Check<'_> {
             desk.picker_is_away()
         })?;
         self.tell("in a game it doesn't come", stays_away);
+        play::leave_keyboard();
+        Ok(())
+    }
+
+    // Only pictures of it, to look at.
+    async fn art(&mut self) -> anyhow::Result<()> {
+        std::fs::create_dir_all(shots())?;
+        self.picture("p0-opening")?;
+        self.until("Home is there", 3000, |desk| desk.saver_is_away() && !desk.is_opening()).await?;
+        self.ask(|desk, cx| desk.do_line("screensaver", cx))?;
+        self.until("the screensaver is there", 2000, Desk::saver_is_out).await?;
+        for (nth, (comes, goes)) in Comes::ALL.into_iter().zip(Goes::ALL).enumerate() {
+            for (part, at) in [("a", 1.0), ("b", 1.9), ("c", 2.8), ("d", 9.0), ("e", 15.6), ("f", 16.5), ("g", 17.4)] {
+                self.ask(|desk, _| desk.show_act(comes, goes, at))?;
+                self.wait(60).await;
+                self.picture(&format!("p{nth}{part}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn saver(&mut self) -> anyhow::Result<()> {
+        std::fs::create_dir_all(shots())?;
+        self.now("the word is there while Bombers opens", Desk::is_opening)?;
+        self.picture("o1-opening")?;
+        self.until("and goes when Home is there", 1500, |desk| desk.saver_is_away() && !desk.is_opening()).await?;
+        self.wait(900).await;
+        play::take_keyboard();
+        let mixer = self.ask(|desk, _| desk.brain().state.mixer.clone())?;
+        self.press("alt-k").await?;
+        self.wait(500).await;
+        for key in "s c r e e n s".split(' ') {
+            self.press(key).await?;
+        }
+        self.until("typing in the list of keys finds it, without a key", 1000, |desk| {
+            desk.key_lines().first().is_some_and(|(name, key)| name == "Screensaver" && key.is_empty())
+        })
+        .await?;
+        self.now("and when it comes by itself, each as a line of its own", |desk| {
+            let lines = desk.key_lines();
+            let after = lines.iter().filter(|(name, _)| name.starts_with("Screensaver by itself ")).count();
+            after == 5 && !lines.iter().any(|(name, _)| name == "Screensaver by itself")
+        })?;
+        self.picture("o2-found")?;
+        self.press("enter").await?;
+        self.until("return brings it", 2000, |desk| desk.saver_is_out() && desk.keys_are_away()).await?;
+        self.ask(|desk, _| desk.frames())?;
+        let ways = Comes::ALL.into_iter().zip(Goes::ALL).enumerate();
+        for (nth, (comes, goes)) in ways {
+            // Coming together, there, and falling apart.
+            for (part, at) in [("a", 1.5), ("b", 2.7), ("c", 9.0), ("d", 15.9), ("e", 16.9)] {
+                self.ask(|desk, _| desk.show_act(comes, goes, at))?;
+                self.wait(60).await;
+                self.picture(&format!("o3-{nth}{part}"))?;
+            }
+            let _ = self.ask(|desk, _| desk.frames())?;
+            for at in [0.0, 14.4] {
+                self.ask(|desk, _| desk.show_act(comes, goes, at))?;
+                self.wait(4000).await;
+            }
+            self.paced(&format!("{comes:?} and {goes:?}"))?;
+        }
+        self.ask(|desk, _| desk.show_act(Comes::Rain, Goes::Wind, 20.5))?;
+        self.until("over, another way comes", 1000, |desk| {
+            let (act, _) = desk.act();
+            act.comes != Comes::Rain && act.goes != Goes::Wind
+        })
+        .await?;
+        self.press("alt-n").await?;
+        self.until("a key only leaves it", 2000, |desk| desk.saver_is_away() && desk.panes().is_empty()).await?;
+        self.press("alt-n").await?;
+        self.until("and works again after", 1000, |desk| desk.panes().len() == 1).await?;
+        self.ask(|desk, cx| desk.do_line("screensaver", cx))?;
+        self.until("it comes over a pane", 2000, Desk::saver_is_out).await?;
+        self.click((600.0, 400.0)).await;
+        self.until("a press leaves it", 2000, |desk| desk.saver_is_away() && desk.panes().len() == 1).await?;
+        self.elsewhere("screensaver").await?;
+        self.until("another program can ask for it", 2000, Desk::saver_is_out).await?;
+        self.elsewhere("open calendar").await?;
+        self.until("what is asked for then is shown", 2000, |desk| desk.saver_is_away() && desk.panes().len() == 2).await?;
+
+        self.ask(|desk, cx| desk.sit_idle(600, cx))?;
+        self.wait(300).await;
+        self.now("it doesn't come by itself", Desk::saver_is_away)?;
+        self.elsewhere("screensaver-after 5").await?;
+        self.wait(200).await;
+        self.ask(|desk, cx| desk.sit_idle(4, cx))?;
+        self.wait(300).await;
+        self.now("nor too soon, once it may", Desk::saver_is_away)?;
+        self.ask(|desk, cx| desk.sit_idle(5, cx))?;
+        self.until("but after five minutes", 2000, Desk::saver_is_out).await?;
+
+        let folder = crate::brain::home()?.folder;
+        let (first, text, drawing) = (self.ask(|desk, _| desk.act().1)?, crate::saves().join("mine.txt"), crate::saves().join("mine.svg"));
+        std::fs::write(&text, "  /\\_/\\ \n ( o.o )\n  > ^ < \n")?;
+        self.ask(|desk, cx| desk.drop_art(text, cx))?;
+        self.until("a text dropped on it is the art", 2000, |desk| desk.act().1 == 13).await?;
+        self.ask(|desk, _| desk.show_act(Comes::Print, Goes::Wind, 8.0))?;
+        self.wait(60).await;
+        self.picture("o4-text")?;
+        std::fs::write(&drawing, picture("pad").unwrap_or_default())?;
+        self.ask(|desk, cx| desk.drop_art(drawing, cx))?;
+        self.until("a drawing is made into letters", 4000, |desk| desk.act().1 > 100 && desk.act().1 != first).await?;
+        self.ask(|desk, _| desk.show_act(Comes::Print, Goes::Wind, 8.0))?;
+        self.wait(60).await;
+        self.picture("o5-drawing")?;
+        self.tell("and the one before is kept", folder.join("art-before-1.txt").is_file() && folder.join("art.txt").is_file());
+        std::fs::remove_file(folder.join("art.txt"))?;
+        self.press("space").await?;
+        self.until("any key leaves it", 2000, Desk::saver_is_away).await?;
+        let after = self.ask(|desk, _| desk.brain().state.mixer.clone())?;
+        self.tell("nothing got quieter", mixer == after);
+
+        for screen in [Screen::Calendar, Screen::Notebook] {
+            let pane = self.ask(|desk, _| desk.panes().into_iter().find(|(_, shown, _)| *shown == Some(screen)).map(|pane| pane.0))?;
+            self.ask(|desk, cx| desk.close(pane.unwrap_or_default(), cx))?;
+        }
+        self.ask(|desk, cx| desk.change_view(cx))?;
+        self.until("Home in 3D is there", 8000, Desk::town_is_there).await?;
+        self.ask(|desk, cx| desk.do_line("screensaver", cx))?;
+        self.until("without its art it is the first again, over the 3D Home too", 2000, |desk| desk.saver_is_out() && desk.act().1 == first).await?;
+        self.until("which rests under it", 3000, |desk| desk.town.rests).await?;
+        self.press("escape").await?;
+        self.until("escape leaves it", 2000, |desk| desk.saver_is_away() && desk.town_is_there()).await?;
+        self.press("f10").await?;
+        self.until("the game is there", 8000, Desk::is_in_game).await?;
+        self.ask(|desk, cx| {
+            desk.sit_idle(600, cx);
+            desk.do_line("screensaver", cx);
+        })?;
+        self.wait(300).await;
+        self.now("it never comes over a game", Desk::saver_is_away)?;
         play::leave_keyboard();
         Ok(())
     }
@@ -1378,7 +1514,7 @@ impl Check<'_> {
         self.says("it shows a file", 3000, |says| says.contains("the end")).await?;
         self.wait(400).await;
         self.picture("m1-colours")?;
-        self.run_in_it("clear; echo \"found $(env | grep -c ^CLAUDECODE=), notes at $BNB_HOME\"")?;
+        self.run_in_it("clear; echo \"found $(env | grep -c ^CLAUDECODE=), notes at $TATL_HOME\"")?;
         self.says("it has nothing of what started this program, and notes of its own", 3000, |says| {
             says.contains("found 0, notes at") && says.contains("check-saves")
         })

@@ -1,3 +1,4 @@
+mod art;
 mod board;
 mod brain;
 mod check;
@@ -17,8 +18,8 @@ use std::path::{Path, PathBuf};
 
 use bombers_shared::Heard;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
-use futures::future::join;
-use gpui::{App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use futures::future::join3;
+use gpui::{App, AppContext, Bounds, Task, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, px, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{
@@ -26,7 +27,7 @@ use windows::Win32::Graphics::Dwm::{
 };
 
 use crate::brain::Brain;
-use crate::desk::{Desk, RIM, Ready};
+use crate::desk::{Desk, Launch, RIM, Ready};
 use crate::play::Folders;
 use crate::studio::Studio;
 
@@ -72,18 +73,23 @@ fn open(cx: &mut App) {
     if is_checking() {
         check::begin().expect("the check can write what it needs");
     }
+    let window = open_window(cx);
     let studio = Studio::new(cx.svg_renderer(), saves().join("pictures"));
     cx.spawn(async move |cx| {
         let ready = cx.background_spawn(async move { Ready::make(studio, saves().join("home.json"), SIZE) });
-        let (ready, brain) = join(ready, Brain::open(cx.background_executor().clone())).await;
-        cx.update(|cx| open_window(ready?, brain, cx))
+        let (window, ready, brain) = join3(window, ready, Brain::open(cx.background_executor().clone())).await;
+        let moved_in = window.and_then(|window| cx.update(|cx| move_in(window, ready?, brain, cx)));
+        if let Err(error) = moved_in {
+            eprintln!("Bombers can't open: {error:#}");
+            cx.update(|cx| cx.quit());
+        }
     })
-    .detach_and_log_err(cx);
+    .detach();
     cx.on_window_closed(|cx, _| cx.quit()).detach();
 }
 
-fn open_window(ready: Ready, brain: (Brain, UnboundedReceiver<Heard>), cx: &mut App) -> anyhow::Result<()> {
-    let folders = folders()?;
+// With the art in it, before anything else is there.
+fn open_window(cx: &mut App) -> Task<anyhow::Result<WindowHandle<Launch>>> {
     let checking = is_checking();
     let usual = WindowOptions::default();
     let options = WindowOptions {
@@ -104,21 +110,31 @@ fn open_window(ready: Ready, brain: (Brain, UnboundedReceiver<Heard>), cx: &mut 
     cx.open_window(options, move |window, cx| {
         let hwnd = handle_of(window).expect("the window has a handle");
         square_corners(hwnd);
+        if checking {
+            // GPUI hears of its size once it is done here.
+            cx.spawn(async move |_| play::show_aside(hwnd, SIZE).expect("the self-check's window stays off the screens")).detach();
+        }
+        cx.new(|_| Launch::new(&brain::remembered()))
+    })
+}
+
+// Home takes the place of the art, which goes on over it for a moment.
+fn move_in(window: WindowHandle<Launch>, ready: Ready, brain: (Brain, UnboundedReceiver<Heard>), cx: &mut App) -> anyhow::Result<()> {
+    let folders = folders()?;
+    let checking = is_checking();
+    window.update(cx, |launch, window, cx| {
+        let launch = (launch.art.clone(), launch.began);
+        let hwnd = handle_of(window).expect("the window has a handle");
         let (tell, news) = unbounded();
         play::start(hwnd, RIM, folders, checking, tell).expect("the web views' windows open");
         let carried = drops::start(hwnd).expect("the window takes drops");
         let handle = gpui::Window::window_handle(window);
-        let desk = cx.new(|cx| Desk::new(brain, ready, news, carried, handle, cx));
+        let desk = window.replace_root(cx, |_, cx| Desk::new(brain, ready, news, carried, handle, launch, cx));
         desk.read(cx).focus.clone().focus(window, cx);
         if checking {
-            // GPUI hears of its size once it is done here.
-            cx.spawn(async move |_| play::show_aside(hwnd, SIZE).expect("the self-check's window stays off the screens")).detach();
-            check::run(desk.clone(), window, cx);
+            check::run(desk, window, cx);
         }
-        desk
     })
-    .detach_and_log_err(cx);
-    Ok(())
 }
 
 // Windows rounds a window its own way, always the same, and draws a line round it. Ours has the corners of what is in it.

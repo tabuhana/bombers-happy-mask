@@ -40,7 +40,14 @@ impl Cells {
         let id = text.resolve_font(&face(font, false, false));
         let dots = |n: f32| (n * scale).round().max(1.0) / scale;
         let one = text.advance(id, px(LETTERS), 'm').map_or(LETTERS * 0.58, |far| f32::from(far.width));
-        let wide = dots(one);
+        Cells::as_wide_as(font, dots(one), window)
+    }
+
+    fn as_wide_as(font: &str, wide: f32, window: &Window) -> Cells {
+        let (text, scale) = (window.text_system(), window.scale_factor());
+        let id = text.resolve_font(&face(font, false, false));
+        let dots = |n: f32| (n * scale).round().max(1.0) / scale;
+        let one = text.advance(id, px(LETTERS), 'm').map_or(LETTERS * 0.58, |far| f32::from(far.width));
         let size = LETTERS * wide / one;
         let (up, down) = (f32::from(text.ascent(id, px(size))), f32::from(text.descent(id, px(size))).abs());
         Cells { font: font.into(), scale, size, wide, high: dots(up + down), base: dots(up) }
@@ -329,29 +336,7 @@ impl Sight {
 
     fn sign(&self, sign: char, at: gpui::Point<Pixels>, ink: Rgba, window: &mut Window) {
         let Cells { scale, wide, high, .. } = self.cells;
-        let thin = scale.round().max(1.0);
-        let (w, h) = ((wide * scale).round() as i32, (high * scale).round() as i32);
-        let dot = |x: f32, y: f32| point(at.x + px(x / scale), at.y + px(y / scale));
-        for shape in signs::made_of(sign, (w, h), thin as i32) {
-            let (points, is_filled) = match shape {
-                Shape::Part([left, top, right, bottom]) => {
-                    window.paint_quad(fill(Bounds::from_corners(dot(left as f32, top as f32), dot(right as f32, bottom as f32)), ink));
-                    continue;
-                }
-                Shape::Shade(much) => {
-                    window.paint_quad(fill(Bounds::from_corners(at, dot(w as f32, h as f32)), Rgba { a: ink.a * much, ..ink }));
-                    continue;
-                }
-                Shape::Filled(points) => (points, true),
-                Shape::Line(points) => (points, false),
-            };
-            let mut path = if is_filled { PathBuilder::fill() } else { PathBuilder::stroke(px(thin / scale)) };
-            path.add_polygon(&points.into_iter().map(|(x, y)| dot(x, y)).collect::<Vec<_>>(), is_filled);
-            match path.build() {
-                Ok(path) => window.paint_path(path, ink),
-                Err(error) => eprintln!("{sign} can't be drawn: {error}"),
-            }
-        }
+        draw_sign(sign, at, ((wide * scale).round() as i32, (high * scale).round() as i32), ink, window);
     }
 
     // A letter that came from another font, for want of it in this one, can be wider or narrower, and still starts at its cell.
@@ -378,6 +363,63 @@ impl Sight {
                     eprintln!("a letter in a terminal can't be drawn: {error}");
                 }
             }
+        }
+    }
+}
+
+fn draw_sign(sign: char, at: gpui::Point<Pixels>, (w, h): (i32, i32), ink: Rgba, window: &mut Window) {
+    let scale = window.scale_factor();
+    let thin = scale.round().max(1.0);
+    let dot = |x: f32, y: f32| point(at.x + px(x / scale), at.y + px(y / scale));
+    for shape in signs::made_of(sign, (w, h), thin as i32) {
+        let (points, is_filled) = match shape {
+            Shape::Part([left, top, right, bottom]) => {
+                window.paint_quad(fill(Bounds::from_corners(dot(left as f32, top as f32), dot(right as f32, bottom as f32)), ink));
+                continue;
+            }
+            Shape::Shade(much) => {
+                window.paint_quad(fill(Bounds::from_corners(at, dot(w as f32, h as f32)), Rgba { a: ink.a * much, ..ink }));
+                continue;
+            }
+            Shape::Filled(points) => (points, true),
+            Shape::Line(points) => (points, false),
+        };
+        let mut path = if is_filled { PathBuilder::fill() } else { PathBuilder::stroke(px(thin / scale)) };
+        path.add_polygon(&points.into_iter().map(|(x, y)| dot(x, y)).collect::<Vec<_>>(), is_filled);
+        match path.build() {
+            Ok(path) => window.paint_path(path, ink),
+            Err(error) => eprintln!("{sign} can't be drawn: {error}"),
+        }
+    }
+}
+
+// One letter at a time, anywhere: what a cell of that many of the screen's dots would show.
+pub struct Stamps {
+    cell: (i32, i32),
+    cells: Cells,
+}
+
+impl Stamps {
+    pub fn new(cell: (i32, i32), window: &Window) -> Stamps {
+        Stamps { cell, cells: Cells::as_wide_as("Cascadia Mono", cell.0 as f32 / window.scale_factor(), window) }
+    }
+
+    pub fn paint(&self, sign: char, at: gpui::Point<Pixels>, ink: Rgba, window: &mut Window, cx: &mut App) {
+        if signs::is_one(sign) {
+            return draw_sign(sign, at, self.cell, ink, window);
+        }
+        let run = TextRun {
+            len: sign.len_utf8(),
+            font: face(&self.cells.font, false, false),
+            color: ink.into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let high = px(self.cell.1 as f32 / self.cells.scale);
+        let line = window.text_system().shape_line(sign.to_string().into(), px(self.cells.size), &[run], None);
+        if let Err(error) = line.paint(at, high, gpui::TextAlign::Left, None, window, cx) {
+            eprintln!("{sign} can't be drawn: {error}");
         }
     }
 }

@@ -234,7 +234,7 @@ impl Desk {
             left: if self.is_arranging() { self.rail_takes() } else { 0.0 },
             arranging: self.is_arranging(),
             free: self.space.0,
-            covered: !self.town.shows.on && self.town.shows.now() == 0.0,
+            covered: (!self.town.shows.on && self.town.shows.now() == 0.0) || (self.saver.has_window() && self.saver.hides_all()),
             // Without a forecast it stays clear, and says so.
             falls: self.town.stands.weather.or_else(weather::falls).unwrap_or(Falls::Clear),
             wind: self.town.stands.wind,

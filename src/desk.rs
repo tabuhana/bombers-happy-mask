@@ -6,11 +6,13 @@ mod dress;
 mod home;
 mod keys;
 mod picker;
+mod saver;
 mod sound;
 mod stands;
 pub mod town;
 mod volume;
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use bombers_shared::{Do, Heard};
@@ -22,6 +24,7 @@ use gpui::{
     Window, WindowBackgroundAppearance, WindowControlArea, actions, canvas, div, img, point, prelude::FluentBuilder, px, rgb, rgba,
 };
 
+use crate::art::Art;
 use crate::brain::Brain;
 use crate::drops::{self, Carried};
 use crate::look::*;
@@ -41,6 +44,8 @@ use home::{Grip, Home};
 use keys::Keys;
 pub use keys::Spot as KeySpot;
 use picker::Picker;
+pub use saver::Launch;
+use saver::Saver;
 use town::Town;
 pub use volume::Spot as SoundSpot;
 use volume::Volume;
@@ -245,6 +250,9 @@ pub struct Desk {
     volume: Volume,
     keys: Keys,
     picker: Picker,
+    saver: Saver,
+    // When it was first there.
+    opened: Instant,
     dock: Dock,
     pub settings: Settings,
     dress: Dress,
@@ -273,6 +281,7 @@ impl Desk {
         mut news: UnboundedReceiver<News>,
         mut carried: UnboundedReceiver<Carried>,
         window: AnyWindowHandle,
+        launch: (Rc<Art>, Instant),
         cx: &mut Context<Desk>,
     ) -> Desk {
         let early = std::mem::take(&mut brain.early);
@@ -305,7 +314,13 @@ impl Desk {
         cx.spawn(async move |desk, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
-                if desk.update(cx, |_, cx| cx.notify()).is_err() {
+                let ticks = desk.update(cx, |desk, cx| {
+                    if !crate::is_checking() {
+                        desk.saver_by_itself(play::idle(), cx);
+                    }
+                    cx.notify();
+                });
+                if ticks.is_err() {
                     break;
                 }
             }
@@ -346,6 +361,8 @@ impl Desk {
             volume: Volume::default(),
             keys: Keys::new(cx),
             picker: Picker::default(),
+            saver: Saver::after(launch),
+            opened: Instant::now(),
             dock: Dock::default(),
             dress: Dress::new(Theme::all(&brain.state.themes), &settings),
             outside: Fade::still(settings.bars_outside, BAR_SLIDES),
@@ -568,7 +585,7 @@ impl Desk {
 
     // What takes things dropped on it, in the window's own units.
     fn takes_drops(&self) -> Vec<Rect> {
-        if self.view == View::Home && self.stage == Stage::Bombers && !self.in_3d() {
+        if self.saver.has_window() || (self.view == View::Home && self.stage == Stage::Bombers && !self.in_3d()) {
             return vec![Rect { x: 0.0, y: 0.0, w: self.space.0 + RIM * 2.0, h: self.space.1 + RIM * 2.0 }];
         }
         self.terminals().map(|(.., at)| Rect { x: at.x + RIM, y: at.y + RIM, ..at }).collect()
@@ -1271,6 +1288,7 @@ impl Desk {
             || self.volume.is_moving()
             || self.keys.out.is_moving()
             || self.picker.is_moving()
+            || self.saver.is_moving()
             || self.dock.is_moving()
             || self.home.is_moving()
             || self.town.is_moving()
@@ -1299,6 +1317,7 @@ impl Render for Desk {
             self.arrange(true);
         }
         self.panes.retain(|pane| pane.closed.is_none_or(|since| since.elapsed() < PANE_FADES));
+        self.keep_saver();
         self.keep_town(cx);
         let cover = self.cover();
         let sees_through = matches!(self.stage, Stage::Leaving(_) | Stage::Game | Stage::Returning { .. }) || self.town.shows.now() > 0.0;
@@ -1315,6 +1334,9 @@ impl Render for Desk {
         self.keep_dock();
         // A game has the keys to itself.
         if self.stage != Stage::Bombers {
+            if self.saver.has_window() {
+                self.show_saver(false, cx);
+            }
             self.show_picker(false, cx);
             if self.keys.out.on {
                 self.show_keys(false, cx);
@@ -1339,6 +1361,8 @@ impl Render for Desk {
         let lies = mix(BAR_AIR, 0.0, outside) - (BAR_AIR + BAR + SHADOW_REACHES) * (1.0 - self.bar.out.now());
         let (side, rim) = (mix(BAR_AIR, 0.0, outside), mix(RIM, 0.0, outside));
         let desk = cx.entity().downgrade();
+        // Under it nothing is seen, so nothing is drawn.
+        let hides = self.saver.has_window() && self.saver.hides_all();
         let goes_on = self.is_moving();
         self.count_frame(goes_on);
         if goes_on {
@@ -1355,7 +1379,7 @@ impl Render for Desk {
             .text_size(letters(1.0))
             .text_color(colours().ink)
             // Under the rim too, for when that is glass.
-            .when(cover > 0.0, |window| {
+            .when(cover > 0.0 && !hides, |window| {
                 let shown = cover * (1.0 - self.town.shows.now());
                 window.child(div().absolute().inset_0().opacity(shown).child(self.draw_wallpaper()))
             })
@@ -1368,7 +1392,7 @@ impl Render for Desk {
                     .bottom(px(RIM))
                     .overflow_hidden()
                     .opacity(cover)
-                    .when(cover > 0.0, |inner| inner.child(self.bombers(cx))),
+                    .when(cover > 0.0 && !hides, |inner| inner.child(self.bombers(cx))),
             )
             .child(self.plate(inner))
             // Over a game too.
@@ -1387,6 +1411,7 @@ impl Render for Desk {
                         .child(self.bar(cx)),
                 ),
             )
+            .children(self.draw_saver(cx))
             .when(outer > 0.0, |window| {
                 let line = div().absolute().inset_0().rounded(px(outer)).border_1().border_color(edge(false));
                 window.child(line).child(div().absolute().inset_0().bg(window_shape(outer)))

@@ -70,7 +70,7 @@ impl Shell {
 // The self-check's reads nothing of the user's, keeps no history, and has notes of its own.
 fn for_a_check(theirs: &str, folder: &Path, around: &mut HashMap<String, String>) -> String {
     let own = folder.to_string_lossy();
-    for (name, value) in [("HOME", &*own), ("BNB_HOME", &own), ("HISTFILE", "/dev/null"), ("PS1", "$ ")] {
+    for (name, value) in [("HOME", &*own), ("TATL_HOME", &own), ("HISTFILE", "/dev/null"), ("PS1", "$ ")] {
         around.insert(name.into(), value.into());
     }
     let bash = theirs.to_lowercase().find("bash.exe").filter(|_| Tongue::of(theirs) == Tongue::Bash);

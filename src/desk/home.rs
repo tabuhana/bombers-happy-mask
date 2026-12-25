@@ -167,7 +167,7 @@ pub(super) struct Shown {
 
 // Made before the window shows, so nothing on Home appears late.
 pub struct Ready {
-    studio: Studio,
+    pub(super) studio: Studio,
     file: PathBuf,
     board: Board,
     cards: HashMap<u32, Shown>,
@@ -887,7 +887,9 @@ impl Desk {
 
     // Escape takes back one thing at a time.
     pub(super) fn let_go(&mut self, cx: &mut Context<Self>) {
-        if self.picker.out.on {
+        if self.saver.has_window() {
+            self.show_saver(false, cx);
+        } else if self.picker.out.on {
             self.show_picker(false, cx);
         } else if self.keys.out.on {
             self.let_go_of_keys(cx);
@@ -957,6 +959,11 @@ impl Desk {
 
     // Bombers' own keys come first, also when a terminal has the rest.
     pub(super) fn press_own_key(&mut self, press: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // The press that leaves it does nothing else.
+        if self.saver.has_window() {
+            cx.stop_propagation();
+            return self.show_saver(false, cx);
+        }
         if self.picker.out.on {
             return self.press_in_picker(press, cx);
         }
@@ -1069,6 +1076,12 @@ impl Desk {
 
     // What Windows says about pictures and files dragged over the window.
     pub(super) fn hear_carried(&mut self, carried: Carried, cx: &mut Context<Self>) {
+        if self.saver.has_window() {
+            if let Carried::Dropped { given, .. } = carried {
+                self.take_art(given, cx);
+            }
+            return;
+        }
         let over = match &carried {
             Carried::Over { at, .. } | Carried::Dropped { at, .. } => Some((at.0 - RIM, at.1 - RIM)),
             Carried::Gone => None,
@@ -1196,7 +1209,7 @@ impl Desk {
         // The keys go to a terminal while its pane is in use, and to the words while there is an edge to write on. The list of keys
         // and the themes lie over all of it.
         let wanted = match self.terminal_in_use() {
-            _ if self.picker.out.on => self.focus.clone(),
+            _ if self.picker.out.on || self.saver.has_window() => self.focus.clone(),
             _ if self.keys.out.on => self.keys.focus(cx).unwrap_or_else(|| self.focus.clone()),
             Some(terminal) => terminal.read(cx).focus.clone(),
             None if self.home.writing.is_some() => self.home.words.read(cx).focus.clone(),

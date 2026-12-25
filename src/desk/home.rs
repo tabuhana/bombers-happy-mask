@@ -887,7 +887,11 @@ impl Desk {
 
     // Escape takes back one thing at a time.
     pub(super) fn let_go(&mut self, cx: &mut Context<Self>) {
-        if self.hand.is_none() && self.volume.out.on {
+        if self.picker.out.on {
+            self.show_picker(false, cx);
+        } else if self.keys.out.on {
+            self.let_go_of_keys(cx);
+        } else if self.hand.is_none() && self.volume.out.on {
             self.show_volume(false, cx);
         } else if self.hand.is_none() && self.dock_is_called() {
             self.call_dock(false, cx);
@@ -953,6 +957,12 @@ impl Desk {
 
     // Bombers' own keys come first, also when a terminal has the rest.
     pub(super) fn press_own_key(&mut self, press: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.out.on {
+            return self.press_in_picker(press, cx);
+        }
+        if self.keys.out.on {
+            return self.press_in_keys(press, cx);
+        }
         if (self.hand.is_some() || self.volume.out.on || self.dock_is_called()) && press.keystroke.key == "escape" {
             cx.stop_propagation();
             return self.let_go(cx);
@@ -1183,8 +1193,11 @@ impl Desk {
     // Sees to it that every picture is drawn as it should look now. The old one stays until the new one is ready.
     pub(super) fn draw_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.home.tidy();
-        // The keys go to a terminal while its pane is in use, and to the words while there is an edge to write on.
+        // The keys go to a terminal while its pane is in use, and to the words while there is an edge to write on. The list of keys
+        // and the themes lie over all of it.
         let wanted = match self.terminal_in_use() {
+            _ if self.picker.out.on => self.focus.clone(),
+            _ if self.keys.out.on => self.keys.focus(cx).unwrap_or_else(|| self.focus.clone()),
             Some(terminal) => terminal.read(cx).focus.clone(),
             None if self.home.writing.is_some() => self.home.words.read(cx).focus.clone(),
             None => self.focus.clone(),

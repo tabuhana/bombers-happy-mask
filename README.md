@@ -40,8 +40,12 @@ which is flat with a drawn border. Glass goes from matte to clear, and from clea
 The themes come from the brain, which has all of [Omarchy](https://omarchy.org)'s. To add another, put its folder in `.config/bombers/themes` in your
 own folder, and it shows at once.
 
-Keys are the brain's too. It comes with Alt+H for Home, Alt+W to close a pane, Alt+S to split it, Alt+F to have it fill the window, Alt+A to arrange
-Home, Alt+T for the themes, Alt+N for the notebook, Alt+C for the calendar, and F10 for the game and back.
+**Alt+T** opens the theme picker: a card for each theme, with everything behind trying on the one in the middle. The arrows, the wheel or typing a name move
+it, Return keeps it, and Escape puts the old one back.
+
+**Alt+K** opens the list of keys. Type to search it, and Return does what is picked. Press a key on it, or Tab, to give that line another one; it says so when
+something else has that key, and nothing changes until you pick. One press puts a key back as it came, and another puts all of them back. The keys are the
+brain's, so the list is never out of date.
 
 **Terminal** is a pane like the others, with the shell Windows Terminal opens with, in the theme's own colours. A file dropped on it types its path, in
 quotes when it has to be, and a picture from a web page is kept in `saves/dropped/` first so it has one. Ctrl+C copies when something is chosen, Ctrl+V
@@ -68,7 +72,7 @@ In a game, touch the top edge for the bar, or press F10 to go between the game a
 cargo run --release --features pictures -- --check
 ```
 
-tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, `--check-glass` tries glass, `--check-terminal` tries the terminal with a shell that knows nothing of yours, `--check-town` tries Home in 3D and says how smooth it is, `--check-brain` tries the brain and its keys, `--check-keys` the keys as Windows sends them, and `--check-alone` doing without the brain. You don't see them: their window is outside every screen. Each has
+tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, `--check-glass` tries glass, `--check-terminal` tries the terminal with a shell that knows nothing of yours, `--check-town` tries Home in 3D and says how smooth it is, `--check-brain` tries the brain and its keys, `--check-keys` the keys as Windows sends them, `--check-key-list` the list of keys, `--check-picker` the theme picker, and `--check-alone` doing without the brain. You don't see them: their window is outside every screen. Each has
 a Home and a brain of its own, and saves what it drew in `shots/`.
 
 ## Good to know

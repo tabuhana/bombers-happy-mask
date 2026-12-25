@@ -20,9 +20,9 @@ const WAITS_LONGEST: Duration = Duration::from_secs(6);
 const COPIED_AFTER: Duration = Duration::from_millis(500);
 
 // What is over once.
-const DOES: [&str; 16] = [
-    "home", "game", "panes", "close", "split", "expand", "arrange", "widgets", "pictures", "wallpaper", "undo", "redo", "bottom-bar", "minimize",
-    "maximize", "close-window",
+const DOES: [&str; 17] = [
+    "home", "game", "panes", "close", "split", "expand", "arrange", "widgets", "pictures", "wallpaper", "undo", "redo", "bottom-bar", "keys",
+    "minimize", "maximize", "close-window",
 ];
 
 pub struct Brain {
@@ -79,6 +79,14 @@ pub fn home() -> anyhow::Result<Home> {
 // It lies beside this program.
 pub fn program() -> PathBuf {
     if crate::check::asked() == "--check-alone" { "no-such-program".into() } else { bombers_shared::program() }
+}
+
+// A press the way the brain writes a key. With the Windows key held it is none of ours.
+pub fn written(press: &Keystroke) -> Option<String> {
+    let held = press.modifiers;
+    let names = [(held.control, "ctrl-"), (held.alt, "alt-"), (held.shift, "shift-")];
+    let names: String = names.iter().filter(|(held, _)| *held).map(|(_, name)| *name).collect();
+    (!held.platform).then(|| format!("{names}{}", press.key))
 }
 
 impl Brain {
@@ -153,6 +161,8 @@ impl Brain {
                 self.unanswered.retain(|(asked, _)| *asked != n);
                 return News::Done(trouble);
             }
+            // An AI's answer. There is no pane for it yet.
+            Tell::Words { .. } => return News::Done(None),
             Tell::Show => return News::Show,
             Tell::Quit => return News::Quit,
             Tell::Refused(why) => return News::Lost(why),
@@ -174,6 +184,15 @@ impl Brain {
         if self.is_here {
             self.send(Ask::Do { n: self.last, what });
         }
+    }
+
+    // Something that can't wait for it: whether the brain is there to hear it. What is wrong with it comes back like the rest.
+    pub fn ask(&mut self, ask: impl FnOnce(u64) -> Ask) -> bool {
+        if self.is_here {
+            self.last += 1;
+            self.send(ask(self.last));
+        }
+        self.is_here
     }
 
     pub fn say_sounds(&mut self, sounds: Vec<Sound>) {
@@ -204,13 +223,7 @@ impl Brain {
     }
 
     pub fn does(&self, key: &Keystroke) -> Option<&Do> {
-        let held = key.modifiers;
-        if held.platform {
-            return None;
-        }
-        let held = [(held.control, "ctrl-"), (held.alt, "alt-"), (held.shift, "shift-")];
-        let held: String = held.iter().filter(|(held, _)| *held).map(|(_, name)| *name).collect();
-        let key: Key = format!("{held}{}", key.key).parse().ok()?;
+        let key: Key = written(key)?.parse().ok()?;
         self.state.chosen.keys.get(&key)
     }
 

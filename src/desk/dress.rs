@@ -16,6 +16,8 @@ pub(super) struct Dress {
     was: Vec<Worn>,
     is: Vec<Worn>,
     since: Instant,
+    // One that is only tried on, everywhere it would go.
+    pub(super) tries: Option<String>,
     // Whose theme the rail is changing. Nobody's in particular is everything's.
     whose: Option<Screen>,
 }
@@ -51,11 +53,32 @@ fn put_on(themes: &[Theme], settings: &Settings) -> Vec<Worn> {
 impl Dress {
     pub fn new(themes: Vec<Theme>, settings: &Settings) -> Dress {
         let is = put_on(&themes, settings);
-        Dress { themes, was: is.clone(), is, since: Instant::now() - CHANGES, whose: None }
+        Dress { themes, was: is.clone(), is, since: Instant::now() - CHANGES, tries: None, whose: None }
     }
 
     pub fn is_changing(&self) -> bool {
         self.since.elapsed() < CHANGES
+    }
+
+    // The settings as they would be with that theme.
+    fn with(&self, id: &str, settings: &Settings) -> Settings {
+        let mut with = settings.clone();
+        let says = |id: &str| self.themes.iter().find(|theme| theme.id == id).and_then(|theme| theme.says);
+        if id != settings.theme {
+            with.theme = id.into();
+            if let Some(says) = says(id) {
+                (with.made, with.shape.glass, with.shape.frost) = (says.made, says.glass, says.frost);
+            } else if says(&settings.theme).is_some() {
+                // What things are made of goes with the theme that said it.
+                with.made = Made::Solid;
+            }
+        }
+        with
+    }
+
+    // The window's own, in that theme.
+    pub(super) fn worn_in(&self, id: &str, settings: &Settings) -> Worn {
+        put_on(&self.themes, &self.with(id, settings))[0]
     }
 
     fn now(&self, nth: usize) -> Worn {
@@ -75,7 +98,8 @@ impl Desk {
     // Everything fades to what is chosen now. For a slider it is there at once, to follow the hand.
     pub(super) fn dress_up(&mut self, cx: &mut Context<Self>, by_hand: bool) {
         let worn: Vec<Worn> = (0..self.dress.is.len()).map(|nth| self.dress.now(nth)).collect();
-        self.dress.is = put_on(&self.dress.themes, &self.settings);
+        let tried = self.dress.tries.as_ref().map(|id| self.dress.with(id, &self.settings));
+        self.dress.is = put_on(&self.dress.themes, tried.as_ref().unwrap_or(&self.settings));
         if by_hand {
             self.dress.since = Instant::now() - CHANGES;
         } else {

@@ -16,7 +16,7 @@ use gpui::{App, AsyncWindowContext, Entity, Keystroke, ScrollDelta, ScrollEvent,
 
 use crate::brain;
 use crate::board::{Cut, Look, Print, Side, Source, Spot, Style, What};
-use crate::desk::{Desk, Falls, GAME, SoundSpot};
+use crate::desk::{Desk, Falls, GAME, KeySpot, SoundSpot};
 use crate::desk::town::Part;
 #[cfg(feature = "pictures")]
 use crate::drops::by_hand::{self, Step};
@@ -115,6 +115,8 @@ pub fn run(desk: Entity<Desk>, window: &mut Window, cx: &mut App) {
                 "--check-town" => check.town().await,
                 "--check-terminal" => check.terminals().await,
                 "--check-keys" => check.windows_keys().await,
+                "--check-key-list" => check.key_list().await,
+                "--check-picker" => check.picker().await,
                 "--check-brain" => check.brain().await,
                 "--check-alone" => check.alone().await,
                 _ => check.swap().await,
@@ -213,6 +215,13 @@ impl Check<'_> {
             self.tell("no window has the keyboard", false);
         }
         self.wait(70).await;
+        // Let go of sooner, it would be another key.
+        for _ in 0..100 {
+            if !play::is_key_waiting() {
+                break;
+            }
+            self.wait(10).await;
+        }
         play::let_up(key);
         self.wait(60).await;
         Ok(())
@@ -247,6 +256,219 @@ impl Check<'_> {
         self.until(&format!("{place}, alt-a arranges Home"), 1500, Desk::is_arranging).await?;
         self.press("alt-a").await?;
         self.until("and is done with it", 1500, |desk| !desk.is_arranging()).await
+    }
+
+    async fn click_key(&mut self, spot: KeySpot) -> anyhow::Result<()> {
+        let at = self.ask(|desk, _| desk.key_spot(spot))?.ok_or_else(|| anyhow::anyhow!("{spot:?} isn't shown"))?;
+        self.click(at).await;
+        Ok(())
+    }
+
+    fn line_of(&mut self, name: &str) -> anyhow::Result<usize> {
+        let found = self.ask(|desk, _| desk.key_lines())?.iter().position(|(shown, _)| shown == name);
+        found.ok_or_else(|| anyhow::anyhow!("{name} isn't on the list"))
+    }
+
+    // The keys come in as Windows sends them here too.
+    async fn key_list(&mut self) -> anyhow::Result<()> {
+        std::fs::create_dir_all(shots())?;
+        self.wait(900).await;
+        play::take_keyboard();
+        let has = |desk: &Desk, name: &str, key: &str| desk.key_lines().iter().any(|(shown, is)| shown == name && is == key);
+        self.press("alt-k").await?;
+        self.until("alt-k brings the list of keys", 1500, Desk::keys_are_out).await?;
+        let (lines, keys) = self.ask(|desk, _| (desk.key_lines(), desk.brain().state.chosen.keys.len()))?;
+        self.tell(&format!("every key is on it: {lines:?}"), lines.len() == keys && lines.iter().all(|(name, key)| !name.is_empty() && !key.is_empty()));
+        self.picture("q1-keys")?;
+        for key in ["n", "o", "t", "e"] {
+            self.press(key).await?;
+        }
+        self.until("typing searches it", 1000, |desk| desk.key_lines().len() == 1 && has(desk, "Open Notebook", "alt-n")).await?;
+        self.picture("q2-search")?;
+        self.press("enter").await?;
+        self.until("return does it, and the list goes", 1500, |desk| desk.keys_are_away() && desk.panes().len() == 1).await?;
+        self.press("alt-k").await?;
+        self.until("it comes over a pane too, with nothing typed", 1500, |desk| desk.keys_are_out() && desk.key_lines().len() == keys).await?;
+        self.press("alt-k").await?;
+        self.until("its own key puts it away", 1500, Desk::keys_are_away).await?;
+        self.press("alt-k").await?;
+        self.wait(500).await;
+        self.press("alt-w").await?;
+        self.until("another key does what it does, and puts it away", 1500, |desk| desk.keys_are_away() && desk.panes().is_empty()).await?;
+
+        self.press("alt-k").await?;
+        self.wait(500).await;
+        let book = self.line_of("Open Notebook")?;
+        self.click_key(KeySpot::Key(book)).await?;
+        self.now("a press on a key waits for the new one", |desk| desk.key_change() == Some(String::new()))?;
+        self.picture("q3-waits")?;
+        self.press("escape").await?;
+        self.now("escape only stops that", |desk| desk.key_change().is_none() && desk.keys_are_out())?;
+        self.click_key(KeySpot::Key(book)).await?;
+        for (key, why) in [("n", "typing"), ("ctrl-c", "typing"), ("alt-space", "Windows")] {
+            self.press(key).await?;
+            self.now(&format!("{key} is refused, and says why"), |desk| desk.key_change().is_some_and(|says| says.contains(why)))?;
+        }
+        self.picture("q4-refused")?;
+        self.press("alt-j").await?;
+        self.until("a free one is given at once", 1500, |desk| has(desk, "Open Notebook", "alt-j") && desk.key_change().is_none()).await?;
+        self.picture("q5-given")?;
+        self.press("escape").await?;
+        self.press("alt-j").await?;
+        self.until("and it works at once", 1500, |desk| desk.panes().len() == 1).await?;
+        self.press("alt-n").await?;
+        self.wait(400).await;
+        self.now("the old one does nothing any more", |desk| desk.panes().len() == 1)?;
+
+        self.press("alt-k").await?;
+        self.wait(500).await;
+        let book = self.line_of("Open Notebook")?;
+        self.click_key(KeySpot::Key(book)).await?;
+        self.press("alt-c").await?;
+        self.now("while it waits, a key does nothing but be asked for", |desk| {
+            desk.panes().len() == 1 && desk.key_change().as_deref() == Some("open calendar") && has(desk, "Open Calendar", "alt-c")
+        })?;
+        self.picture("q6-taken")?;
+        self.click_key(KeySpot::Leave).await?;
+        self.now("left alone nothing changes", |desk| {
+            has(desk, "Open Notebook", "alt-j") && has(desk, "Open Calendar", "alt-c") && desk.key_change().is_none()
+        })?;
+        self.click_key(KeySpot::Key(book)).await?;
+        self.press("alt-c").await?;
+        self.click_key(KeySpot::Take).await?;
+        self.until("taken, the other one has none", 1500, |desk| has(desk, "Open Notebook", "alt-c") && has(desk, "Open Calendar", "")).await?;
+        self.picture("q7-lost")?;
+        let calendar = self.line_of("Open Calendar")?;
+        self.click_key(KeySpot::Back(calendar)).await?;
+        self.now("putting it back asks too", |desk| desk.key_change().as_deref() == Some("open notebook"))?;
+        self.press("enter").await?;
+        self.until("and return takes it back", 1500, |desk| has(desk, "Open Calendar", "alt-c") && has(desk, "Open Notebook", "alt-n")).await?;
+        let (book, home) = (self.line_of("Open Notebook")?, self.line_of("Home")?);
+        for (line, key) in [(book, "alt-j"), (home, "ctrl-alt-shift-up")] {
+            self.click_key(KeySpot::Key(line)).await?;
+            self.press(key).await?;
+            self.wait(300).await;
+        }
+        self.now("two are changed", |desk| has(desk, "Open Notebook", "alt-j") && has(desk, "Home", "ctrl-alt-shift-up"))?;
+        self.picture("q8-two")?;
+        self.click_key(KeySpot::AllBack).await?;
+        self.until("one press puts all of them back", 1500, |desk| desk.key_lines() == lines).await?;
+        self.press("escape").await?;
+        self.until("escape closes it", 1500, Desk::keys_are_away).await?;
+
+        self.ask(|desk, cx| desk.change_view(cx))?;
+        self.until("Home in 3D is there", 8000, Desk::town_is_there).await?;
+        self.press("alt-k").await?;
+        self.until("it comes over the 3D Home", 1500, Desk::keys_are_out).await?;
+        self.both("q9-over-3d").await?;
+        self.press("f10").await?;
+        self.until("the game's key still goes to the game", 8000, |desk| desk.is_in_game() && desk.keys_are_away()).await?;
+        let trouble = self.ask(|desk, cx| {
+            desk.do_line("keys", cx);
+            desk.keys_are_away()
+        })?;
+        self.tell("in a game it doesn't come", trouble);
+        play::leave_keyboard();
+        Ok(())
+    }
+
+    async fn picker(&mut self) -> anyhow::Result<()> {
+        std::fs::create_dir_all(shots())?;
+        self.wait(900).await;
+        play::take_keyboard();
+        let first = self.ask(|desk, _| desk.settings.theme.clone())?;
+        let wears = |desk: &Desk, theme: &str| desk.picked_theme() == (theme.to_owned(), theme.to_owned()) && desk.is_dressed();
+        for key in ["alt-n", "alt-c"] {
+            self.press(key).await?;
+            self.wait(500).await;
+        }
+        self.press("alt-t").await?;
+        self.until("alt-t brings the themes, with the one in use in the middle", 1500, |desk| desk.picker_is_out() && wears(desk, &first)).await?;
+        self.picture("k1-themes")?;
+        self.press("right").await?;
+        self.until("the arrow goes to the next, and everything tries it on", 1500, |desk| {
+            let (middle, wears) = desk.picked_theme();
+            middle != first && middle == wears && desk.settings.theme == first && desk.is_dressed()
+        })
+        .await?;
+        self.picture("k2-next")?;
+        self.press("left").await?;
+        self.until("and back", 1500, |desk| wears(desk, &first)).await?;
+        for (notches, home) in [(-1.0, false), (1.0, true)] {
+            self.cx.update(|window, cx| {
+                let delta = ScrollDelta::Lines(gpui::point(0.0, notches * 3.0));
+                let wheel = ScrollEvent { position: gpui::point(px(600.0), px(400.0)), delta, ..Default::default() };
+                window.dispatch_event(gpui::PlatformInput::Scroll(wheel), cx);
+            })?;
+            self.until("the wheel moves it too", 1500, |desk| desk.picker_is_out() && (desk.picked_theme().0 == first) == home).await?;
+        }
+        for key in ["t", "o", "k", "y"] {
+            self.press(key).await?;
+        }
+        self.until("typing goes to a name", 1500, |desk| desk.picker_is_out() && wears(desk, "tokyo-night")).await?;
+        self.picture("k3-typed")?;
+        self.press("escape").await?;
+        self.until("escape puts the old one back", 1500, |desk| desk.picker_is_away() && desk.picked_theme().1 == first && desk.is_dressed()).await?;
+        self.picture("k4-back")?;
+
+        self.press("alt-t").await?;
+        self.until("it comes again", 1500, Desk::picker_is_out).await?;
+        let next = self.ask(|desk, _| desk.card_spot(2))?.unwrap_or_default();
+        self.click(next).await;
+        self.until("a press on a slice brings it to the middle", 1500, |desk| desk.picker_is_out() && desk.picked_theme().0 != first).await?;
+        self.wait(1200).await;
+        for key in ["n", "o", "r", "d"] {
+            self.press(key).await?;
+        }
+        self.until("typing works after that too", 1500, |desk| desk.picker_is_out() && wears(desk, "nord")).await?;
+        self.press("enter").await?;
+        self.until("return keeps it", 2000, |desk| desk.picker_is_away() && desk.settings.theme == "nord" && desk.is_kept() && desk.is_dressed()).await?;
+        self.picture("k5-kept")?;
+        self.press("alt-t").await?;
+        self.until("it is in the middle now", 1500, |desk| desk.picker_is_out() && wears(desk, "nord")).await?;
+        for key in ["g", "l", "a", "s", "s"] {
+            self.press(key).await?;
+        }
+        self.until("glass is tried on as glass", 1500, |desk| desk.picker_is_out() && wears(desk, "glass")).await?;
+        self.picture("k6-glass")?;
+        let middle = self.ask(|desk, _| desk.card_spot(0))?.unwrap_or_default();
+        self.click(middle).await;
+        self.until("a press on the middle one keeps it", 2000, |desk| desk.picker_is_away() && desk.settings.theme == "glass" && desk.is_kept()).await?;
+        let made = self.ask(|desk, _| desk.settings.made)?;
+        self.tell("with what it is made of", made == Made::Glass);
+        self.ask(|desk, cx| desk.choose_theme(None, Some(&first), cx))?;
+        self.until("as it was", 2000, |desk| desk.settings.theme == first && desk.is_dressed()).await?;
+
+        self.press("alt-t").await?;
+        self.until("once more", 1500, Desk::picker_is_out).await?;
+        self.paced("the themes coming")?;
+        for _ in 0..30 {
+            self.press("right").await?;
+            self.wait(60).await;
+        }
+        self.until("round and round", 2000, Desk::picker_is_out).await?;
+        self.paced("going past the themes")?;
+        self.press("alt-w").await?;
+        self.until("another key does what it does, with the old one back", 1500, |desk| {
+            desk.picker_is_away() && desk.panes().len() == 1 && desk.picked_theme().1 == first
+        })
+        .await?;
+
+        self.ask(|desk, cx| desk.change_view(cx))?;
+        self.until("Home in 3D is there", 8000, Desk::town_is_there).await?;
+        self.press("alt-t").await?;
+        self.until("it comes over the 3D Home", 1500, Desk::picker_is_out).await?;
+        self.both("k7-over-3d").await?;
+        self.press("escape").await?;
+        self.press("f10").await?;
+        self.until("the game is there", 8000, Desk::is_in_game).await?;
+        let stays_away = self.ask(|desk, cx| {
+            desk.do_line("theme", cx);
+            desk.picker_is_away()
+        })?;
+        self.tell("in a game it doesn't come", stays_away);
+        play::leave_keyboard();
+        Ok(())
     }
 
     async fn windows_keys(&mut self) -> anyhow::Result<()> {
@@ -522,7 +744,11 @@ impl Check<'_> {
         self.keys("alt-w alt-w")?;
         self.now("Alt+W closes one at a time", |desk| desk.panes().len() == 2)?;
         self.keys("alt-t")?;
-        self.now("Alt+T shows the themes", |desk| desk.is_arranging() && desk.shelf_shows() == Some("Theme"))?;
+        self.until("Alt+T shows the themes", 1500, Desk::picker_is_out).await?;
+        self.keys("alt-t")?;
+        self.until("and puts them away", 1500, Desk::picker_is_away).await?;
+        self.ask(|desk, cx| desk.do_line("corners", cx))?;
+        self.now("a setting not told what to be shows the Theme page", |desk| desk.is_arranging() && desk.shelf_shows() == Some("Theme"))?;
         self.wait(700).await;
         self.picture("b4-themes-by-key")?;
 
@@ -673,7 +899,7 @@ impl Check<'_> {
     }
 
     // Always something moving, for the time it takes to measure it.
-    async fn panes_come_and_go(&mut self, turning: Option<(f32, f32)>) -> anyhow::Result<()> {
+    async fn panes_come_and_go(&mut self) -> anyhow::Result<()> {
         let first = self.ask(|desk, _| desk.panes().len())?;
         for step in 0..12 {
             if step < 3 {
@@ -685,10 +911,7 @@ impl Check<'_> {
             } else if let Some((last, ..)) = self.ask(|desk, _| desk.panes().split_off(first).pop())? {
                 self.ask(|desk, cx| desk.close(last, cx))?;
             }
-            match turning {
-                Some(from) => self.turn(from, 50).await,
-                None => self.wait(420).await,
-            }
+            self.wait(420).await;
         }
         Ok(())
     }
@@ -707,6 +930,12 @@ impl Check<'_> {
             }
         }
         anyhow::bail!("{part:?} is nowhere")
+    }
+
+    fn fills(&mut self, screen: Screen) -> anyhow::Result<()> {
+        let (at, w) = (self.where_is(screen)?, f32::from(self.cx.update(|window, _| window.viewport_size())?.width));
+        self.tell(&format!("{} has the whole window", screen.name()), at.x < 30.0 && at.w > w - 60.0);
+        Ok(())
     }
 
     // Moving things, the models and the hours.
@@ -860,8 +1089,7 @@ impl Check<'_> {
         self.ask(|desk, cx| desk.open(Screen::Weather, None, cx))?;
         self.wait(900).await;
         let pane = self.ask(|desk, _| desk.panes().first().map(|pane| pane.0))?.unwrap_or_default();
-        self.ask(|desk, cx| desk.expand(pane, cx))?;
-        self.until("under a pane that fills the window the snow rests", 3000, |desk| desk.town.rests).await?;
+        self.until("behind a pane the snow rests", 3000, |desk| desk.town.rests).await?;
         self.ask(|desk, cx| desk.close(pane, cx))?;
         self.until("and it goes on after", 3000, |desk| !desk.town.rests).await?;
         let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(crate::saves().join("town.json"))?)?;
@@ -900,8 +1128,20 @@ impl Check<'_> {
         self.ask(|desk, _| (desk.frames(), std::mem::take(&mut desk.town.paces)))?;
         self.wait(11_000).await;
         self.until("while it waits to go back it rests", 2500, |desk| desk.town.rests).await?;
-        self.until("left alone for fifteen seconds it goes back", 6000, |desk| !desk.town.rests).await?;
-        self.wait(1800).await;
+        // The clock on the wall wakes it for a moment every minute, and that isn't it.
+        let mut goes = false;
+        for _ in 0..60 {
+            self.wait(100).await;
+            if self.ask(|desk, _| !desk.town.rests)? {
+                self.wait(500).await;
+                goes = self.ask(|desk, _| !desk.town.rests)?;
+                if goes {
+                    break;
+                }
+            }
+        }
+        self.tell("left alone for fifteen seconds it goes back", goes);
+        self.wait(1300).await;
         self.now("slowly", |desk| !desk.town.rests)?;
         self.both("u1-going-back").await?;
         self.turn_a_bit().await;
@@ -984,7 +1224,7 @@ impl Check<'_> {
         self.wait(5000).await;
         let before = self.ask(|desk, _| format!("{:?}", desk.things()))?;
         self.ask(|desk, _| desk.frames())?;
-        self.panes_come_and_go(None).await?;
+        self.panes_come_and_go().await?;
         self.paced("flat, with panes moving")?;
         self.ask(|desk, cx| desk.change_view(cx))?;
         self.until("Home in 3D is there", 8000, Desk::town_is_there).await?;
@@ -1018,43 +1258,43 @@ impl Check<'_> {
         self.click(at).await;
         let is_there = self.where_is(Screen::Terminal).is_ok();
         self.says("the desk opens a terminal", 8000, |says| is_there && says.contains('$')).await?;
-        self.until("the town moved over for it and rests", 3000, |desk| desk.town.rests).await?;
-        self.both("w2b-terminal").await?;
+        self.until("the town rests behind it", 3000, |desk| desk.town.rests).await?;
+        self.fills(Screen::Terminal)?;
+        self.paced("a terminal opening over the town")?;
+        self.picture("w2b-terminal")?;
+        self.wait(300).await;
+        self.paced("a picture taken")?;
         let terminal = self.ask(|desk, _| desk.panes().first().map(|pane| pane.0))?.unwrap_or_default();
         self.ask(|desk, cx| desk.close(terminal, cx))?;
-        self.until("and moves back", 4000, |desk| desk.town.rests).await?;
+        self.until("closed, the town is there again", 2000, Desk::town_is_there).await?;
+        self.until("and it rests", 4000, |desk| desk.town.rests).await?;
         self.wait(1200).await;
+        self.paced("the town coming back")?;
+        self.both("w2c-back").await?;
 
         let at = self.point_at(Part::Calendar).await?;
         self.both("w3-named").await?;
         self.click(at).await;
-        let (x, y) = (self.where_is(Screen::Calendar)?.x, 600.0);
-        self.tell("a click on the calendar opened it, beside the town", x > 400.0);
-        self.until("the town moved over and rests", 3000, |desk| desk.town.rests).await?;
-        self.both("w4-open").await?;
+        self.fills(Screen::Calendar)?;
+        self.until("the town rests behind it", 3000, |desk| desk.town.rests).await?;
+        self.picture("w4-open")?;
         self.paced("opening")?;
-
-        eprintln!("[test] turning with panes moving");
-        play::order(Order::Mouse(Mouse::Press, 260.0, y));
-        self.panes_come_and_go(Some((260.0, y))).await?;
-        self.paced("turning with panes moving")?;
         self.ask(|desk, cx| desk.open(Screen::Moods, None, cx))?;
-        self.turn((260.0, y), 20).await;
-        self.both("w5-moving").await?;
-        play::order(Order::Mouse(Mouse::Release, 260.0, y));
-        let last = self.ask(|desk, _| desk.panes().last().map(|pane| pane.0))?.unwrap_or_default();
-        self.ask(|desk, cx| desk.close(last, cx))?;
         self.wait(600).await;
-
-        let calendar = self.ask(|desk, _| desk.panes().first().map(|pane| pane.0))?.unwrap_or_default();
-        self.ask(|desk, cx| desk.expand(calendar, cx))?;
-        self.wait(900).await;
+        let (left, right) = (self.where_is(Screen::Calendar)?, self.where_is(Screen::Moods)?);
+        self.tell("the second one splits it", (left.w - right.w).abs() < 2.0 && right.x > left.x + left.w);
+        self.picture("w5-two")?;
+        self.paced("splitting")?;
         play::order(Order::TellTown(r#"{"wheel":-200}"#.into()));
         self.wait(300).await;
         let rests = self.ask(|desk, _| desk.town.rests)?;
-        self.tell("under a pane that fills the window it rests, whatever happens to it", rests);
-        self.picture("w6-expanded")?;
-        self.ask(|desk, cx| desk.close(calendar, cx))?;
+        self.tell("behind panes it rests, whatever happens to it", rests);
+        self.keys("alt-h")?;
+        self.until("Home shows the town, with the panes still open", 2000, |desk| desk.town_is_there() && desk.panes().len() == 2).await?;
+        for screen in [Screen::Moods, Screen::Calendar] {
+            let last = self.ask(|desk, _| desk.panes().into_iter().find(|(_, shown, _)| *shown == Some(screen)).map(|pane| pane.0))?;
+            self.ask(|desk, cx| desk.close(last.unwrap_or_default(), cx))?;
+        }
         self.wait(1200).await;
 
         play::minimize(true);

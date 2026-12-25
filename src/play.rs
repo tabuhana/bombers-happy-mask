@@ -808,6 +808,11 @@ pub fn press(key: Key) -> bool {
     held_keys(key).chain([key.number]).all(|number| send_key(number, true, alt)) && send_key(key.number, false, alt)
 }
 
+// The window has been too busy to read it.
+pub fn is_key_waiting() -> bool {
+    unsafe { PeekMessageW(&mut MSG::default(), None, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE) }.as_bool()
+}
+
 // Ctrl, Alt and Shift are let go of last.
 pub fn let_up(key: Key) {
     let _ = unsafe { SetKeyboardState(&[0; 256]) };

@@ -4,6 +4,8 @@ mod dock;
 mod does;
 mod dress;
 mod home;
+mod keys;
+mod picker;
 mod sound;
 mod stands;
 pub mod town;
@@ -36,6 +38,9 @@ use dress::Dress;
 pub use home::Ready;
 pub use stands::Falls;
 use home::{Grip, Home};
+use keys::Keys;
+pub use keys::Spot as KeySpot;
+use picker::Picker;
 use town::Town;
 pub use volume::Spot as SoundSpot;
 use volume::Volume;
@@ -238,6 +243,8 @@ pub struct Desk {
     space: (f32, f32),
     bar: Bar,
     volume: Volume,
+    keys: Keys,
+    picker: Picker,
     dock: Dock,
     pub settings: Settings,
     dress: Dress,
@@ -337,6 +344,8 @@ impl Desk {
                 has_mouse: false,
             },
             volume: Volume::default(),
+            keys: Keys::new(cx),
+            picker: Picker::default(),
             dock: Dock::default(),
             dress: Dress::new(Theme::all(&brain.state.themes), &settings),
             outside: Fade::still(settings.bars_outside, BAR_SLIDES),
@@ -358,17 +367,13 @@ impl Desk {
         desk
     }
 
-    fn all(&self) -> Rect {
-        self.beside_town(self.whole())
-    }
-
     fn whole(&self) -> Rect {
         let gap = self.gap();
         Rect { x: gap, y: UNDER_BAR + gap, w: self.space.0 - gap * 2.0, h: self.space.1 - UNDER_BAR - gap * 2.0 }
     }
 
     fn placed(&self) -> Vec<(u32, Rect)> {
-        self.tree.as_ref().map(|tree| tree.place(self.all(), self.gap()).0).unwrap_or_default()
+        self.tree.as_ref().map(|tree| tree.place(self.whole(), self.gap()).0).unwrap_or_default()
     }
 
     fn pane(&mut self, id: u32) -> Option<&mut Pane> {
@@ -378,7 +383,7 @@ impl Desk {
     fn arrange(&mut self, at_once: bool) {
         let (whole, expanded) = (self.whole(), self.expanded);
         let placed = self.placed();
-        self.expand_key.go(placed.len() > 1 || self.in_3d());
+        self.expand_key.go(placed.len() > 1);
         for (id, rect) in placed {
             if let Some(pane) = self.pane(id) {
                 let rect = if expanded == Some(id) { whole } else { rect };
@@ -489,7 +494,7 @@ impl Desk {
     }
 
     fn take_line(&mut self, after: u32, at: (f32, f32)) {
-        let line = self.tree.as_ref().and_then(|tree| tree.place(self.all(), self.gap()).1.into_iter().find(|line| line.after == after));
+        let line = self.tree.as_ref().and_then(|tree| tree.place(self.whole(), self.gap()).1.into_iter().find(|line| line.after == after));
         if let Some(line) = line {
             let along = if line.along == Along::Row { at.0 } else { at.1 };
             self.hand = Some(Hand::Line { after, off: along - line.middle() });
@@ -507,7 +512,7 @@ impl Desk {
             let one = one.clone();
             return self.drag_volume(one.as_deref(), to.0, cx);
         }
-        let (all, gap) = (self.all(), self.gap());
+        let (all, gap) = (self.whole(), self.gap());
         let Some(tree) = &mut self.tree else { return };
         match &mut self.hand {
             None | Some(Hand::Board(_) | Hand::Town | Hand::Volume(_)) => return,
@@ -1106,7 +1111,7 @@ impl Desk {
         if self.expanded.is_some() {
             return Vec::new();
         }
-        let lines = self.tree.as_ref().map(|tree| tree.place(self.all(), self.gap()).1).unwrap_or_default();
+        let lines = self.tree.as_ref().map(|tree| tree.place(self.whole(), self.gap()).1).unwrap_or_default();
         let draw = |line: crate::tree::Line| {
             let held = matches!(self.hand, Some(Hand::Line { after, .. }) if after == line.after);
             let row = line.along == Along::Row;
@@ -1157,7 +1162,7 @@ impl Desk {
         let cursor = match &self.hand {
             Some(Hand::Line { after, .. }) => {
                 let row = self.tree.as_ref().is_some_and(|tree| {
-                    tree.place(self.all(), self.gap()).1.iter().any(|line| line.after == *after && line.along == Along::Row)
+                    tree.place(self.whole(), self.gap()).1.iter().any(|line| line.after == *after && line.along == Along::Row)
                 });
                 if row { CursorStyle::ResizeLeftRight } else { CursorStyle::ResizeUpDown }
             }
@@ -1264,6 +1269,8 @@ impl Desk {
             || self.panes_key.is_moving()
             || self.stepped.elapsed() < STEPS
             || self.volume.is_moving()
+            || self.keys.out.is_moving()
+            || self.picker.is_moving()
             || self.dock.is_moving()
             || self.home.is_moving()
             || self.town.is_moving()
@@ -1306,6 +1313,13 @@ impl Render for Desk {
         let (outer, inner) = self.rounds(window, cover);
         self.keep_bar(cx);
         self.keep_dock();
+        // A game has the keys to itself.
+        if self.stage != Stage::Bombers {
+            self.show_picker(false, cx);
+            if self.keys.out.on {
+                self.show_keys(false, cx);
+            }
+        }
         self.fit_terminals(window, cx);
         drops::welcome(self.takes_drops());
         let is_away = self.view != View::Home || matches!(self.stage, Stage::Waiting | Stage::Leaving(_) | Stage::Game);
@@ -1358,7 +1372,7 @@ impl Render for Desk {
             )
             .child(self.plate(inner))
             // Over a game too.
-            .children(self.draw_volume(cx).map(|panel| {
+            .children([self.draw_volume(cx), self.draw_keys(cx), self.draw_picker(cx)].into_iter().flatten().map(|panel| {
                 div().absolute().top(px(RIM)).left(px(RIM)).right(px(RIM)).bottom(px(RIM)).overflow_hidden().child(panel)
             }))
             // Floating, it comes out from under the rim, and its shadow stays off it.

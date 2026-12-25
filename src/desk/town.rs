@@ -19,8 +19,6 @@ use crate::play::{self, Mouse, Order};
 use crate::screens::{Screen, weather};
 use crate::tree::Rect;
 
-// How much of the width stays the town's while panes are open beside it.
-const BESIDE: f32 = 0.44;
 const UNDOS: usize = 100;
 // Times to pick without dragging the sun there. The first is the time it is.
 const TIMES: [(&str, Option<f32>); 5] = [("Live", None), ("Morning", Some(7.5)), ("Noon", Some(12.0)), ("Evening", Some(17.5)), ("Night", Some(22.0))];
@@ -86,7 +84,7 @@ enum Says {
 
 #[derive(Clone, PartialEq)]
 struct Told {
-    // What the rail takes on the left, and where the panes begin.
+    // What the rail takes on the left, and how far the rest goes.
     left: f32,
     free: f32,
     arranging: bool,
@@ -187,6 +185,8 @@ impl Desk {
     }
 
     pub fn change_view(&mut self, cx: &mut Context<Self>) {
+        // Over the panes there would be nothing to see of it.
+        self.look_at(View::Home);
         self.see_home(!self.in_3d(), cx);
     }
 
@@ -204,20 +204,16 @@ impl Desk {
         cx.notify();
     }
 
-    // The panes lie beside the town, so they leave it room.
-    pub(super) fn beside_town(&self, all: Rect) -> Rect {
-        if !self.in_3d() {
-            return all;
-        }
-        let left = (all.w * BESIDE).round();
-        Rect { x: all.x + left, w: all.w - left, ..all }
-    }
-
     // Before each frame: whether it is there, and what it has to know.
     pub(super) fn keep_town(&mut self, cx: &mut Context<Self>) {
         let in_3d = self.in_3d();
-        let wanted = in_3d && self.stage == Stage::Bombers;
+        // It goes when the panes come, like the flat one.
+        let wanted = in_3d && self.stage == Stage::Bombers && self.view == View::Home;
         let town = &mut self.town;
+        if !wanted && town.shows.on {
+            // The mouse is on something else now, whatever it was doing here.
+            play::order(Order::TellTown(r#"{"mouse":"leave"}"#.into()));
+        }
         if wanted && !town.asked {
             town.asked = true;
             play::order(Order::ShowTown(true));
@@ -234,13 +230,11 @@ impl Desk {
         if !self.town.drew || !self.in_3d() {
             return;
         }
-        let panes = self.view == View::Panes && self.tree.is_some();
-        let settled = !self.panes.iter().any(|pane| pane.glide.is_moving());
         let told = Told {
             left: if self.is_arranging() { self.rail_takes() } else { 0.0 },
             arranging: self.is_arranging(),
-            free: if panes { self.all().x } else { self.space.0 },
-            covered: panes && self.expanded.is_some() && settled,
+            free: self.space.0,
+            covered: !self.town.shows.on && self.town.shows.now() == 0.0,
             // Without a forecast it stays clear, and says so.
             falls: self.town.stands.weather.or_else(weather::falls).unwrap_or(Falls::Clear),
             wind: self.town.stands.wind,

@@ -265,7 +265,7 @@ pictures!(
     "note", "food", "rain", "cloud", "sun", "partly", "snow", "wind", "time", "smile", "x", "pad", "folder", "pin", "tick",
     "plus", "split", "expand", "shrink", "bomb", "book", "calendar", "undo", "redo", "front", "back", "copy", "trash", "tape", "arrange",
     "type", "print-stripes", "print-dots", "print-checks", "panes", "widgets", "wall", "theme", "picture", "bars-in", "bars-out", "cube", "terminal",
-    "sound", "sound-low", "sound-off", "speakers", "dock-apps", "dock-apps-one", "dock-book", "dock-book-page", "dock-book-lines", "dock-book-rings",
+    "sound", "sound-low", "sound-off", "speakers", "search", "dock-apps", "dock-apps-one", "dock-book", "dock-book-page", "dock-book-lines", "dock-book-rings",
     "dock-shell-frame", "dock-shell", "dock-shell-sign", "dock-shell-line", "dock-pad", "dock-pad-cross", "dock-pad-one", "dock-pad-two", "art-poster", "art-lake", "art-flowers", "art-sticker", "wall-dusk", "wall-sea", "wall-meadow", "wall-paper", "wall-plum",
 );
 

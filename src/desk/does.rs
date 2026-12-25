@@ -64,11 +64,16 @@ impl Desk {
         if let Some(trouble) = new {
             self.say(trouble);
         }
-        if self.dress.themes != themes || self.settings != settings {
+        let is_done_trying = self.is_done_trying();
+        let themes_changed = self.dress.themes != themes;
+        if themes_changed || self.settings != settings || is_done_trying {
             let was_3d = self.settings.in_3d;
             (self.dress.themes, self.settings) = (themes, settings);
             if self.settings.in_3d != was_3d {
                 self.home_is_seen(cx);
+            }
+            if themes_changed {
+                self.draw_theme_cards();
             }
             self.dress_up(cx, false);
         }
@@ -158,6 +163,13 @@ impl Desk {
                     return no(if what.id == "redo" { "There is nothing to redo" } else { "There is nothing to undo" });
                 }
             }
+            "keys" if self.stage != Stage::Bombers => return no("The keys are the game’s now"),
+            "keys" => {
+                self.show_picker(false, cx);
+                self.show_keys(!self.keys.out.on, cx);
+            }
+            "theme" if self.stage != Stage::Bombers => return no("Leave the game first"),
+            "theme" => self.show_picker(!self.picker.out.on, cx),
             "bottom-bar" if !self.has_dock() => return no("There is no bar at the bottom here"),
             "bottom-bar" => self.call_dock(!self.dock_is_called(), cx),
             "minimize" => self.with_window(cx, |window| {

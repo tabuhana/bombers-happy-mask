@@ -336,7 +336,8 @@ function release(lands) {
 }
 
 function feel(what, x, y) {
-  if (what === 'away') {
+  if (what === 'away' || what === 'leave') {
+    if (what === 'leave' && mouse.held) release(false);
     mouse.here = false;
     return;
   }

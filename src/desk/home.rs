@@ -953,8 +953,7 @@ impl Desk {
 
     // Bombers' own keys come first, also when a terminal has the rest.
     pub(super) fn press_own_key(&mut self, press: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let is_called = self.dock_is_called();
-        if (self.hand.is_some() || self.volume.out.on || is_called) && press.keystroke.key == "escape" {
+        if (self.hand.is_some() || self.volume.out.on || self.dock_is_called()) && press.keystroke.key == "escape" {
             cx.stop_propagation();
             return self.let_go(cx);
         }
@@ -963,11 +962,6 @@ impl Desk {
             // Held down it would close every pane there is.
             if !press.is_held {
                 self.press_for(what, cx);
-            }
-        } else if Self::is_dock_key(press) {
-            cx.stop_propagation();
-            if !press.is_held {
-                self.call_dock(!is_called, cx);
             }
         }
     }

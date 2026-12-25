@@ -717,7 +717,9 @@ impl Desk {
     }
 
     pub fn change_look(&mut self, cx: &mut Context<Self>) {
-        let to = if self.settings.bars_outside { "inside" } else { "outside" };
+        // From how it was last chosen, also while the brain hasn't answered yet.
+        let are_outside = self.brain.waits("bars", None).map_or(self.settings.bars_outside, |waits| waits == "outside");
+        let to = if are_outside { "inside" } else { "outside" };
         self.choose_it(Do::new("bars").with(to), cx);
     }
 

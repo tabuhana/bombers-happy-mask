@@ -20,9 +20,9 @@ const WAITS_LONGEST: Duration = Duration::from_secs(6);
 const COPIED_AFTER: Duration = Duration::from_millis(500);
 
 // What is over once.
-const DOES: [&str; 15] = [
-    "home", "game", "panes", "close", "split", "expand", "arrange", "widgets", "pictures", "wallpaper", "undo", "redo", "minimize", "maximize",
-    "close-window",
+const DOES: [&str; 16] = [
+    "home", "game", "panes", "close", "split", "expand", "arrange", "widgets", "pictures", "wallpaper", "undo", "redo", "bottom-bar", "minimize",
+    "maximize", "close-window",
 ];
 
 pub struct Brain {

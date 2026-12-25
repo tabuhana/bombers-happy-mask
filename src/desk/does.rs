@@ -158,6 +158,8 @@ impl Desk {
                     return no(if what.id == "redo" { "There is nothing to redo" } else { "There is nothing to undo" });
                 }
             }
+            "bottom-bar" if !self.has_dock() => return no("There is no bar at the bottom here"),
+            "bottom-bar" => self.call_dock(!self.dock_is_called(), cx),
             "minimize" => self.with_window(cx, |window| {
                 let done = crate::handle_of(window).map(play::put_away);
                 done.unwrap_or_else(|error| eprintln!("{error}"));

@@ -1,8 +1,8 @@
-// The bar at the bottom, with what is opened most, and the weather of Home in 3D. It waits under the edge for the mouse, or for
-// its key, and lies over whatever is there, so nothing makes room for it.
+// The bar at the bottom, with what is opened most. It waits under the edge for the mouse, or for its key, and lies over whatever
+// is there, so nothing makes room for it.
 
 use bombers_shared::OPEN;
-use gpui::{KeyDownEvent, svg};
+use gpui::svg;
 
 use super::*;
 use crate::theme::light;
@@ -14,17 +14,11 @@ const LEAVES: (f32, f32) = (30.0, 1.0);
 // Closer than this it is there.
 const THERE: f32 = 0.002;
 const STAYS: Duration = Duration::from_millis(280);
-// The brain has no word for the bar yet. Until it has, this key is ours.
-const KEY: &str = "m";
 const GROWS: Duration = Duration::from_millis(120);
 const GROWN: f32 = 0.15;
 const ICON: f32 = 36.0;
 const APART: f32 = 12.0;
 const AIR: f32 = 8.0;
-const LINE: f32 = 25.0;
-const WEATHER: f32 = 136.0;
-// The items, then the weather and the wind.
-const SPOTS: usize = 6;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Item {
@@ -106,7 +100,7 @@ pub(super) struct Dock {
     out: Spring,
     // What is on it comes just behind it.
     follows: Spring,
-    grows: [Fade; SPOTS],
+    grows: [Fade; ITEMS.len()],
     is_near: bool,
     // By its key. It stays until the key, or until the mouse has been there and left.
     called: bool,
@@ -118,7 +112,7 @@ impl Default for Dock {
         Dock {
             out: Spring::away(),
             follows: Spring::away(),
-            grows: [(); SPOTS].map(|_| Fade::still(false, GROWS)),
+            grows: ITEMS.map(|_| Fade::still(false, GROWS)),
             is_near: false,
             called: false,
             lingers: None,
@@ -139,7 +133,7 @@ impl Dock {
 
 impl Desk {
     // Over a game the bottom is the game's. While Home is arranged, its tools are where the bar would be.
-    fn has_dock(&self) -> bool {
+    pub(super) fn has_dock(&self) -> bool {
         !matches!(self.stage, Stage::Leaving(_) | Stage::Game) && !(self.view == View::Home && self.is_arranging())
     }
 
@@ -155,11 +149,6 @@ impl Desk {
         if !on {
             dock.grows.iter_mut().for_each(|grows| grows.go(false));
         }
-    }
-
-    pub(super) fn is_dock_key(press: &KeyDownEvent) -> bool {
-        let keys = press.keystroke.modifiers;
-        keys.alt && !keys.control && !keys.shift && !keys.platform && press.keystroke.key == KEY
     }
 
     pub(super) fn call_dock(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -204,19 +193,13 @@ impl Desk {
     // Inside the window's rim, once it is out.
     fn dock_at(&self) -> Rect {
         let many = ITEMS.len() as f32;
-        let sky = if self.in_3d() { LINE + WEATHER + 4.0 + ICON } else { 0.0 };
-        let (w, h) = (ICON * many + APART * (many - 1.0) + AIR * 2.0 + sky, ICON + AIR * 2.0);
+        let (w, h) = (ICON * many + APART * (many - 1.0) + AIR * 2.0, ICON + AIR * 2.0);
         Rect { x: (self.space.0 - w) / 2.0, y: self.space.1 - BAR_LIES - h, w, h }
     }
 
     // How far from its left side that one begins.
     fn along_dock(nth: usize) -> f32 {
-        let items = AIR + (ICON + APART) * nth.min(ITEMS.len()) as f32;
-        match nth.checked_sub(ITEMS.len()) {
-            None => items,
-            Some(0) => items - APART + LINE,
-            Some(_) => items - APART + LINE + WEATHER + 4.0,
-        }
+        AIR + (ICON + APART) * nth as f32
     }
 
     fn press_dock(&mut self, item: Item, cx: &mut Context<Self>) {
@@ -289,45 +272,7 @@ impl Desk {
                 .on_click(cx.listener(move |desk, _, _, cx| desk.press_dock(item, cx)))
         });
         let icons: Vec<_> = icons.collect();
-        let dock = at_rect(div(), at).occlude().child(surface(false).absolute().inset_0().shadow(shadow())).children(icons);
-        let dock = if self.in_3d() { dock.children(self.draw_sky_keys(behind, cx)) } else { dock };
-        Some(dock.into_any_element())
-    }
-
-    // The weather there is now, where a press goes to the next, and the wind, which goes with any of them.
-    fn draw_sky_keys(&self, behind: f32, cx: &mut Context<Self>) -> [AnyElement; 3] {
-        let key = |nth: usize, w: f32, is_on: bool| {
-            row()
-                .id(("dock", nth))
-                .absolute()
-                .left(px(Self::along_dock(nth)))
-                .bottom(px(AIR - behind))
-                .w(px(w))
-                .h(px(ICON))
-                .justify_center()
-                .gap(em(0.5))
-                .rounded(corners(AIR))
-                .cursor_pointer()
-                .text_color(colours().ink)
-                .when(is_on, |key| key.bg(colours().on))
-                .hover(|key| key.bg(colours().on))
-        };
-        let (sign, name) = self.weather_says();
-        let line = div()
-            .absolute()
-            .left(px(Self::along_dock(ITEMS.len()) - LINE / 2.0 - 0.5))
-            .top(px(AIR + 6.0))
-            .bottom(px(AIR + 6.0))
-            .w(px(1.0))
-            .bg(faint(colours().ink, 0.25));
-        let weather = key(ITEMS.len(), WEATHER, false)
-            .child(icon(sign, 1.3, colours().ink))
-            .child(strong(name, 0.86))
-            .on_click(cx.listener(|desk, _, _, cx| desk.next_weather(cx)));
-        let wind = key(ITEMS.len() + 1, ICON, self.town.stands.wind)
-            .child(icon("wind", 1.3, colours().ink))
-            .on_click(cx.listener(|desk, _, _, cx| desk.change_town(cx, |stands| stands.wind = !stands.wind)));
-        [line.into_any_element(), weather.into_any_element(), wind.into_any_element()]
+        Some(at_rect(div(), at).occlude().child(surface(false).absolute().inset_0().shadow(shadow())).children(icons).into_any_element())
     }
 
     // ---- for the self-check ----
@@ -343,8 +288,7 @@ impl Desk {
     // The middle of one of them, in the window.
     pub fn dock_spot(&self, nth: usize) -> (f32, f32) {
         let at = self.dock_at();
-        let wide = if nth == ITEMS.len() { WEATHER } else { ICON };
-        (at.x + RIM + Self::along_dock(nth) + wide / 2.0, at.y + RIM + at.h / 2.0)
+        (at.x + RIM + Self::along_dock(nth) + ICON / 2.0, at.y + RIM + at.h / 2.0)
     }
 }
 

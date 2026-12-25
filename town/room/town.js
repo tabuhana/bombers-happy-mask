@@ -1,7 +1,7 @@
 // Home in 3D, made with Fuse. Happy Mask shows this page under its window, tells it where everything stands and where the mouse
 // is, and is told what was clicked and what was moved. It draws only while something moves.
 
-import { eased, is_there, step } from './eased.js';
+import { eased, is_there, mix, smooth, step } from './eased.js';
 import * as light from './light.js';
 import { drawSky, drawToday, turnHands } from './live.js';
 import { readLook, readModel, touches } from './models.js';
@@ -31,7 +31,12 @@ let over = null, ball = null, named = null;
 // Which look is worn, and the hour that is held, or none while it is live.
 let look = null, holds = null, next = null;
 
-const yaw = eased(QUARTER / 2, 16), pitch = eased(0.56, 16), zoom = eased(1, 12), middle = eased(innerWidth / 2, 9), width = eased(innerWidth, 9);
+// How it is looked at to begin with.
+const FRONT = [QUARTER / 2, 0.56, 1];
+// Left alone for so many milliseconds it goes back to that, in so many seconds.
+const ALONE = 15_000, GLIDES = 4.5;
+
+const yaw = eased(FRONT[0], 16), pitch = eased(FRONT[1], 16), zoom = eased(FRONT[2], 12), middle = eased(innerWidth / 2, 9), width = eased(innerWidth, 9);
 const rises = eased(0, 4.5);
 
 const sights = [yaw, pitch, zoom, middle, width];
@@ -199,15 +204,61 @@ function tellName() {
   say({ says: 'over', part: null, x: 0, y: 0, ...now });
 }
 
+// ---- back to how it was looked at first ----
+
+let touched = 0, waits = null, glide = null;
+
+// The same view with the fewest turns to it.
+const front = () => [FRONT[0] + 2 * Math.PI * Math.round((yaw.to - FRONT[0]) / (2 * Math.PI)), FRONT[1], FRONT[2]];
+const looks = () => [yaw, pitch, zoom];
+const isTurned = () => looks().some((value, nth) => Math.abs(value.to - front()[nth]) > 0.001);
+
+// Nothing is drawn while it waits, and there is nothing to wait for when it is there already.
+function waitAlone() {
+  touched = performance.now();
+  if (waits === null && !glide && isTurned()) waits = setTimeout(goBack, ALONE);
+}
+
+function goBack() {
+  waits = null;
+  if (told.arranging || told.covered || !isTurned()) return;
+  const left = mouse.held ? ALONE : touched + ALONE - performance.now();
+  if (left > 0) {
+    waits = setTimeout(goBack, left);
+    return;
+  }
+  glide = { gone: 0, from: looks().map((value) => value.at), to: front() };
+  wake();
+}
+
+// It stays where it is.
+const stopGlide = () => { glide = null; };
+
+function stepGlide(dt) {
+  if (!glide) return;
+  glide.gone = Math.min(1, glide.gone + dt / GLIDES);
+  const share = smooth(0, 1, glide.gone);
+  looks().forEach((value, nth) => { value.at = value.to = mix(glide.from[nth], glide.to[nth], share); });
+  if (glide.gone < 1) return;
+  glide = null;
+  // Without the turns it made.
+  yaw.at = yaw.to = FRONT[0];
+}
+
 // ---- what Happy Mask tells it ----
 
 function hear(words) {
   if (words.stands) hearStands(words.stands);
   if (words.mouse) feel(words.mouse, words.x, words.y);
-  if (words.wheel) zoom.to = Math.min(1.5, Math.max(0.4, zoom.to * Math.exp(-words.wheel * 0.0016)));
+  if (words.wheel) {
+    stopGlide();
+    zoom.to = Math.min(1.5, Math.max(0.4, zoom.to * Math.exp(-words.wheel * 0.0016)));
+    waitAlone();
+  }
   if (words.falls) weather.set(words.falls, words.wind);
   if (words.arranging !== undefined && words.arranging !== told.arranging) {
     told.arranging = words.arranging;
+    stopGlide();
     places.showPlaces(told.arranging);
   }
   if (words.free !== undefined) {
@@ -215,6 +266,7 @@ function hear(words) {
     Object.assign(told, { free: words.free, covered: words.covered });
     [middle.to, width.to] = [(words.left + words.free) / 2, words.free - words.left];
     if (first) [middle.at, width.at] = [middle.to, width.to];
+    waitAlone();
     if (told.covered) return rest();
   }
   wake();
@@ -290,9 +342,12 @@ function feel(what, x, y) {
   }
   const [dx, dy] = [x - mouse.x, y - mouse.y];
   Object.assign(mouse, { x, y, here: true });
-  if (what === 'press') press();
-  else if (what === 'drag' && mouse.held) drag(dx, dy);
+  if (what === 'press') {
+    stopGlide();
+    press();
+  } else if (what === 'drag' && mouse.held) drag(dx, dy);
   else if (mouse.held) release(what === 'release');
+  waitAlone();
 }
 
 bridge?.addEventListener('message', (event) => hear(event.data));
@@ -369,6 +424,7 @@ Fuse.start({
     if (woke || drawn < 3 || sky.wind.at || !moves.every(is_there)) renderer.shadowMap.needsUpdate = true;
     woke = false;
     count();
+    stepGlide(dt);
     for (const value of [...sights, ...moves]) step(value, dt);
     if (next && rises.at === 0) {
       wear(next);
@@ -387,7 +443,7 @@ Fuse.start({
     tellName();
     writeHour(at);
     if (++drawn === 3) say({ says: 'drew' });
-    const still = !mouse.held && [...sights, ...things()].every(is_there);
+    const still = !mouse.held && !glide && [...sights, ...things()].every(is_there);
     isCalm = still && !weather.isChanging();
     if (drawn > 3 && still && !weather.isMoving()) rest();
   },

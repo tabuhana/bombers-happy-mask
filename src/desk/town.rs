@@ -254,27 +254,6 @@ impl Desk {
         }
     }
 
-    // Its sign and its name, for the bar.
-    pub(super) fn weather_says(&self) -> (&'static str, String) {
-        let named = |falls: Option<Falls>| SKIES.iter().find(|(.., one)| *one == falls).map_or(("cloud", "Live"), |(sign, name, _)| (*sign, *name));
-        if self.town.stands.weather.is_some() {
-            let (sign, name) = named(self.town.stands.weather);
-            return (sign, name.into());
-        }
-        match weather::falls() {
-            Some(falls) => {
-                let (sign, name) = named(Some(falls));
-                (sign, format!("{name} · Live"))
-            }
-            None => ("cloud", "No forecast".into()),
-        }
-    }
-
-    pub(super) fn next_weather(&mut self, cx: &mut Context<Self>) {
-        let is = SKIES.iter().position(|(.., falls)| *falls == self.town.stands.weather).unwrap_or_default();
-        self.change_town(cx, |stands| stands.weather = SKIES[(is + 1) % SKIES.len()].2);
-    }
-
     pub(super) fn hear_town(&mut self, words: &str, cx: &mut Context<Self>) {
         let says = match serde_json::from_str(words) {
             Ok(says) => says,

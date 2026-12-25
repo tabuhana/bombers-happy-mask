@@ -30,7 +30,7 @@ How new pictures come in is set there too, under Pictures. Home and copies of it
 and the folder key in a picture's tools shows it. One that wasn't a file yet is saved in `saves/dropped/`.
 
 The bar at the bottom opens what is used most: everything there is, the notebook, the terminal and the game. It stays out of sight until the mouse touches
-the bottom edge, or until Alt+M. In 3D it has the weather too: a press goes to the next, and the wind goes with any of them.
+the bottom edge, or until Alt+M. The weather and the wind of the 3D Home are in Arrange, and left alone the room turns back to how it was looked at first.
 
 The speaker in the bar has the volume of everything, of each thing that can be heard, and which speakers to use. The wheel over it turns everything up and
 down. Windows' own volume stays as it is.
@@ -68,7 +68,7 @@ In a game, touch the top edge for the bar, or press F10 to go between the game a
 cargo run --release --features pictures -- --check
 ```
 
-tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, `--check-glass` tries glass, `--check-terminal` tries the terminal with a shell that knows nothing of yours, `--check-town` tries Home in 3D and says how smooth it is, `--check-brain` tries the brain and its keys, and `--check-alone` doing without it. You don't see them: their window is outside every screen. Each has
+tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, `--check-glass` tries glass, `--check-terminal` tries the terminal with a shell that knows nothing of yours, `--check-town` tries Home in 3D and says how smooth it is, `--check-brain` tries the brain and its keys, `--check-keys` the keys as Windows sends them, and `--check-alone` doing without the brain. You don't see them: their window is outside every screen. Each has
 a Home and a brain of its own, and saves what it drew in `shots/`.
 
 ## Good to know

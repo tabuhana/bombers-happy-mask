@@ -22,7 +22,9 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{STGM_CREATE, STGM_READWRITE};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetKeyState, VK_CONTROL, VK_F10, VK_MENU, VK_SHIFT, VkKeyScanW};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetFocus, GetKeyState, MAPVK_VK_TO_VSC, MapVirtualKeyW, SetFocus, SetKeyboardState, VK_CONTROL, VK_F10, VK_MENU, VK_SHIFT, VkKeyScanW,
+};
 use windows::Win32::UI::Shell::{DefSubclassProc, SHCreateStreamOnFileEx, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
@@ -431,7 +433,7 @@ fn follow(order: Order) -> webview2_com::Result<()> {
         Order::Leave => {
             enter(false);
             if let Some(parent) = inside(|inside| inside.parent) {
-                let _ = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(parent)) };
+                let _ = unsafe { SetFocus(Some(parent)) };
             }
         }
         Order::Bar(bar) => {
@@ -757,6 +759,60 @@ fn press_back() {
         }
         let _ = PostMessageW(Some(found), WM_SYSKEYDOWN, WPARAM(VK_F10.0 as usize), LPARAM(0x0044_0001));
         let _ = PostMessageW(Some(found), WM_SYSKEYUP, WPARAM(VK_F10.0 as usize), LPARAM(0xC044_0001));
+    }
+}
+
+// For the self-check: its window gets the keyboard of its own thread, which nobody types on. What is in front stays in front.
+pub fn take_keyboard() {
+    if let Some(parent) = inside(|inside| inside.parent) {
+        unsafe {
+            let _ = EnableWindow(parent, true);
+            let _ = SetFocus(Some(parent));
+        }
+    }
+}
+
+pub fn leave_keyboard() {
+    if let Some(parent) = inside(|inside| inside.parent) {
+        unsafe {
+            let _ = SetFocus(None);
+            let _ = EnableWindow(parent, false);
+        }
+    }
+}
+
+// Only the messages, and which keys this thread takes to be held. The real keyboard isn't touched.
+fn send_key(key: u32, down: bool, alt: bool) -> bool {
+    let place = unsafe { MapVirtualKeyW(key, MAPVK_VK_TO_VSC) } as isize;
+    let more = 1 | (place << 16) | (isize::from(alt) << 29) | if down { 0 } else { 0xC000_0000 };
+    let message = match (alt || key == u32::from(VK_F10.0), down) {
+        (true, true) => WM_SYSKEYDOWN,
+        (true, false) => WM_SYSKEYUP,
+        (false, true) => WM_KEYDOWN,
+        (false, false) => WM_KEYUP,
+    };
+    let to = unsafe { GetFocus() };
+    !to.is_invalid() && unsafe { PostMessageW(Some(to), message, WPARAM(key as usize), LPARAM(more)) }.is_ok()
+}
+
+fn held_keys(key: Key) -> impl Iterator<Item = u32> {
+    [VK_CONTROL, VK_MENU, VK_SHIFT].into_iter().zip(key.held).filter(|(_, is_held)| *is_held).map(|(held, _)| u32::from(held.0))
+}
+
+// For the self-check: a key as Windows sends it, to the window that has the keyboard. False if none has.
+pub fn press(key: Key) -> bool {
+    let mut held = [0u8; 256];
+    held_keys(key).for_each(|number| held[number as usize] = 0x80);
+    let _ = unsafe { SetKeyboardState(&held) };
+    let alt = key.held[1];
+    held_keys(key).chain([key.number]).all(|number| send_key(number, true, alt)) && send_key(key.number, false, alt)
+}
+
+// Ctrl, Alt and Shift are let go of last.
+pub fn let_up(key: Key) {
+    let _ = unsafe { SetKeyboardState(&[0; 256]) };
+    for number in held_keys(key) {
+        send_key(number, false, false);
     }
 }
 

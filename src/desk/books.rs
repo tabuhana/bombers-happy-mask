@@ -3,16 +3,18 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use bombers_shared::parts::{Note, Page, PageLine, Write};
+use bombers_shared::parts::{BlockIs, Note, Page, PageLine, Write};
 use bombers_shared::see::{See, Seen};
 use gpui::{ClipboardEntry, KeyDownEvent, PathPromptOptions};
 
 use super::*;
+use crate::area::Letters;
 use crate::board::{Thing, What};
 use crate::book::shelf::Shelf;
 use crate::book::{For, Left, Notebook, Tells, pin};
 use crate::drops::Given;
 use crate::kit::{Weighs, emoji, key};
+use crate::writing::Written;
 
 pub(super) struct Books {
     file: PathBuf,
@@ -40,6 +42,10 @@ impl Books {
 
 fn is_picture(file: &Path) -> bool {
     file.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("svg")) || image::image_dimensions(file).is_ok()
+}
+
+fn is_notebook(thing: &Thing) -> bool {
+    matches!(thing.what, What::Widget(widget) if widget.screen == Screen::Notebook)
 }
 
 impl Desk {
@@ -124,12 +130,16 @@ impl Desk {
     pub(super) fn books_see(&self, is_home: bool, cx: &gpui::App) -> Vec<See> {
         let mut sees = Vec::new();
         if is_home {
-            let pins = self.home.ready.board.things.iter().filter(|thing| thing.what == What::Widget(Screen::Notebook));
+            let pins = self.home.ready.board.things.iter().filter(|thing| is_notebook(thing));
             let pages: Vec<_> = pins.filter_map(|thing| self.page_of(thing)).map(|id| See::Page { id: id.into() }).collect();
-            if self.home.widgets().any(|screen| screen == Screen::Notebook) {
+            if self.shelf_has_widgets() || self.home.widgets().any(|screen| screen == Screen::Notebook) {
                 sees.push(See::Pages);
             }
             sees.extend(pages);
+            // The one on the shelf.
+            if self.shelf_has_widgets() {
+                sees.extend(self.last_page().map(|id| See::Page { id: id.into() }));
+            }
         } else {
             let open = self.panes.iter().filter(|pane| pane.closed.is_none()).filter_map(|pane| pane.book.as_ref());
             sees.extend(open.flat_map(|book| book.read(cx).sees()));
@@ -222,12 +232,40 @@ impl Desk {
     // ---- the pages on Home ----
 
     // One that was put there without saying which has the page that was open last, and the next of them the first of the others.
+    // The one that was open last, or else the first there is.
+    fn last_page(&self) -> Option<&str> {
+        let shelf = self.books.shelf.as_ref()?;
+        let last = self.books.left.page.as_deref().and_then(|id| shelf.page(id));
+        last.or(shelf.lines.first()).map(|line| line.id.as_str())
+    }
+
+    // Pages whose name has what was typed in it, for the apps menu. Those that begin with it come first.
+    pub(super) fn pages_like(&self, typed: &str) -> Vec<(String, String)> {
+        let typed = typed.trim().to_lowercase();
+        let Some(shelf) = self.books.shelf.as_ref().filter(|_| !typed.is_empty()) else { return Vec::new() };
+        let mut found: Vec<(bool, String, String)> = Vec::new();
+        for line in &shelf.lines {
+            let name = Shelf::name(line);
+            let small = name.to_lowercase();
+            if small.contains(&typed) {
+                found.push((!small.starts_with(&typed), name.to_owned(), line.id.clone()));
+            }
+        }
+        found.sort();
+        found.into_iter().map(|(_, name, id)| (id, name)).collect()
+    }
+
+    pub(super) fn page_name(&self, id: &str) -> Option<(Option<String>, String)> {
+        let line = self.books.shelf.as_ref()?.page(id)?;
+        Some((line.icon.clone(), Shelf::name(line).to_owned()))
+    }
+
     fn page_of<'a>(&'a self, thing: &'a Thing) -> Option<&'a str> {
         if thing.page.is_some() {
             return thing.page.as_deref();
         }
         let things = &self.home.ready.board.things;
-        let nth = things.iter().filter(|other| other.page.is_none() && other.what == thing.what).position(|other| other.id == thing.id)?;
+        let nth = things.iter().filter(|other| other.page.is_none() && is_notebook(other)).position(|other| other.id == thing.id)?;
         let shelf = self.books.shelf.as_ref()?;
         let last = self.books.left.page.as_deref().and_then(|id| shelf.page(id));
         let rest = shelf.lines.iter().filter(|line| last.is_none_or(|last| last.id != line.id));
@@ -236,7 +274,7 @@ impl Desk {
     }
 
     fn pinned(&self, thing: u32) -> (Option<&PageLine>, Option<&Page>) {
-        let id = self.home.ready.board.thing(thing).and_then(|thing| self.page_of(thing));
+        let id = self.home.ready.board.thing(thing).map_or_else(|| self.last_page(), |thing| self.page_of(thing));
         let line = id.and_then(|id| self.books.shelf.as_ref()?.page(id));
         let page = id.and_then(|id| match self.brain.seen(&See::Page { id: id.into() })? {
             Seen::Page(page) => page.as_ref(),
@@ -269,6 +307,33 @@ impl Desk {
             ((None, _), Some(_)) => middle(key(("first page", thing), Some("plus"), "New page", Weighs::Plain).into_any_element()),
             _ => div().into_any_element(),
         }
+    }
+
+    // What the note on Home that is a small picture says: its page's name, and its lines, if there is a page.
+    pub fn note_says(&self, thing: u32) -> Option<(String, Option<Vec<(String, Written)>>)> {
+        self.books.shelf.as_ref()?;
+        let (line, page) = self.pinned(thing);
+        let is_gone = self.home.ready.board.thing(thing).is_some_and(|thing| thing.page.is_some());
+        let name = match line {
+            Some(line) => Shelf::name(line),
+            None if is_gone => "This page is gone".into(),
+            None => Screen::Notebook.name().into(),
+        };
+        // Until its words are here it says only its name.
+        let none = (line.is_some() || is_gone).then(Vec::new);
+        let lines = page.map(|page| {
+            let read = page.blocks.iter().filter_map(|block| if let BlockIs::Text(text) = &block.is { Some((block.id.clone(), Written::read(text))) } else { None });
+            read.collect()
+        });
+        Some((name, lines.or(none)))
+    }
+
+    pub fn say_on_note(&self, words: &str, letters: Letters, is_done: bool) -> Option<impl IntoElement + use<>> {
+        self.books.shelf.as_ref().map(|shelf| pin::line(shelf, words, letters, is_done))
+    }
+
+    pub fn say_block(&mut self, block: String, text: String) {
+        self.write(vec![Write::Note(Note::Say { block, text })]);
     }
 
     pub(super) fn open_pin(&mut self, thing: u32, from: Rect, cx: &mut Context<Self>) {

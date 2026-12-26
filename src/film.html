@@ -1,0 +1,129 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden }
+  video, canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover }
+</style>
+<script src="painting.js"></script>
+<script>
+  "use strict";
+  const say = says => chrome.webview.postMessage(JSON.stringify(says));
+  // As wide as the widest wallpaper that Bombers draws itself.
+  const LARGEST = 2560;
+  const IMAGES = { gif: "image/gif", webp: "image/webp", png: "image/png" };
+  const kind = name => IMAGES[name.split(".").pop().toLowerCase()];
+  const address = name => "https://film.bombers.example/" + encodeURIComponent(name);
+
+  let goes = false, on = null;
+  const lost = why => { if (on) say({ says: "broke", name: on.name, why: String(why) }); };
+  addEventListener("error", ({ message }) => lost(message));
+  addEventListener("unhandledrejection", ({ reason }) => lost(reason));
+
+  function video(name, fails) {
+    const video = document.createElement("video");
+    video.crossOrigin = "anonymous";
+    video.muted = video.loop = video.playsInline = true;
+    video.preload = "auto";
+    video.addEventListener("error", () => fails(video.error?.message || "it can't be played"));
+    video.src = address(name);
+    return video;
+  }
+
+  // A picture with several in it. The browser's own can't be stopped, so its frames are drawn here, one after the other.
+  async function frames(name) {
+    const answer = await fetch(address(name));
+    if (!answer.ok) throw new Error("it isn't there");
+    const reader = new ImageDecoder({ data: await answer.arrayBuffer(), type: kind(name) });
+    // First what is in it, then all of that.
+    await reader.tracks.ready;
+    await reader.completed;
+    return { reader, many: reader.tracks.selectedTrack.frameCount };
+  }
+
+  function wear(name) {
+    const old = on;
+    old?.stop();
+    const fails = why => { if (on?.name === name) say({ says: "broke", name, why: String(why) }); };
+    if (kind(name)) {
+      const canvas = document.createElement("canvas"), pen = canvas.getContext("2d");
+      const it = on = { name, shown: canvas, timer: 0, goes() {}, stop() { clearTimeout(it.timer); it.timer = -1; } };
+      frames(name).then(({ reader, many }) => {
+        let nth = 0;
+        const next = async () => {
+          const { image } = await reader.decode({ frameIndex: nth });
+          if (it.timer === -1) return image.close();
+          if (nth === 0) [canvas.width, canvas.height] = [image.displayWidth, image.displayHeight];
+          pen.drawImage(image, 0, 0);
+          // Browsers take the shortest times for a tenth of a second, and those who make them know.
+          const lasts = (image.duration ?? 0) / 1000;
+          image.close();
+          if (!it.drew) { it.drew = true; put(it, old); }
+          nth = (nth + 1) % many;
+          if (goes && many > 1) it.timer = setTimeout(() => next().catch(fails), lasts > 10 ? lasts : 100);
+          else it.timer = 0;
+        };
+        it.goes = () => { if (goes && it.timer === 0 && it.drew && many > 1) next().catch(fails); };
+        return next();
+      }).catch(fails);
+    } else {
+      const shown = video(name, fails);
+      const it = on = { name, shown, goes() { if (goes) shown.play().catch(() => {}); else shown.pause(); }, stop() { shown.pause(); shown.removeAttribute("src"); shown.load(); } };
+      shown.addEventListener("loadeddata", () => { put(it, old); it.goes(); }, { once: true });
+    }
+  }
+
+  // One of Bombers' own, from its folder.
+  function paint(folder) {
+    const old = on, it = on = { name: folder, shown: null, goes() {}, stop() {} };
+    old?.stop();
+    painting(folder).then(made => {
+      if (on !== it) return made.stop();
+      Object.assign(it, made);
+      put(it, old);
+      it.goes();
+    }).catch(why => { if (on === it) say({ says: "broke", name: folder, why: String(why) }); });
+  }
+
+  function put(it, old) {
+    if (on !== it) return;
+    it.there = true;
+    old?.shown.remove();
+    document.body.append(it.shown);
+    // Told once it is on the screen, or right away when nobody is looking.
+    if (document.hidden) say({ says: "drew" });
+    else requestAnimationFrame(() => requestAnimationFrame(() => say({ says: "drew" })));
+  }
+
+  async function still(name) {
+    const put = (from, wide, high) => {
+      const by = Math.min(1, LARGEST / Math.max(wide, high)), canvas = document.createElement("canvas");
+      [canvas.width, canvas.height] = [Math.round(wide * by), Math.round(high * by)];
+      canvas.getContext("2d").drawImage(from, 0, 0, canvas.width, canvas.height);
+      say({ says: "still", name, jpeg: canvas.toDataURL("image/jpeg", 0.92) });
+    };
+    const one = await new Promise((done, fails) => {
+      const one = video(name, why => fails(new Error(why)));
+      // Many begin in black.
+      one.addEventListener("loadeddata", () => {
+        const at = Math.min(1, (Number.isFinite(one.duration) ? one.duration : 0) / 4);
+        one.addEventListener("seeked", () => done(one), { once: true });
+        one.currentTime = at;
+      }, { once: true });
+    });
+    if (!one.videoWidth) throw new Error("there is no picture in it");
+    put(one, one.videoWidth, one.videoHeight);
+    one.removeAttribute("src");
+    one.load();
+  }
+
+  chrome.webview.addEventListener("message", ({ data }) => {
+    const is = data.wear ?? data.paint;
+    if (is !== undefined && on?.name === is) on.there && say({ says: "drew" });
+    else if ("wear" in data) wear(is);
+    else if ("paint" in data) paint(is);
+    if ("goes" in data) { goes = data.goes; on?.goes(); }
+    if ("still" in data) still(data.still).catch(why => say({ says: "broke", name: data.still, why: String(why) }));
+  });
+  say({ says: "hello" });
+</script>
+<body></body>

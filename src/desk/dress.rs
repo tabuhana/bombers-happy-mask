@@ -265,7 +265,7 @@ impl Desk {
 
     // The wallpaper once more, for glass on the page to show something.
     fn wall_behind(&self) -> gpui::Img {
-        img(self.home.ready.wall.clone()).absolute().top_0().left_0().size_full().rounded(corners(2.0)).object_fit(ObjectFit::Cover)
+        img(self.home.ready.wall.image.clone()).absolute().top_0().left_0().size_full().rounded(corners(2.0)).object_fit(ObjectFit::Cover)
     }
 }
 

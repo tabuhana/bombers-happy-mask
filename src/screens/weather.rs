@@ -3,7 +3,7 @@
 use bombers_shared::see::{Day, Hour, Sky, Weather};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Div, MouseButton, MouseDownEvent, SharedString, Stateful, Transformation, div, linear_color_stop, linear_gradient, px,
+    AnyElement, Context, Div, MouseButton, MouseDownEvent, Rgba, SharedString, Stateful, Transformation, div, linear_color_stop, linear_gradient, px,
     radians, relative,
 };
 use jiff::civil::{DateTime, Time};
@@ -27,7 +27,7 @@ const SIDE: f32 = 30.0;
 const OLD: i64 = 3 * 60 * 60;
 // A smaller chance of rain isn't said.
 const WET: f64 = 20.0;
-const HINT: &str = "Find a town";
+pub(super) const HINT: &str = "Find a town";
 
 fn soft(text: impl Into<SharedString>, size: f32) -> Div {
     words(text, size).text_color(sheet().soft)
@@ -35,7 +35,7 @@ fn soft(text: impl Into<SharedString>, size: f32) -> Div {
 
 // ---- what it says ----
 
-fn name_of(sky: Sky) -> &'static str {
+pub(super) fn name_of(sky: Sky) -> &'static str {
     match sky {
         Sky::Clear => "Clear",
         Sky::Partly => "Partly cloudy",
@@ -67,7 +67,7 @@ pub fn sign_now(weather: &Weather) -> &'static str {
     sign(weather.now.sky, weather.now.is_day)
 }
 
-fn warm(degrees: f64) -> String {
+pub(super) fn warm(degrees: f64) -> String {
     format!("{}°", region().degrees(degrees))
 }
 
@@ -76,28 +76,29 @@ fn chance(wet: f64) -> String {
 }
 
 fn from_when(weather: &Weather) -> Option<String> {
-    let is_old = Timestamp::now().as_second() - weather.at.as_second() > OLD;
-    is_old.then(|| {
+    let old = Timestamp::now().as_second() - weather.at.as_second();
+    (old > OLD).then(|| {
         let at = weather.at.to_zoned(TimeZone::system());
-        format!("From {} {}", at.strftime("%A"), region().time(at.time()))
+        let time = region().time(at.time());
+        if old < 24 * 60 * 60 { format!("From {time}") } else { format!("From {} {time}", at.strftime("%A")) }
     })
 }
 
 // The town's own time, and today with what comes after it.
-struct Shown<'a> {
+pub(super) struct Shown<'a> {
     weather: &'a Weather,
-    now: DateTime,
-    hours: Vec<&'a Hour>,
-    days: Vec<&'a Day>,
+    pub(super) now: DateTime,
+    pub(super) hours: Vec<&'a Hour>,
+    pub(super) days: Vec<&'a Day>,
 }
 
 impl Shown<'_> {
-    fn of(weather: &Weather) -> Shown<'_> {
+    pub(super) fn of(weather: &Weather) -> Shown<'_> {
         let now = weather.clock(Timestamp::now());
         Shown { weather, now, hours: hours_to_come(weather, now).collect(), days: weather.days.iter().filter(|day| day.day >= now.date()).collect() }
     }
 
-    fn high_and_low(&self) -> Option<String> {
+    pub(super) fn high_and_low(&self) -> Option<String> {
         self.days.first().map(|day| format!("{} / {}", warm(day.high), warm(day.low)))
     }
 
@@ -236,16 +237,15 @@ fn daylight(shown: &Shown) -> Option<Div> {
     Some(card().flex_none().w_full().flex().items_end().gap(em(0.8)).px(em(0.9)).pt(em(0.7)).pb(em(0.6)).child(end("sunrise", rise)).child(arc).child(end("sunset", set)))
 }
 
-fn credit(id: &'static str, size: f32) -> Stateful<Div> {
-    let ink = sheet().soft;
+pub fn credit(id: &'static str, size: f32, ink: Rgba) -> Stateful<Div> {
     row()
         .id(id)
         .flex_none()
         .cursor_pointer()
         .text_color(ink)
-        .hover(|says| says.text_color(sheet().ink))
-        .child(words("Weather data by ", size).whitespace_nowrap())
-        .child(words("Open-Meteo.com", size).ml(em(0.25)).underline().text_decoration_1().text_decoration_color(faint(ink, 0.5)))
+        .hover(|says| says.opacity(0.8))
+        .child(words("Weather data by", size).whitespace_nowrap())
+        .child(words("Open-Meteo.com", size).ml(em(0.3 * size)).underline().text_decoration_1().text_decoration_color(faint(ink, 0.5)))
         .on_click(|_, _, cx| {
             cx.stop_propagation();
             cx.open_url("https://open-meteo.com/");
@@ -259,7 +259,7 @@ fn under(shown: &Shown) -> Div {
         .justify_end()
         .gap(em(0.8))
         .children(from_when(shown.weather).map(|when| strong(when, 0.8).text_color(sheet().soft)))
-        .child(credit("who made the weather", 0.8))
+        .child(credit("who made the weather", 0.8, sheet().soft))
 }
 
 // ---- the map ----
@@ -491,7 +491,7 @@ fn first(desk: &Desk, cx: &mut Context<Desk>) -> AnyElement {
         .children(desk.no_forecast().map(|why| words(why.to_owned(), 1.05).text_center()))
         // Drawn last, so what was found lies over the line under it.
         .child(gpui::deferred(field))
-        .child(credit("who will make the weather", 0.8))
+        .child(credit("who will make the weather", 0.8, sheet().soft))
         .into_any_element()
 }
 
@@ -631,7 +631,7 @@ pub fn face(desk: &Desk, (w, h): (f32, f32), cx: &mut Context<Desk>) -> AnyEleme
             .child(div().flex_1())
             .child(one_line(strong(weather.place.clone(), 1.0)))
             .child(one_line(soft(under, 0.9)))
-            .child(credit("who made it", 0.66))
+            .child(credit("who made it", 0.66, sheet().soft))
             .into_any_element();
     }
     let top = row()
@@ -643,7 +643,7 @@ pub fn face(desk: &Desk, (w, h): (f32, f32), cx: &mut Context<Desk>) -> AnyEleme
     let many = (wide / 3.6).floor().clamp(4.0, 8.0) as usize;
     let fits = ((high - 9.6) / 1.85).clamp(0.0, 9.0) as usize;
     let days: Vec<_> = shown.days.iter().skip(1).take(fits).map(|day| day_line(&shown, day, false)).collect();
-    face.child(top).child(few_hours(&shown, many).mt(em(0.6))).child(div().flex_1()).children(days).child(row().flex_none().justify_end().mt(em(0.1)).child(credit("who made it", 0.66))).into_any_element()
+    face.child(top).child(few_hours(&shown, many).mt(em(0.6))).child(div().flex_1()).children(days).child(row().flex_none().justify_end().mt(em(0.1)).child(credit("who made it", 0.66, sheet().soft))).into_any_element()
 }
 
 pub fn small(desk: &Desk, cx: &mut Context<Desk>) -> AnyElement {

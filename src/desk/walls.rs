@@ -1,7 +1,7 @@
-// The wallpaper picker: a card for every wallpaper and every picture of the user's. The one in the middle is tried on behind the
+// The wallpaper picker: a card for every wallpaper that comes with Bombers and every one the user added. The one in the middle is tried on behind the
 // cards. Return keeps it, Escape puts the old one back.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -11,7 +11,6 @@ use super::cards::{Round, Shown, leaning, leaning_border, leaning_picture};
 use super::*;
 use crate::board::Source;
 use crate::drops::Given;
-use crate::studio::WALLPAPERS;
 use crate::theme::blend;
 
 const TRIED_AFTER: Duration = Duration::from_millis(130);
@@ -23,8 +22,6 @@ pub(super) struct Walls {
     pub(super) round: Round,
     all: Vec<Source>,
     pictures: Rc<HashMap<Source, Arc<RenderImage>>>,
-    // Pictures of the user's that can't be one: cut out, or no longer to be read.
-    unfit: HashSet<Source>,
     tries: Option<Task<()>>,
     reads: Option<Task<()>>,
 }
@@ -43,22 +40,44 @@ impl Desk {
         if on {
             self.put_panels_away(cx);
             let is = self.home.wallpaper().clone();
-            let mut all: Vec<Source> = WALLPAPERS.iter().map(|name| Source::art(name)).collect();
-            all.extend(self.home.studio().own().into_iter().filter(|own| !self.walls.unfit.contains(own)));
-            if !all.contains(&is) {
-                all.push(is.clone());
-            }
-            let nth = all.iter().position(|source| *source == is).unwrap_or(0);
-            self.walls.round.many = all.len();
-            self.walls.round.begin_at(nth);
-            self.walls.all = all;
-            self.read_walls(cx);
+            self.list_walls(&is, cx);
         } else {
             (self.walls.tries, self.walls.reads) = (None, None);
             self.wear_wall(self.home.wallpaper().clone(), cx);
         }
         self.walls.round.out.go(on);
         cx.notify();
+    }
+
+    fn list_walls(&mut self, middle: &Source, cx: &mut Context<Self>) {
+        let all = self.all_walls();
+        let nth = all.iter().position(|source| source == middle).unwrap_or(0);
+        self.walls.round.many = all.len();
+        self.walls.round.begin_at(nth);
+        self.walls.all = all;
+        self.read_walls(cx);
+        cx.notify();
+    }
+
+    // The user's own go off the list and come back, with the one that is on then in the middle.
+    fn take_wall_off(&mut self, cx: &mut Context<Self>) {
+        if let Some(own) = self.walls.middle().cloned().filter(|source| matches!(source, Source::File(_))) {
+            self.walls.tries = None;
+            let nth = self.walls.all.iter().position(|known| *known == own).unwrap_or(0);
+            self.drop_own_wall(&own, cx);
+            let all = self.all_walls();
+            let next = all[nth.min(all.len() - 1)].clone();
+            self.list_walls(&next, cx);
+            self.wear_wall(next, cx);
+        }
+    }
+
+    fn undo_in_walls(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.step_back(forward, cx) {
+            let is = self.home.wallpaper().clone();
+            self.list_walls(&is, cx);
+            self.wear_wall(is, cx);
+        }
     }
 
     // The cards' pictures, those by the middle first. They stay read for the next time.
@@ -76,12 +95,8 @@ impl Desk {
                 let read = cx.background_spawn(async move { studio.wall_card(&of) }).await;
                 let goes_on = desk.update(cx, |desk, cx| {
                     match read {
-                        Ok(Some(picture)) => drop(Rc::make_mut(&mut desk.walls.pictures).insert(source, picture)),
-                        Ok(None) => desk.leave_out(source),
-                        Err(error) => {
-                            eprintln!("a picture can't be read: {error:#}");
-                            desk.leave_out(source);
-                        }
+                        Ok(picture) => drop(Rc::make_mut(&mut desk.walls.pictures).insert(source, picture)),
+                        Err(error) => eprintln!("a wallpaper can't be read: {error:#}"),
                     }
                     cx.notify();
                 });
@@ -90,17 +105,6 @@ impl Desk {
                 }
             }
         }));
-    }
-
-    // The others close the gap, and the one in the middle stays there.
-    fn leave_out(&mut self, source: Source) {
-        let walls = &mut self.walls;
-        let Some(gone) = walls.all.iter().position(|known| *known == source).filter(|_| source != *self.home.wallpaper()) else { return };
-        let middle = walls.round.which(walls.round.nth);
-        walls.all.remove(gone);
-        walls.unfit.insert(source);
-        walls.round.many = walls.all.len();
-        walls.round.begin_at(if gone < middle { middle - 1 } else { middle.min(walls.all.len() - 1) });
     }
 
     fn turn_walls(&mut self, nth: i32, cx: &mut Context<Self>) {
@@ -150,6 +154,8 @@ impl Desk {
             "enter" => self.keep_wall(cx),
             "left" | "up" => self.turn_walls(nth - 1, cx),
             "right" | "down" => self.turn_walls(nth + 1, cx),
+            "delete" | "backspace" if !press.is_held => self.take_wall_off(cx),
+            "z" | "y" if press.keystroke.modifiers.control => self.undo_in_walls(press.keystroke.modifiers.shift || press.keystroke.key == "y", cx),
             _ => {}
         }
     }
@@ -165,7 +171,7 @@ impl Desk {
     fn wall_name(&self) -> String {
         match self.walls.middle() {
             Some(Source::Art(name)) => {
-                let name = name.strip_prefix("wall-").unwrap_or(name);
+                let name = name.strip_prefix("wall-").unwrap_or(name).replace('-', " ");
                 name.chars().take(1).flat_map(char::to_uppercase).chain(name.chars().skip(1)).collect()
             }
             Some(own) => self.home.name_of(own).unwrap_or_else(|| "Your picture".into()),
@@ -203,6 +209,17 @@ impl Desk {
             .justify_center()
             .gap(em(0.6))
             .child(panel().relative().px(px(16.0)).py(px(8.0)).text_color(colours().ink).child(strong(self.wall_name(), 1.2).relative()))
+            .children(matches!(self.walls.middle(), Some(Source::File(_))).then(|| {
+                panel()
+                    .id("drop-wallpaper")
+                    .relative()
+                    .px(px(11.0))
+                    .py(px(9.0))
+                    .hover(|key| key.bg(colours().hover))
+                    .child(icon("trash", 1.0, colours().ink))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|desk, _, _, cx| desk.take_wall_off(cx)))
+            }))
             .child(
                 panel()
                     .id("add-wallpaper")
@@ -215,7 +232,7 @@ impl Desk {
                     .text_color(colours().ink)
                     .hover(|key| key.bg(colours().hover))
                     .child(icon("plus", 1.0, colours().ink))
-                    .child(strong("Your picture", 0.9))
+                    .child(strong("Add", 0.9))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|desk, _, _, cx| {
                         desk.show_walls(false, cx);

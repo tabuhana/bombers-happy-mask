@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::added;
+use crate::{added, film};
 use crate::games::{ADDRESS, OWN_ADDRESS};
 use futures::channel::mpsc::UnboundedSender;
 use bombers_shared::sound::{FromPage, IN_PAGE, SPEAKERS_LEAVE, from_page};
@@ -109,6 +109,8 @@ pub enum Order {
     AddedMouse(bool),
     AddedKeys(Option<u32>),
     AddedOwnKeys(Vec<Key>),
+    // The wallpaper that moves.
+    Film(film::Order),
 }
 
 // A key as Windows numbers it, and whether Ctrl, Alt and Shift are held.
@@ -205,6 +207,7 @@ pub enum News {
     Heard(bool),
     Key { code: &'static str, down: bool },
     Added(u32, added::News),
+    Film(film::News),
 }
 
 struct Seat {
@@ -288,6 +291,8 @@ struct Console {
 struct Inside {
     parent: HWND,
     game: Seat,
+    // Where the wallpaper moves. What is in it is its own affair (see `film.rs`).
+    film: HWND,
     town: Seat,
     table: Seat,
     console: Console,
@@ -354,6 +359,7 @@ pub fn start(
 ) -> anyhow::Result<()> {
     let parent = HWND(parent as *mut c_void);
     let says = tell.clone();
+    let (pictures, saves) = (folders.saves.join("pictures"), folders.saves.clone());
     unsafe {
         let module = GetModuleHandleW(None)?.into();
         let black = HBRUSH(GetStockObject(BLACK_BRUSH).0);
@@ -373,20 +379,21 @@ pub fn start(
         SetLayeredWindowAttributes(backing, COLORREF(0), 255, LWA_ALPHA)?;
         // The town and the games desk lie over the game, which loads behind them.
         let host = || make(WINDOW_EX_STYLE::default(), HOST);
-        let (game, town, table) = (host()?, host()?, host()?);
+        let (game, film, town, table) = (host()?, host()?, host()?, host()?);
         // The picture of a console's game comes over the desk it was picked on.
         let console = make(WINDOW_EX_STYLE::default(), CONSOLE)?;
-        for host in [game, town, table, console] {
+        for host in [game, film, town, table, console] {
             SetWindowPos(host, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)?;
         }
         // These are told of the mouse, because what is Bombers' lies over them.
-        for host in [town, table] {
+        for host in [film, town, table] {
             let _ = EnableWindow(host, false);
         }
         let seat = |host| Seat { host, controller: None, wanted: None, shown: false };
         INSIDE.set(Some(Inside {
             parent,
             game: seat(game),
+            film,
             town: seat(town),
             table: seat(table),
             console: Console { host: console, glass: None, shown: false, room: (0, 0), at_top: false, mouse: LPARAM(0), is_resting: false },
@@ -403,6 +410,7 @@ pub fn start(
             entered: None,
             added: BTreeSet::new(),
         }));
+        film::start(film, pictures, saves, says.clone());
         added::start(parent, game, checking, says)?;
         anyhow::ensure!(SetWindowSubclass(parent, Some(hear_parent), 1, 0).as_bool(), "the window can't be followed");
         // The self-check's window: the real mouse passing over it would change what is checked. Windows would open its menu of the
@@ -657,7 +665,9 @@ fn fit() {
     let scale = unsafe { GetDpiForWindow(parent) } as f32 / 96.0;
     let rim = (rim * scale).round() as i32;
     let (w, h) = (all.right - rim * 2, all.bottom - rim * 2);
-    for window in [backing, console].into_iter().chain(seats.iter().map(|(host, _)| *host)) {
+    let film = inside(|inside| inside.film).unwrap_or_default();
+    film::fit(w, h);
+    for window in [backing, film, console].into_iter().chain(seats.iter().map(|(host, _)| *host)) {
         let _ = unsafe { SetWindowPos(window, None, rim, rim, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
     }
     let room = (w.max(1) as u32, h.max(1) as u32);
@@ -687,10 +697,11 @@ fn sleeps(controller: &ICoreWebView2Controller, on: bool, checking: bool) -> web
     Ok(())
 }
 
-fn see() {
+pub fn see() {
+    let film = inside(|inside| inside.film).unwrap_or_default();
     let Some((backing, console, minimized, checking, seats)) = inside(|inside| {
         let seats = inside.seats().map(|seat| (seat.host, seat.controller.clone(), seat.shown));
-        let has_more = inside.console.shown || !inside.added.is_empty();
+        let has_more = inside.console.shown || !inside.added.is_empty() || film::is_shown();
         (inside.backing, (inside.console.host, inside.console.shown, has_more), inside.minimized, inside.checking, seats)
     }) else {
         return;
@@ -699,6 +710,8 @@ fn see() {
     unsafe {
         let _ = ShowWindow(backing, how(console.2 || seats.iter().any(|(.., shown)| *shown)));
         let _ = ShowWindow(console.0, how(console.1));
+        let _ = ShowWindow(film, how(film::is_shown()));
+        film::see(film::is_shown() && !minimized);
         for (nth, (host, controller, shown)) in seats.into_iter().enumerate() {
             let _ = ShowWindow(host, how(shown));
             // A game goes on while the window is minimized.
@@ -765,6 +778,11 @@ fn follow(order: Order) -> webview2_com::Result<()> {
             }
             if let Err(why) = added::follow(id, order) {
                 say(News::Added(id, added::News::Said(added::Said::Broke(why.to_string()))));
+            }
+        }
+        Order::Film(order) => {
+            if let Err(why) = film::follow(order) {
+                film::broke(why.to_string());
             }
         }
         Order::AddedMouse(on) => added::give_mouse(on),
@@ -1214,6 +1232,16 @@ pub fn idle() -> Duration {
 // The window has been too busy to read it.
 pub fn is_key_waiting() -> bool {
     unsafe { PeekMessageW(&mut MSG::default(), None, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE) }.as_bool()
+}
+
+// The window is minimized, so nobody sees it.
+pub fn is_away() -> bool {
+    inside(|inside| inside.minimized) == Some(true)
+}
+
+// Somebody typed on this PC meanwhile, and Windows took back what this thread was told is held. The key was then another one.
+pub fn was_disturbed(key: Key) -> bool {
+    held_keys(key).any(|number| unsafe { GetKeyState(number as i32) } >= 0)
 }
 
 // Ctrl, Alt and Shift are let go of last.

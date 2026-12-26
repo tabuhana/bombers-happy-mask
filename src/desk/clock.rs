@@ -93,6 +93,8 @@ pub enum Rings {
     Timer(u64),
     Reminder,
     Focus,
+    // Not the clock's: what was found on this PC and brought over.
+    Came,
 }
 
 pub const MINUTES: [u64; 4] = [5, 10, 15, 30];
@@ -549,13 +551,11 @@ impl Desk {
 
     // ---- what rang ----
 
-    pub(super) fn hear_notice(&mut self, notice: Notice, cx: &mut Context<Self>) {
+    pub fn hear_notice(&mut self, notice: Notice, cx: &mut Context<Self>) {
         cx.notify();
-        if notice.section != bombers_shared::parts::CLOCK {
-            return self.say(notice.text);
-        }
         let of = |timer: &&Timer| timer.runs == Runs::Until(notice.at) && (timer.name.is_empty() || notice.text.starts_with(&timer.name));
         let (is, name) = match self.clock.known.iter().find(of) {
+            _ if notice.section != bombers_shared::parts::CLOCK => (Rings::Came, notice.text),
             Some(timer) => (Rings::Timer(timer.long), if timer.name.is_empty() { "Timer".into() } else { timer.name.clone() }),
             None if ["Time for a break", "Time for a long break", "The break is over"].contains(&notice.text.as_str()) => (Rings::Focus, notice.text),
             None => (Rings::Reminder, notice.text),
@@ -587,7 +587,10 @@ impl Desk {
 
     pub fn done_with(&mut self, nth: u64, cx: &mut Context<Self>) {
         for rang in self.clock.rang.iter_mut().filter(|rang| rang.nth == nth) {
-            (rang.is, rang.left) = (Rings::Reminder, Some(rang.left.unwrap_or_else(Instant::now)));
+            if rang.is != Rings::Came {
+                rang.is = Rings::Reminder;
+            }
+            rang.left.get_or_insert_with(Instant::now);
         }
         cx.notify();
     }

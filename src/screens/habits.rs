@@ -29,12 +29,12 @@ const BIGGEST: f32 = 16.0;
 const NAMES: f32 = 2.05;
 const MONTHS: f32 = 1.25;
 
-fn hue_is(habit: &HabitDays) -> Rgba {
+pub(super) fn hue_is(habit: &HabitDays) -> Rgba {
     hue(habit.habit.is.colour, &habit.habit.is.name)
 }
 
 // How many of them are met today.
-fn met(all: &Habits, desk: &Desk) -> usize {
+pub(super) fn met(all: &Habits, desk: &Desk) -> usize {
     all.habits.iter().filter(|habit| desk.is_met_today(habit)).count()
 }
 

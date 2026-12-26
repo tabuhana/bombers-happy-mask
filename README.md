@@ -28,6 +28,10 @@ The key beside the window's own three switches between two looks: bars that floa
 Drop a picture on Home from a folder or a web page, or paste one, and it comes out in a frame. A sticker of your own works too: an
 SVG or a PNG that is see-through at its corners comes in without a frame. **Arrange** in the bar unlocks Home: move, resize and turn
 things, write on a picture's edge, change its frame and its tape, and take widgets, pictures and wallpapers from the rail on the left.
+A widget comes in set sizes and more than one style. **Scene** is a small living picture that says the same as the plain one: the weather is a town on a bay,
+under the sky your own town has now, and the hour of the day is where its sun or moon stands. Scenes are painted dot by dot in the theme's colours (`src/scene/`), and
+stand still when nobody sees them or when Windows is set to show less movement.
+**Opens** gives a picture, a sticker, words, or several things put together with Ctrl+G something to open when you press it.
 How new pictures come in is set there too, under Pictures. Home and copies of its pictures are kept in `saves/`. It remembers the file each came from,
 and the folder key in a picture's tools shows it. One that wasn't a file yet is saved in `saves/dropped/`.
 
@@ -41,7 +45,10 @@ They are in the bar at the top too. A press there opens a small panel, and the k
 **Weather** asks for a town once, and never guesses it. **Music** plays files, links and radio stations, and goes on when the window is closed. **Monitor** is how busy
 this PC is.
 
-**Alt+Space** opens everything there is; type a few letters of it. **Alt+B** opens the wallpapers. **Alt+L** locks parts, or all of Bombers, behind a PIN.
+**Alt+Space** opens everything there is; type a few letters of it. **Alt+B** opens the wallpapers; the ones you add stay on the list until you take them off. **Alt+L** locks parts, or all of Bombers, behind a PIN.
+
+A wallpaper can move: a GIF, a video, or a video or web page you have from [Wallpaper Engine](https://www.wallpaperengine.io), whose folder is only read. They make no sound,
+and rest when something covers them. **Night rain** comes with Bombers: a painting in layers (`paintings/`), whose rain, lantern and leaves are moved by the graphics card.
 
 The bar at the bottom opens what is used most: everything there is, the notebook, the terminal and the game. It stays out of sight until the mouse touches
 the bottom edge, or until Alt+M. Drag what is in it to another place, and right click it to keep it or take it out.
@@ -95,7 +102,7 @@ cargo run --release --features pictures -- --check
 ```
 
 tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, `--check-glass` tries glass, `--check-terminal` tries the terminal with a shell that knows nothing of yours, `--check-town` tries Home in 3D and says how smooth it is, `--check-brain` tries the brain and its keys, `--check-keys` the keys as Windows sends them, `--check-key-list` the list of keys, `--check-picker` the theme picker, `--check-saver` the screensaver, `--check-parts` the built-in parts with a notebook of its own, `--check-shown` the weather, the music and the monitor
-from made-up numbers, `--check-games` the games menu, `--check-desk` the desk and the consoles, `--check-walls` the wallpapers, `--check-apps` the menu of everything,
+from made-up numbers, `--check-games` the games menu, `--check-desk` the desk and the consoles, `--check-walls` the wallpapers, `--check-flat` the moving ones and what is new on Home, `--check-scenes` the living widgets, `--check-apps` the menu of everything,
 `--check-added` an app that was added with [Link](https://github.com/tabuhana/bombers-link), `--check-lock` the lock, and `--check-alone` doing without the brain. You don't see them: their window is outside every screen. Each has
 a Home and a brain of its own, and saves what it drew in `shots/`.
 

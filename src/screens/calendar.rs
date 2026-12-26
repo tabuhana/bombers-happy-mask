@@ -42,7 +42,7 @@ const LEAST_HOUR: f32 = 2.42;
 // Shorter than this it is one line.
 const SHORT: u32 = 60;
 
-fn event_hue(event: &Event) -> Rgba {
+pub(super) fn event_hue(event: &Event) -> Rgba {
     hue(event.colour, &event.name)
 }
 
@@ -1303,7 +1303,7 @@ fn low(all: &Calendar, w: f32, desk: &Desk, cx: &mut Context<Desk>) -> AnyElemen
 // ---- on Home, and from the top bar ----
 
 // Those of today that are still to come, or else the next ones after it.
-fn next(all: &Calendar, many: usize) -> Vec<&OnDay<Event>> {
+pub(super) fn next(all: &Calendar, many: usize) -> Vec<&OnDay<Event>> {
     let (now, minute) = (today(), days::minutes(time_now()));
     let is_left = |event: &&OnDay<Event>| event.day == now && lasts(&event.is).is_none_or(|(_, until)| until > minute);
     all.events.iter().filter(is_left).take(many).collect()

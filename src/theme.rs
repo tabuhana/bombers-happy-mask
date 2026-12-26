@@ -110,6 +110,26 @@ pub struct Worn {
 }
 
 impl Worn {
+    // Its paper, and what lies on that, lean to a colour. As far as they can while the words stay as easy to read as they need.
+    pub fn leaning(self, to: Option<Rgba>) -> Worn {
+        let Some(to) = to else { return self };
+        let is = self.sheet;
+        let lean = |from: Rgba, by: f32| Rgba { a: from.a, ..blend(from, to, by) };
+        let soft_needs = contrast(is.soft, Rgba { a: 1.0, ..is.top }).min(3.4);
+        let reads = |by: &f32| [is.top, is.end].into_iter().all(|paper| contrast(is.ink, lean(paper, *by)) >= 5.0 && contrast(is.soft, lean(paper, *by)) >= soft_needs);
+        let by = (0..=14).rev().map(|step| step as f32 * 0.025).find(reads).unwrap_or(0.0);
+        let sheet = Sheet {
+            top: lean(is.top, by),
+            end: lean(is.end, by),
+            card: lean(is.card, by * 0.55),
+            tint: lean(is.tint, by * 0.9),
+            tint_on: lean(is.tint_on, by * 0.9),
+            edge: lean(is.edge, by * 1.2),
+            ..is
+        };
+        Worn { sheet, ..self }
+    }
+
     pub fn toward(self, to: Worn, along: f32) -> Worn {
         let mix = |from: f32, to: f32| from + (to - from) * along;
         Worn {

@@ -3,14 +3,14 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::Cursor;
+use std::io::{Cursor, Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::Context;
 use gpui::{DevicePixels, RenderImage, SvgRenderer, SvgSize, SvgTextFont, size};
 use image::imageops::{FilterType, crop_imm, resize};
-use image::{DynamicImage, Frame, GenericImageView, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
+use image::{AnimationDecoder, DynamicImage, Frame, GenericImageView, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
 use tiny_skia::{
     ColorU8, FillRule, FilterQuality, IntSize, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, PremultipliedColorU8, Rect,
     SpreadMode, Transform,
@@ -21,8 +21,11 @@ use windows::Win32::Graphics::Imaging::{
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 
-use crate::board::{Cut, Look, Print, Side, Source, Tape};
+use crate::board::{Cut, Letters, Look, Print, Side, Source, Tape, WRITE_HERE, Words};
+use crate::engine::{self, Kind, Paper};
+use crate::film::Film;
 use crate::look::picture;
+use crate::painting;
 
 // Paper and ink.
 pub const FRAMES: [(u32, u32); 7] = [
@@ -40,10 +43,12 @@ pub const TAPES: [u32; 8] = [0xE8D49A, 0xF2A7B5, 0xF0B183, 0xB7D3A0, 0xA9C9E8, 0
 // The pictures that come with Happy Mask, with their shapes.
 pub const ART: [(&str, f32); 4] =
     [("art-poster", 2.0 / 3.0), ("art-flowers", 8.0 / 15.0), ("art-lake", 1.0), ("art-sticker", 1.0)];
-pub const WALLPAPERS: [&str; 5] = ["wall-dusk", "wall-sea", "wall-meadow", "wall-paper", "wall-plum"];
+pub const WALLPAPERS: [&str; 6] = ["wall-dusk", "wall-sea", "wall-meadow", "wall-paper", "wall-plum", "wall-night-rain"];
 
-const HAND: &str = "Segoe Print";
-pub const WRITE_HERE: &str = "Write here";
+// The colours of words that nobody chose one for, and that have no paper under them.
+pub const INKS: [u32; 2] = [0xFCFAFF, 0x1C1924];
+// How finely a wallpaper is known for what lies on it.
+const GRID: (u32, u32) = (32, 18);
 const LARGEST_PHOTO: u32 = 1600;
 const LARGEST_WALLPAPER: u32 = 2560;
 const MOST_PIXELS: u64 = 200_000_000;
@@ -63,7 +68,7 @@ pub struct Studio {
 
 pub struct Card {
     face: Pixmap,
-    shade: Pixmap,
+    shade: Option<Pixmap>,
     wide: f32,
     soft: f32,
 }
@@ -74,6 +79,40 @@ pub struct Kept {
     pub shape: f32,
     // Cut out already: there is nothing in its corners, so a frame would only show through it.
     pub is_cut_out: bool,
+}
+
+// A wallpaper, and roughly which colour it has where, so that words on it can be read.
+#[derive(Clone)]
+pub struct Wall {
+    pub image: Arc<RenderImage>,
+    shape: f32,
+    grid: Arc<[[u8; 3]]>,
+}
+
+impl Wall {
+    fn new(picture: RgbaImage) -> Wall {
+        let shape = picture.width() as f32 / picture.height().max(1) as f32;
+        let small = resize(&picture, GRID.0, GRID.1, FilterType::Triangle);
+        let grid = small.pixels().map(|pixel| [pixel.0[0], pixel.0[1], pixel.0[2]]).collect();
+        Wall { image: to_show(picture), shape, grid }
+    }
+
+    // What is there in a window of that shape, which it covers. Both ways from 0 to 1.
+    pub fn at(&self, (x, y): (f32, f32), window: f32) -> [f32; 3] {
+        let (w, h) = if window > self.shape { (1.0, self.shape / window) } else { (window / self.shape, 1.0) };
+        let nth = |at: f32, seen: f32, many: u32| ((0.5 + (at - 0.5) * seen) * many as f32).clamp(0.0, many as f32 - 1.0) as u32;
+        let there = nth(y, h, GRID.1) * GRID.0 + nth(x, w, GRID.0);
+        self.grid.get(there as usize).copied().unwrap_or_default().map(|part| f32::from(part) / 255.0)
+    }
+}
+
+fn family(letters: Letters) -> &'static str {
+    match letters {
+        Letters::Hand => "Segoe Print",
+        Letters::Plain => "Segoe UI Semibold",
+        Letters::Book => "Georgia",
+        Letters::Typed => "Consolas",
+    }
 }
 
 // A picture ready to show, and its size as a share of the card's width.
@@ -103,6 +142,50 @@ fn decode(bytes: &[u8]) -> anyhow::Result<DynamicImage> {
     let mut picture = DynamicImage::from_decoder(decoder)?;
     picture.apply_orientation(up);
     Ok(picture)
+}
+
+// The user's own videos, by what their names end with. Whether one really plays is seen when it is tried.
+const FILMS: [&str; 6] = ["mp4", "webm", "m4v", "mov", "mkv", "ogv"];
+const MOVES: [&str; 2] = ["moves.gif", "moves.webp"];
+// A folder with a page from Wallpaper Engine in it.
+const PAGE: &str = ".page";
+const STILL: &str = ".still.jpg";
+
+pub fn film_ending(file: &std::path::Path) -> Option<&'static str> {
+    let ending = file.extension()?.to_str()?.to_lowercase();
+    FILMS.into_iter().find(|known| *known == ending)
+}
+
+fn is_film(name: &str) -> bool {
+    name.ends_with(PAGE) || name.rsplit_once('.').is_some_and(|(_, ending)| FILMS.contains(&ending))
+}
+
+fn still_name(name: &str) -> String {
+    format!("{name}{STILL}")
+}
+
+fn has_several(bytes: &[u8], kind: ImageFormat) -> bool {
+    let many = match kind {
+        ImageFormat::Gif => image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map(|all| all.into_frames().take(2).filter(Result::is_ok).count()),
+        ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).map(|all| if all.has_animation() { 2 } else { 1 }),
+        _ => return false,
+    };
+    many.is_ok_and(|many| many > 1)
+}
+
+// Only files and folders. What leads somewhere else stays behind.
+fn copy_all(from: &std::path::Path, to: &std::path::Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for item in std::fs::read_dir(from)? {
+        let item = item?;
+        let (kind, there) = (item.file_type()?, to.join(item.file_name()));
+        if kind.is_dir() {
+            copy_all(&item.path(), &there)?;
+        } else if kind.is_file() {
+            std::fs::copy(item.path(), there)?;
+        }
+    }
+    Ok(())
 }
 
 // Windows opens kinds that `image` can't, like the AVIF of many websites and the HEIC of an iPhone.
@@ -167,11 +250,15 @@ impl Studio {
 
     fn read(&self, source: &Source, largest: u32) -> anyhow::Result<RgbaImage> {
         match source {
+            Source::Art(name) if let Some(still) = painting::still(name) => Ok(shrunk(decode(still)?, largest).into_rgba8()),
             Source::Art(name) => {
                 self.drawing(picture(name).with_context(|| format!("no art called {name}"))?, largest, largest)
             }
+            // What stands for one that moves.
+            Source::File(name) if is_film(name) => Ok(shrunk(decode(&std::fs::read(self.folder.join(still_name(name)))?)?, largest).into_rgba8()),
             Source::File(name) if name.ends_with(".svg") => self.drawing(&std::fs::read(self.folder.join(name))?, largest, largest),
             Source::File(name) => Ok(shrunk(decode(&std::fs::read(self.folder.join(name))?)?, largest).into_rgba8()),
+            Source::Words(_) => anyhow::bail!("words aren't a picture"),
         }
     }
 
@@ -199,7 +286,12 @@ impl Studio {
     pub fn keep(&self, bytes: &[u8]) -> anyhow::Result<Kept> {
         let known = image::guess_format(bytes).ok().and_then(|kind| Some((kind, decode(bytes).ok()?)));
         let mut again = Vec::new();
-        let ending = |kind: ImageFormat| kind.extensions_str().first().copied().unwrap_or("img");
+        // One with several pictures in it can move as a wallpaper, and its name says so.
+        let ending = |kind: ImageFormat| match kind {
+            ImageFormat::Gif if has_several(bytes, kind) => MOVES[0],
+            ImageFormat::WebP if has_several(bytes, kind) => MOVES[1],
+            _ => kind.extensions_str().first().copied().unwrap_or("img"),
+        };
         let (ending, picture, bytes) = match known {
             Some((kind, picture)) => (ending(kind), picture, bytes),
             None if is_drawing(bytes) => ("svg", DynamicImage::ImageRgba8(self.drawing(bytes, THUMB, THUMB)?), bytes),
@@ -228,12 +320,110 @@ impl Studio {
     pub fn copy_of(&self, source: &Source) -> Option<PathBuf> {
         match source {
             Source::File(name) => Some(self.folder.join(name)),
-            Source::Art(_) => None,
+            Source::Art(_) | Source::Words(_) => None,
         }
     }
 
-    pub fn wallpaper(&self, source: &Source) -> anyhow::Result<Arc<RenderImage>> {
-        Ok(to_show(self.read(source, if matches!(source, Source::Art(_)) { 1920 } else { LARGEST_WALLPAPER })?))
+    // ---- those that move ----
+
+    pub fn moves(&self, source: &Source) -> bool {
+        match source {
+            Source::Art(name) => painting::still(name).is_some(),
+            Source::File(name) => is_film(name) || MOVES.iter().any(|ending| name.ends_with(ending)),
+            Source::Words(_) => false,
+        }
+    }
+
+    pub fn is_page(&self, source: &Source) -> bool {
+        matches!(source, Source::File(name) if name.ends_with(PAGE))
+    }
+
+    pub fn film(&self, source: &Source) -> Option<Film> {
+        let name = match source {
+            Source::Art(name) => return painting::folder(name).map(Film::Painting),
+            Source::File(name) => name,
+            Source::Words(_) => return None,
+        };
+        if !self.is_page(source) {
+            return Some(Film::File(name.clone()));
+        }
+        let folder = self.folder.join(name);
+        let (begins, set) = engine::page(&folder)?;
+        Some(Film::Page { folder, begins, set })
+    }
+
+    pub fn still_of(&self, source: &Source) -> Option<PathBuf> {
+        match source {
+            Source::File(name) if is_film(name) => Some(self.folder.join(still_name(name))),
+            _ => None,
+        }
+    }
+
+    pub fn keep_still(&self, source: &Source, jpeg: &[u8]) -> anyhow::Result<()> {
+        decode(jpeg)?;
+        Ok(std::fs::write(self.still_of(source).context("it is a still already")?, jpeg)?)
+    }
+
+    // Our own copy of what turned out not to play.
+    pub fn let_go(&self, source: &Source) {
+        if let Source::File(name) = source {
+            let _ = std::fs::remove_file(self.folder.join(name));
+        }
+    }
+
+    // It can be larger than there is room for in memory.
+    pub fn keep_film(&self, file: &std::path::Path) -> anyhow::Result<Source> {
+        let ending = film_ending(file).context("it is no video")?;
+        std::fs::create_dir_all(&self.folder)?;
+        let new = self.folder.join(format!("coming-{}.new", std::process::id()));
+        let (mut from, mut to) = (std::fs::File::open(file)?, std::fs::File::create(&new)?);
+        let (mut hash, mut part) = (DefaultHasher::new(), vec![0; 1 << 20]);
+        loop {
+            let many = from.read(&mut part)?;
+            if many == 0 {
+                break;
+            }
+            hash.write(&part[..many]);
+            to.write_all(&part[..many])?;
+        }
+        drop(to);
+        let name = format!("{:016x}.{ending}", hash.finish());
+        let kept = self.folder.join(&name);
+        if kept.exists() { std::fs::remove_file(new)? } else { std::fs::rename(new, kept)? }
+        Ok(Source::File(name))
+    }
+
+    // One of Wallpaper Engine's: its video, or all of its page's folder.
+    pub fn keep_paper(&self, paper: &Paper) -> anyhow::Result<Source> {
+        if paper.kind == Kind::Video {
+            return self.keep_film(&paper.folder.join(&paper.file));
+        }
+        let mut hash = DefaultHasher::new();
+        std::fs::read(paper.folder.join(engine::ABOUT))?.hash(&mut hash);
+        paper.folder.file_name().hash(&mut hash);
+        let source = Source::File(format!("{:016x}{PAGE}", hash.finish()));
+        let (still, kept) = (self.still_of(&source).context("a page has a still")?, self.copy_of(&source).context("and a folder")?);
+        let new = self.folder.join(format!("coming-{}{PAGE}", std::process::id()));
+        if new.exists() {
+            std::fs::remove_dir_all(&new)?;
+        }
+        copy_all(&paper.folder, &new)?;
+        // It may have been changed there since.
+        if kept.exists() {
+            std::fs::remove_dir_all(&kept)?;
+        }
+        std::fs::rename(new, kept)?;
+        if !still.exists() {
+            let preview = paper.preview.as_ref().and_then(|preview| self.picture_of(&std::fs::read(paper.folder.join(preview)).ok()?, LARGEST_WALLPAPER).ok());
+            // Without one it is dark until it draws.
+            let preview = preview.unwrap_or_else(|| RgbaImage::from_pixel(64, 36, image::Rgba([18, 18, 22, 255])));
+            DynamicImage::ImageRgba8(preview).into_rgb8().save_with_format(&still, ImageFormat::Jpeg)?;
+        }
+        Ok(source)
+    }
+
+    pub fn wallpaper(&self, source: &Source) -> anyhow::Result<Wall> {
+        Ok(Wall::new(self.read(source, if matches!(source, Source::Art(_)) && !self.moves(source) { 1920 } else { LARGEST_WALLPAPER })?))
     }
 
     pub fn thumb(&self, source: &Source) -> anyhow::Result<Arc<RenderImage>> {
@@ -250,23 +440,35 @@ impl Studio {
         let kept = std::fs::read_dir(&self.folder).into_iter().flatten().flatten();
         let mut own: Vec<_> = kept.filter_map(|file| Some((file.metadata().ok()?.modified().ok()?, file.file_name().into_string().ok()?))).collect();
         own.sort_by(|a, b| b.cmp(a));
-        own.into_iter().map(|(_, name)| Source::File(name)).collect()
+        own.into_iter().map(|(_, name)| name).filter(|name| !name.ends_with(STILL) && !name.ends_with(".new")).map(Source::File).collect()
     }
 
-    // What the wallpaper picker shows of it. A picture that is cut out can't be a wallpaper.
-    pub fn wall_card(&self, source: &Source) -> anyhow::Result<Option<Arc<RenderImage>>> {
-        let picture = self.read(source, WALL_CARD)?;
-        Ok((!is_cut_out(&picture)).then(|| to_show(picture)))
+    // What the wallpaper picker shows of it.
+    pub fn wall_card(&self, source: &Source) -> anyhow::Result<Arc<RenderImage>> {
+        Ok(to_show(self.read(source, WALL_CARD)?))
+    }
+
+    // Whether it can be read, and is no sticker.
+    pub fn is_a_wall(&self, source: &Source) -> bool {
+        self.read(source, THUMB).is_ok_and(|picture| !is_cut_out(&picture))
     }
 
     // How wide words are on a card, in its own unit.
-    pub fn measure(&self, words: &str, size: f32) -> f32 {
-        let font = SvgTextFont { family: HAND, size, weight: "normal", style: "normal" };
+    pub fn measure(&self, words: &str, letters: Letters, size: f32) -> f32 {
+        let font = SvgTextFont { family: family(letters), size, weight: "normal", style: "normal" };
         self.renderer.measure_text_width(words, &font).unwrap_or_default()
     }
 
-    // The card lying straight, that many pixels wide.
-    pub fn card(&self, look: &Look, wide: u32) -> anyhow::Result<Card> {
+    // Words are as long as they are. While there are none it is what says where to write.
+    pub fn fit_words(&self, look: &mut Look) {
+        if let Source::Words(words) = &look.source {
+            let text = if words.text.is_empty() { WRITE_HERE } else { &words.text };
+            look.shape = Words::shape(self.measure(text, words.letters, look.letters(Side::Inside)));
+        }
+    }
+
+    // The card lying straight, that many pixels wide. The ink is for words with no paper and no colour of their own.
+    pub fn card(&self, look: &Look, wide: u32, ink: u32) -> anyhow::Result<Card> {
         let ((w, h), air) = (look.size(), look.air());
         let scale = wide as f32 / w;
         let canvas = |units: f32| ((units + air * 2.0) * scale).round().max(1.0) as u32;
@@ -294,29 +496,33 @@ impl Studio {
             Cut::Soft => (12.0 + side * 0.6, 12.0),
             Cut::Round => (w / 2.0, pw / 2.0),
         };
-        if let Some((paper, ink)) = look.style.frame.and_then(|frame| FRAMES.get(frame)) {
-            let words = |side: Side| match look.words(side) {
-                _ if !look.takes_words() => String::new(),
-                "" if look.writing == Some(side) => written(WRITE_HERE, w / 2.0, look.line(side), pw, *ink, 0.45),
-                "" => String::new(),
-                text => written(text, w / 2.0, look.line(side), pw, *ink, 1.0),
-            };
-            let (above, below) = (words(Side::Above), words(Side::Below));
+        let frame = look.style.frame.and_then(|frame| FRAMES.get(frame)).copied();
+        let words = |side: Side, ink: u32| match look.words(side) {
+            "" if look.writing == Some(side) => written(WRITE_HERE, look, side, w / 2.0, ink, 0.45),
+            "" => String::new(),
+            text => written(text, look, side, w / 2.0, ink, 1.0),
+        };
+        if let Some((paper, ink)) = frame {
+            let (above, below) = if look.takes_words() { (words(Side::Above, ink), words(Side::Below, ink)) } else { Default::default() };
             lay(&mut face, format!(r##"<rect width="{w}" height="{h}" rx="{paper_round}" fill="#{paper:06x}"/>{above}{below}"##))?;
         }
-        let (fw, fh) = ((pw * scale).round().max(1.0) as u32, (ph * scale).round().max(1.0) as u32);
-        let photo = self.photo(&look.source)?;
-        let photo = if look.style.cut == Cut::Round {
-            let (across, down) = photo.dimensions();
-            let least = across.min(down).max(1);
-            resize(&*crop_imm(&*photo, (across - least) / 2, (down - least) / 2, least, least), fw, fh, FilterType::Triangle)
+        if let Source::Words(is) = &look.source {
+            lay(&mut face, words(Side::Inside, is.colour.or(frame.map(|(_, ink)| ink)).unwrap_or(ink)))?;
         } else {
-            resize(&*photo, fw, fh, FilterType::Triangle)
-        };
-        let at = |units: f32| ((units + air) * scale).round();
-        let place = Rect::from_xywh(at(side), at(above), fw as f32, fh as f32).context("a photo without a size")?;
-        let photo = pixmap(photo)?;
-        fill(&mut face, &rounded(place, photo_round * scale), &photo, Transform::from_translate(place.x(), place.y()), Transform::identity());
+            let (fw, fh) = ((pw * scale).round().max(1.0) as u32, (ph * scale).round().max(1.0) as u32);
+            let photo = self.photo(&look.source)?;
+            let photo = if look.style.cut == Cut::Round {
+                let (across, down) = photo.dimensions();
+                let least = across.min(down).max(1);
+                resize(&*crop_imm(&*photo, (across - least) / 2, (down - least) / 2, least, least), fw, fh, FilterType::Triangle)
+            } else {
+                resize(&*photo, fw, fh, FilterType::Triangle)
+            };
+            let at = |units: f32| ((units + air) * scale).round();
+            let place = Rect::from_xywh(at(side), at(above), fw as f32, fh as f32).context("a photo without a size")?;
+            let photo = pixmap(photo)?;
+            fill(&mut face, &rounded(place, photo_round * scale), &photo, Transform::from_translate(place.x(), place.y()), Transform::identity());
+        }
         if let Some(tape) = &look.style.tape {
             let (x, y) = ((tape.x + 1.0) * w / 2.0, (tape.y + 1.0) * h / 2.0);
             if let Print::Own(source) = &tape.print {
@@ -335,7 +541,9 @@ impl Studio {
             }
         }
         let soft = (w.min(h) * 0.04 * scale).max(1.0);
-        Ok(Card { shade: shade(&face, soft)?, face, wide: wide as f32, soft })
+        // Letters by themselves have no shadow.
+        let shade = if look.is_words() && frame.is_none() { None } else { Some(shade(&face, soft)?) };
+        Ok(Card { shade, face, wide: wide as f32, soft })
     }
 }
 
@@ -381,16 +589,11 @@ fn draw(onto: &mut Pixmap, what: &Pixmap, at: Transform) {
     onto.draw_pixmap(0, 0, what.as_ref(), &paint, at, None);
 }
 
-// How big the letters are, so the words fit on their edge.
-pub fn letters(text: &str, room: f32) -> f32 {
-    (room / (text.chars().count().max(1) as f32 * 0.62)).clamp(5.0, 15.0)
-}
-
-fn written(text: &str, x: f32, y: f32, room: f32, ink: u32, strong: f32) -> String {
-    let size = letters(text, room);
+fn written(text: &str, look: &Look, side: Side, x: f32, ink: u32, strong: f32) -> String {
+    let (size, y, family) = (look.letters(side), look.line(side), family(look.family()));
     let text = text.replace('&', "&amp;").replace('<', "&lt;");
     format!(
-        r##"<text xml:space="preserve" x="{x}" y="{}" text-anchor="middle" font-family="{HAND}" font-size="{size}" fill="#{ink:06x}" fill-opacity="{strong}">{text}</text>"##,
+        r##"<text xml:space="preserve" x="{x}" y="{}" text-anchor="middle" font-family="{family}" font-size="{size}" fill="#{ink:06x}" fill-opacity="{strong}">{text}</text>"##,
         y + size * 0.32
     )
 }
@@ -473,13 +676,10 @@ impl Card {
         let (across, down) = (even(across, w), even(down, h));
         let mut page = Pixmap::new(across, down).context("a picture without a size")?;
         let middle = |below: f32| Transform::from_translate(across as f32 / 2.0, down as f32 / 2.0 + below).pre_rotate(turn);
-        draw(
-            &mut page,
-            &self.shade,
-            middle(drop)
-                .pre_scale(SHADE_SHRUNK, SHADE_SHRUNK)
-                .pre_translate(-(self.shade.width() as f32) / 2.0, -(self.shade.height() as f32) / 2.0),
-        );
+        if let Some(shade) = &self.shade {
+            let (across, down) = (shade.width() as f32, shade.height() as f32);
+            draw(&mut page, shade, middle(drop).pre_scale(SHADE_SHRUNK, SHADE_SHRUNK).pre_translate(-across / 2.0, -down / 2.0));
+        }
         draw(&mut page, &self.face, middle(0.0).pre_translate(-w / 2.0, -h / 2.0));
         let straight = page.pixels().iter().map(|pixel: &PremultipliedColorU8| pixel.demultiply());
         let bytes = straight.flat_map(|pixel| [pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()]).collect();

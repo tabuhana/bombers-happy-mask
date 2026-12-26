@@ -5,6 +5,7 @@ mod apps;
 mod books;
 pub mod calendar;
 pub mod clock;
+mod film;
 mod cards;
 mod consoles;
 mod dock;
@@ -24,6 +25,7 @@ mod parts;
 mod picker;
 pub mod player;
 mod saver;
+pub mod scenes;
 mod sees;
 mod sound;
 mod stands;
@@ -46,6 +48,7 @@ use gpui::{
 };
 
 use crate::art::Art;
+use crate::board::{Face, Widget};
 use crate::book::Notebook;
 use crate::brain::Brain;
 use crate::drops::{self, Carried};
@@ -245,7 +248,9 @@ pub struct Desk {
     troubles: Vec<String>,
     home: Home,
     pub town: Town,
+    films: film::Films,
     pub jars: Jars,
+    pub scenes: scenes::Scenes,
     pub moods: MoodPage,
     pub habits: HabitPage,
     pub calendar: DatePage,
@@ -381,7 +386,9 @@ impl Desk {
             troubles: Vec::new(),
             home: Home::new(ready, cx),
             town: Town::new(settings.in_3d),
+            films: film::Films::new(),
             jars: Jars::new(cx.svg_renderer()),
+            scenes: scenes::Scenes::new(),
             moods: MoodPage::new(cx),
             habits: HabitPage::new(cx),
             calendar: DatePage::new(cx),
@@ -1006,6 +1013,7 @@ impl Desk {
             News::Table(words) => self.hear_table(&words, cx),
             News::TableBroke(why) => self.table_broke(&why, cx),
             News::TableWantsLevel => self.table_wants_level(),
+            News::Film(news) => self.hear_film(news, cx),
             News::Added(pane, news) => self.hear_added(pane, news, cx),
             News::Room(w, h) => self.console_has_room((w, h)),
             News::Heard(on) => self.console_is_heard(on),
@@ -1184,8 +1192,12 @@ impl Desk {
     }
 
     // An app is drawn in its own theme, frame and all.
-    fn widget(&self, id: u32, screen: Screen, at: Rect, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        wearing(self.worn(Some(screen)), || self.widget_in_its_theme(id, screen, at, live, cx))
+    fn widget(&self, id: u32, widget: Widget, at: Rect, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let worn = self.worn(Some(widget.screen));
+        wearing(worn.leaning(widget.hue.map(|hue| worn.sheet.hue(hue))), || match widget.face {
+            Face::Scene if self.shows_screen(widget.screen) => self.widget_with_a_scene(id, widget, at, live, cx),
+            _ => self.widget_in_its_theme(id, widget.screen, at, live, cx),
+        })
     }
 
     fn widget_in_its_theme(&self, id: u32, screen: Screen, at: Rect, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1210,6 +1222,24 @@ impl Desk {
                     .hover(hovered)
                     .on_click(cx.listener(move |desk, _, _, cx| match desk.from_home(at) {
                         from if is_page => desk.open_pin(id, from, cx),
+                        from => desk.open(screen, Some(from), cx),
+                    }))
+            })
+    }
+
+    // It has no bar: the picture is all of it, and its words lie in the picture.
+    fn widget_with_a_scene(&self, id: u32, widget: Widget, at: Rect, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let screen = widget.screen;
+        at_rect(frame(false, 0.0), at)
+            .shadow(shadow())
+            .id(("widget", id))
+            .child(paper().child(crate::screens::scenes::face(self, id, widget, at, cx)))
+            .when(live, |widget| {
+                widget
+                    .cursor_pointer()
+                    .hover(hovered)
+                    .on_click(cx.listener(move |desk, _, _, cx| match desk.from_home(at) {
+                        from if screen == Screen::Notebook => desk.open_pin(id, from, cx),
                         from => desk.open(screen, Some(from), cx),
                     }))
             })
@@ -1451,45 +1481,59 @@ impl Desk {
     }
 
     fn is_moving(&self) -> bool {
-        self.view_since.elapsed() < VIEW_FADES
-            || self.bar.out.is_moving()
-            || self.outside.is_moving()
-            || self.strips_outside.is_moving()
-            || self.expand_key.is_moving()
-            || self.panes_key.is_moving()
-            || self.stepped.elapsed() < STEPS
-            || self.volume.is_moving()
-            || self.apps.out.is_moving()
-            || self.flap.out.is_moving()
-            || self.moods.is_moving()
-            || self.habits.is_moving()
-            || self.clock.is_moving()
-            || self.rain.is_playing()
-            || self.player.small.is_moving()
-            || self.keys.out.is_moving()
-            || self.locks.is_moving()
-            || self.picker.round.is_moving()
-            || self.walls.round.is_moving()
-            || self.menu_moves()
-            || self.table.shows.is_moving()
-            || self.saver.is_moving()
-            || self.dock.is_moving()
-            || self.home.is_moving()
-            || self.books.is_moving()
-            || self.town.is_moving()
-            || self.dress.is_changing()
-            || self.marker.is_moving()
-            || self.marker_shows.is_moving()
-            || matches!(self.hand, Some(Hand::Pane { lifted: Some(since), .. }) if since.elapsed() < PANE_FADES)
-            || matches!(self.stage, Stage::Leaving(_) | Stage::Returning { .. })
-            || self.panes.iter().any(|pane| {
-                pane.closed.is_some()
-                    || pane.glide.is_moving()
-                    || pane.tucked.is_moving()
-                    || pane.app.as_ref().is_some_and(Added::is_moving)
-                    || pane.filled.elapsed() < PANE_FADES
-                    || pane.nudged.is_some_and(|since| since.elapsed() < NUDGE)
-            })
+        !self.what_moves().is_empty()
+    }
+
+    // What of it is on its way somewhere.
+    pub fn what_moves(&self) -> Vec<&'static str> {
+        let all = [
+            ("view_since.elapsed", self.view_since.elapsed() < VIEW_FADES),
+            ("bar.out.is_moving", self.bar.out.is_moving()),
+            ("outside.is_moving", self.outside.is_moving()),
+            ("strips_outside.is_moving", self.strips_outside.is_moving()),
+            ("expand_key.is_moving", self.expand_key.is_moving()),
+            ("panes_key.is_moving", self.panes_key.is_moving()),
+            ("stepped.elapsed", self.stepped.elapsed() < STEPS),
+            ("volume.is_moving", self.volume.is_moving()),
+            ("apps.out.is_moving", self.apps.out.is_moving()),
+            ("flap.out.is_moving", self.flap.out.is_moving()),
+            ("moods.is_moving", self.moods.is_moving()),
+            ("habits.is_moving", self.habits.is_moving()),
+            ("clock.is_moving", self.clock.is_moving()),
+            ("rain.is_playing", self.rain.is_playing()),
+            ("player.small.is_moving", self.player.small.is_moving()),
+            ("keys.out.is_moving", self.keys.out.is_moving()),
+            ("locks.is_moving", self.locks.is_moving()),
+            ("picker.round.is_moving", self.picker.round.is_moving()),
+            ("walls.round.is_moving", self.walls.round.is_moving()),
+            ("menu_moves", self.menu_moves()),
+            ("table.shows.is_moving", self.table.shows.is_moving()),
+            ("saver.is_moving", self.saver.is_moving()),
+            ("dock.is_moving", self.dock.is_moving()),
+            ("scenes.hour.is_moving", self.scenes.hour.is_moving()),
+            ("home.is_moving", self.home.is_moving()),
+            ("books.is_moving", self.books.is_moving()),
+            ("town.is_moving", self.town.is_moving()),
+            ("films.shows.is_moving", self.films.shows.is_moving()),
+            ("dress.is_changing", self.dress.is_changing()),
+            ("marker.is_moving", self.marker.is_moving()),
+            ("marker_shows.is_moving", self.marker_shows.is_moving()),
+            ("hand", matches!(self.hand, Some(Hand::Pane { lifted: Some(since), .. }) if since.elapsed() < PANE_FADES)),
+            ("stage", matches!(self.stage, Stage::Leaving(_) | Stage::Returning { .. })),
+            ("panes", self.panes.iter().any(Pane::is_moving)),
+        ];
+        all.into_iter().filter(|(_, moves)| *moves).map(|(what, _)| what).collect()
+    }
+}
+
+impl Pane {
+    fn is_moving(&self) -> bool {
+        self.closed.is_some()
+            || self.glide.is_moving()
+            || self.tucked.is_moving()
+            || self.app.as_ref().is_some_and(Added::is_moving)
+            || self.filled.elapsed() < PANE_FADES
+            || self.nudged.is_some_and(|since| since.elapsed() < NUDGE)
     }
 }
 
@@ -1510,14 +1554,17 @@ impl Render for Desk {
         self.keep_rain();
         self.keep_books(window, cx);
         self.jars.begin(window);
+        self.keep_scenes(window, cx);
         self.keep_added(window.scale_factor());
         self.keep_town(cx);
+        self.keep_skies(cx);
+        self.keep_film();
         let cover = self.cover();
         self.put_menu_behind(cx);
         self.keep_menu();
         self.keep_consoles();
         self.keep_table(window.scale_factor(), cx);
-        let sees_through = matches!(self.stage, Stage::Leaving(_) | Stage::Game | Stage::Returning { .. }) || self.town.shows.now() > 0.0 || self.table.shows.now() > 0.0 || self.sees_pages();
+        let sees_through = matches!(self.stage, Stage::Leaving(_) | Stage::Game | Stage::Returning { .. }) || self.town.shows.now() > 0.0 || self.table.shows.now() > 0.0 || self.films.shows.now() > 0.0 || self.sees_pages();
         if self.sees_through != sees_through {
             self.sees_through = sees_through;
             window.set_background_appearance(if sees_through {

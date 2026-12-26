@@ -261,7 +261,7 @@ impl Desk {
             play::order(Order::ShowTown(false));
         }
         let desk_makes_way = if self.is_from_desk() { self.consoles.is_near() } else { !self.table.is_asked() };
-        if self.stage == Stage::Waiting && self.game_drew && self.town.shows.now() == 0.0 && desk_makes_way && pages_are_covered && self.menu_has_dived() {
+        if self.stage == Stage::Waiting && self.game_drew && self.town.shows.now() == 0.0 && self.films.shows.now() == 0.0 && desk_makes_way && pages_are_covered && self.menu_has_dived() {
             self.go_in(cx);
         }
         if !self.town.drew || !self.in_3d() {

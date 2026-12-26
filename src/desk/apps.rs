@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bombers_shared::{By, Key, Sort, Takes, Thing, Wrong, find};
+use bombers_shared::{By, Key, PAGE, Sort, Takes, Thing, WEB, Wrong, address, find};
 use gpui::{KeyDownEvent, RenderImage};
 
 use super::drawings::{a_box, draw_pieces, drawing};
@@ -26,6 +26,7 @@ const DOWN: usize = 4;
 const LINE: f32 = 40.0;
 const AIR: f32 = 14.0;
 const MOST_LINES: usize = 24;
+const MOST_PAGES: usize = 8;
 // A picture that is read is this wide, for the sharpest screens.
 const READ: u32 = 168;
 // In its own dots.
@@ -54,7 +55,7 @@ pub(super) struct Apps {
     // The setting whose choices are shown.
     within: Option<String>,
     // The picture on Home that will do what is picked, instead of it being done now.
-    asks_for: Option<u32>,
+    asks_for: Option<Vec<u32>>,
     nth: usize,
     scroll: ScrollHandle,
     pictures: HashMap<PathBuf, Arc<RenderImage>>,
@@ -104,6 +105,10 @@ impl Apps {
         .absolute()
         .inset_0()
     }
+}
+
+fn sign_in_middle(size: f32, sign: AnyElement) -> Div {
+    div().relative().size(px(size)).flex_none().child(row().size_full().justify_center().child(sign))
 }
 
 // The menu of games is something to open too.
@@ -215,9 +220,9 @@ impl Desk {
         cx.notify();
     }
 
-    pub(super) fn choose_what_it_opens(&mut self, picture: u32, cx: &mut Context<Self>) {
+    pub fn choose_what_it_opens(&mut self, things: Vec<u32>, cx: &mut Context<Self>) {
         self.show_apps(true, cx);
-        self.apps.asks_for = Some(picture);
+        self.apps.asks_for = Some(things);
     }
 
     // With nothing typed yet.
@@ -249,8 +254,26 @@ impl Desk {
         let state = &self.brain.state;
         let now = |id: &str| state.chosen.word(id).map(str::to_owned);
         let mut all = ones(&state.list, &self.apps.typed, self.apps.within.as_deref(), now);
+        if self.apps.within.is_none() {
+            all.extend(self.found_elsewhere(&self.apps.typed));
+        }
         for one in &mut all {
             one.picture = self.picture_for(&one.what);
+        }
+        all
+    }
+
+    // A page of the notebook by its name, and an address on the web as it was typed. They aren't on the brain's list one by one.
+    fn found_elsewhere(&self, typed: &str) -> Vec<One> {
+        let one = |id: &str, with: String, name: String| One { what: Do::new(id).with(&with), name, is_app: false, is_now: false, leads_on: false, picture: None };
+        let mut all: Vec<One> = Vec::new();
+        if self.shows_screen(Screen::Notebook) {
+            all.extend(self.pages_like(typed).into_iter().take(MOST_PAGES).map(|(id, name)| one(PAGE, id, name)));
+        }
+        let typed = typed.trim();
+        let is_address = typed.contains("://") || typed.split('/').next().is_some_and(|site| site.contains('.') && !site.starts_with('.') && !site.ends_with('.'));
+        if let Some(address) = address(typed).filter(|_| is_address) {
+            all.push(one(WEB, address, typed.to_owned()));
         }
         all
     }
@@ -340,7 +363,7 @@ impl Desk {
         }
         self.show_apps(false, cx);
         match self.apps.asks_for.take() {
-            Some(picture) => self.make_it_open(picture, Some(one.what), cx),
+            Some(things) => self.make_it_open(&things, Some(one.what), cx),
             None => self.go_or_do(one.what, cx),
         }
     }
@@ -458,6 +481,12 @@ impl Desk {
         if let Some(picture) = self.picture_for(what).and_then(|path| self.apps.pictures.get(&path)) {
             return sign.child(img(picture.clone()).size_full().rounded(small_corners(size * 0.2)).object_fit(ObjectFit::Cover));
         }
+        if [PAGE, WEB].contains(&what.id.as_str()) {
+            let page = what.with.as_deref().filter(|_| what.id == PAGE).and_then(|id| self.page_name(id));
+            let of_page = page.and_then(|(sign, _)| sign).map(|sign| emoji(sign, size / 20.0).into_any_element());
+            let sign = of_page.unwrap_or_else(|| icon(if what.id == PAGE { "page" } else { "globe" }, size / 17.0, colours().ink).into_any_element());
+            return sign_in_middle(size, sign);
+        }
         let thing = self.brain.state.list.iter().find(|thing| thing.id == what.id);
         if thing.is_some_and(|thing| thing.sort == Sort::Added) {
             return sign.children(draw_pieces(a_box()));
@@ -521,6 +550,7 @@ impl Desk {
             .cursor_pointer()
             .when(nth == self.apps.nth, |line| line.bg(colours().on))
             .child(self.apps.mark(&one.what))
+            .children([PAGE, WEB].contains(&one.what.id.as_str()).then(|| self.draw_sign(&one.what, 20.0)))
             .child(one_line(words(one.name.clone(), 1.0)).flex_1())
             .children(caps)
             .when(one.is_now, |line| line.child(icon("tick", 1.0, colours().ink)))

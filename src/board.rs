@@ -6,6 +6,7 @@ use std::path::Path;
 use bombers_shared::Do;
 use serde::{Deserialize, Serialize};
 
+use crate::desk::Falls;
 use crate::screens::Screen;
 
 // The page the sizes below were drawn on.
@@ -24,8 +25,14 @@ const TAPE_LENGTHS: (f32, f32) = (24.0, 320.0);
 // How far off the middle the tape can be, in halves of the card. Past its edge a little, it still holds on.
 const OFF_CARD: f32 = 1.25;
 
-pub const LEAST_WIDGET: (f32, f32) = (192.0, 142.0);
-const LEAST_OTHER: f32 = 44.0;
+// Words lie on a line this tall, and their letters are this big.
+pub const WRITE_HERE: &str = "Write here";
+const WORDS_LINE: f32 = 46.0;
+const WORDS_SIZE: f32 = 30.0;
+// What is beside them, on both sides together.
+const WORDS_AIR: f32 = 16.0;
+
+const LEAST: f32 = 44.0;
 const SNAPS_WITHIN: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,7 +54,7 @@ pub struct Place {
     pub x: f32,
     pub y: f32,
     pub w: f32,
-    // Only a widget has one of its own. Everything else keeps its shape.
+    // Only a widget has one. Everything else is as tall as its shape makes it.
     pub h: f32,
     pub turn: f32,
 }
@@ -73,6 +80,38 @@ pub enum Source {
     Art(String),
     // The user's own, kept beside the board.
     File(String),
+    // No picture, but words that were written here.
+    Words(Words),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Letters {
+    #[default]
+    Hand,
+    Plain,
+    Book,
+    Typed,
+}
+
+impl Letters {
+    pub const ALL: [Letters; 4] = [Letters::Hand, Letters::Plain, Letters::Book, Letters::Typed];
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Words {
+    pub text: String,
+    #[serde(default)]
+    pub letters: Letters,
+    // Without one, whatever can be read on its paper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<u32>,
+}
+
+impl Words {
+    // The shape of a line of them that is that long.
+    pub fn shape(long: f32) -> f32 {
+        (long + WORDS_AIR) / WORDS_LINE
+    }
 }
 
 impl Source {
@@ -160,6 +199,8 @@ impl Style {
 pub enum Side {
     Above,
     Below,
+    // The words themselves, when it is no picture.
+    Inside,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -183,18 +224,42 @@ impl Look {
 
     // As big as it shows. A round one is cut from the middle.
     pub fn photo(&self) -> (f32, f32) {
+        if self.is_words() {
+            return (WORDS_LINE * self.shape, WORDS_LINE);
+        }
         let shape = if self.style.cut == Cut::Round { 1.0 } else { self.shape };
         (PHOTO * shape.sqrt(), PHOTO / shape.sqrt())
     }
 
     pub fn takes_words(&self) -> bool {
-        self.style.frame.is_some() && self.style.cut != Cut::Round
+        self.style.frame.is_some() && self.style.cut != Cut::Round && !self.is_words()
+    }
+
+    // How big the letters on that edge are, in the card's own unit.
+    pub fn letters(&self, side: Side) -> f32 {
+        match side {
+            Side::Inside => WORDS_SIZE,
+            _ => {
+                let words = self.words(side);
+                let many = if words.is_empty() { WRITE_HERE } else { words }.chars().count().max(1);
+                (self.photo().0 / (many as f32 * 0.62)).clamp(5.0, 15.0)
+            }
+        }
+    }
+
+    pub fn family(&self) -> Letters {
+        if let Source::Words(words) = &self.source { words.letters } else { Letters::Hand }
+    }
+
+    pub fn is_words(&self) -> bool {
+        matches!(self.source, Source::Words(_))
     }
 
     pub fn words(&self, side: Side) -> &str {
         match side {
             Side::Above => &self.above,
             Side::Below => &self.below,
+            Side::Inside => if let Source::Words(words) = &self.source { &words.text } else { "" },
         }
     }
 
@@ -202,6 +267,11 @@ impl Look {
         match side {
             Side::Above => self.above = words,
             Side::Below => self.below = words,
+            Side::Inside => {
+                if let Source::Words(is) = &mut self.source {
+                    is.text = words;
+                }
+            }
         }
     }
 
@@ -229,6 +299,7 @@ impl Look {
         match side {
             Side::Above => above / 2.0 + 1.0,
             Side::Below => self.size().1 - below / 2.0,
+            Side::Inside => above + self.photo().1 / 2.0,
         }
     }
 
@@ -246,6 +317,9 @@ impl Look {
     // The edge at that point of the page, if it can be written on.
     pub fn edge_at(&self, spot: Spot, at: (f32, f32)) -> Option<Side> {
         let ((x, y), (w, h), (_, above, below)) = (self.on_card(spot, at), self.size(), self.edges());
+        if self.is_words() {
+            return ((0.0..=w).contains(&x) && (0.0..=h).contains(&y)).then_some(Side::Inside);
+        }
         if !self.takes_words() || !(0.0..=w).contains(&x) {
             None
         } else if (0.0..above).contains(&y) {
@@ -283,9 +357,137 @@ impl Look {
     }
 }
 
+// The sizes a widget comes in. Which of them it has depends on what it is and how it looks (see `Screen::sizes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Size {
+    Small,
+    Wide,
+    Big,
+}
+
+impl Size {
+    pub const ALL: [Size; 3] = [Size::Small, Size::Wide, Size::Big];
+
+    // On the page they were drawn on. Two small ones and what is between them are as wide as a wide one.
+    pub fn is(self) -> (f32, f32) {
+        match self {
+            Size::Small => (192.0, 142.0),
+            Size::Wide => (408.0, 142.0),
+            Size::Big => (260.0, 240.0),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Size::Small => "Small",
+            Size::Wide => "Wide",
+            Size::Big => "Big",
+        }
+    }
+
+    // The one that looks most like that.
+    pub fn nearest(all: &[Size], (w, h): (f32, f32)) -> Size {
+        let far = |size: &Size| {
+            let is = size.is();
+            (w.max(1.0) / is.0).ln().abs() + (h.max(1.0) / is.1).ln().abs()
+        };
+        all.iter().copied().min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(Size::Small)
+    }
+}
+
+// How a widget looks. All of them show the same.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Face {
+    #[default]
+    Plain,
+    // One small picture, where what it shows is what moves.
+    Scene,
+}
+
+impl Face {
+    pub fn name(self) -> &'static str {
+        match self {
+            Face::Plain => "Plain",
+            Face::Scene => "Scene",
+        }
+    }
+}
+
+// The colours every theme has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Hue {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Blue,
+    Magenta,
+}
+
+impl Hue {
+    pub const ALL: [Hue; 6] = [Hue::Red, Hue::Orange, Hue::Yellow, Hue::Green, Hue::Blue, Hue::Magenta];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "SavedWidget")]
+pub struct Widget {
+    pub screen: Screen,
+    pub size: Size,
+    pub face: Face,
+    // One of the theme's that its paper leans to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hue: Option<Hue>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedWidget {
+    // As big as somebody pulled it. `Board::settle` finds the size.
+    Was(Screen),
+    Is {
+        screen: Screen,
+        size: Size,
+        #[serde(default)]
+        face: Face,
+        #[serde(default)]
+        hue: Option<Hue>,
+    },
+}
+
+impl From<SavedWidget> for Widget {
+    fn from(saved: SavedWidget) -> Widget {
+        match saved {
+            SavedWidget::Was(screen) => Widget::new(screen, Size::Big),
+            SavedWidget::Is { screen, size, face, hue } => Widget { screen, size, face, hue },
+        }
+    }
+}
+
+impl Widget {
+    pub fn new(screen: Screen, size: Size) -> Widget {
+        Widget { screen, size, face: Face::Plain, hue: None }
+    }
+
+    // With another look it can be that it doesn't come in this size.
+    pub fn looking(self, face: Face) -> Widget {
+        Widget { face, size: Size::nearest(self.screen.sizes(face), self.size.is()), ..self }
+    }
+
+    fn share(self) -> (f32, f32) {
+        let (w, h) = self.size.is();
+        (w / DRAWN_W, h / DRAWN_W)
+    }
+
+    // The size it comes in that is nearest to what it was pulled to.
+    pub fn pulled_to(self, spot: Spot, page: Page) -> Widget {
+        let by = DRAWN_W / page.unit();
+        Widget { size: Size::nearest(self.screen.sizes(self.face), (spot.w * by, spot.h * by)), ..self }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum What {
-    Widget(Screen),
+    Widget(Widget),
     // Only read, from before a picture could open something.
     Icon(Screen),
     Picture(Look),
@@ -296,6 +498,9 @@ pub struct Thing {
     pub id: u32,
     pub what: What,
     pub at: Place,
+    // What it was put together with has the same number, and is taken and opened as one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<u32>,
     // What a press on a picture does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opens: Option<Do>,
@@ -447,16 +652,12 @@ impl Thing {
         self.at = self.what.place(spot, page);
     }
 
-    pub fn keeps_shape(&self) -> bool {
-        !matches!(self.what, What::Widget(_))
-    }
-
     pub fn turns(&self) -> bool {
         matches!(self.what, What::Picture(_))
     }
 
     pub fn least(&self) -> (f32, f32) {
-        if self.keeps_shape() { (LEAST_OTHER, LEAST_OTHER) } else { LEAST_WIDGET }
+        (LEAST, LEAST)
     }
 
     // A new look, with the photo itself staying where and as big as it was.
@@ -482,7 +683,7 @@ pub fn refit(spot: Spot, was: &Look, now: &Look) -> Spot {
 impl What {
     pub fn spot(&self, at: Place, page: Page) -> Spot {
         let (w, h) = match self {
-            What::Widget(_) => (at.w * page.w, at.h * page.h),
+            What::Widget(_) => (at.w * page.unit(), at.h * page.unit()),
             What::Icon(_) => (at.w * page.unit(), at.w * page.unit()),
             What::Picture(look) => {
                 let (w, h) = look.size();
@@ -494,7 +695,7 @@ impl What {
 
     fn place(&self, spot: Spot, page: Page) -> Place {
         let (w, h) = match self {
-            What::Widget(_) => (spot.w / page.w, spot.h / page.h),
+            What::Widget(_) => (spot.w / page.unit(), spot.h / page.unit()),
             What::Icon(_) | What::Picture(_) => (spot.w / page.unit(), 0.0),
         };
         Place { x: spot.x / page.w, y: spot.y / page.h, w, h, turn: spot.turn }
@@ -503,14 +704,28 @@ impl What {
     // How big it is when it is first put on Home.
     fn first_size(&self) -> (f32, f32) {
         match self {
-            What::Widget(Screen::Weather) => (0.25, 0.31),
-            What::Widget(Screen::Moods) => (0.21, 0.27),
-            What::Widget(Screen::Habits | Screen::Calendar) => (0.24, 0.36),
-            What::Widget(_) => (0.2, 0.37),
+            What::Widget(widget) => widget.share(),
             What::Icon(_) => (0.066, 0.0),
             What::Picture(look) => (look.size().0 / DRAWN_W, 0.0),
         }
     }
+}
+
+// Something that is off, as it really is now, or as it was picked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Shows<T> {
+    #[default]
+    Off,
+    Live,
+    At(T),
+}
+
+// The hour and the weather over the wallpaper.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Outside {
+    pub hour: Shows<f32>,
+    pub weather: Shows<Falls>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -518,41 +733,140 @@ pub struct Board {
     // Drawn in this order, the last one on top.
     pub things: Vec<Thing>,
     pub wallpaper: Source,
+    // The user's own ones, the newest first.
+    #[serde(default)]
+    pub walls: Vec<Source>,
+    #[serde(default)]
+    pub outside: Outside,
+    // Whether one that moves stands still. Without a word on it, it does when Windows shows less movement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub still: Option<bool>,
     // How new pictures are dressed.
     #[serde(default)]
     pub comes_in: Style,
     // Where the user's own pictures were taken from, by the name of our copy.
     #[serde(default)]
     came_from: BTreeMap<String, String>,
-    made: u32,
+    pub made: u32,
 }
 
 impl Board {
     // Home as it is the first time.
     pub fn first() -> Board {
-        let mut board = Board { things: Vec::new(), wallpaper: Source::art("wall-dusk"), comes_in: Style::default(), came_from: BTreeMap::new(), made: 0 };
+        let mut board = Board {
+            things: Vec::new(),
+            wallpaper: Source::art("wall-dusk"),
+            walls: Vec::new(),
+            outside: Outside::default(),
+            still: None,
+            comes_in: Style::default(),
+            came_from: BTreeMap::new(),
+            made: 0,
+        };
         let art = |name: &str, shape| What::Picture(Look::new(Source::art(name), shape, Style::bare()));
         let lake = Look { below: "lake day, august".into(), ..Look::new(Source::art("art-lake"), 1.0, Style::default()) };
-        for (what, x, y, w, h, turn) in [
-            (What::Widget(Screen::Weather), 0.16, 0.215, 0.25, 0.31, 0.0),
-            (art("art-poster", 2.0 / 3.0), 0.3825, 0.26, 0.155, 0.0, -2.2),
-            (What::Widget(Screen::Notebook), 0.5775, 0.26, 0.185, 0.36, 0.0),
-            (What::Picture(lake), 0.785, 0.24, 0.17, 0.0, 3.5),
-            (art("art-sticker", 1.0), 0.286, 0.415, 0.073, 0.0, 8.0),
-            (What::Widget(Screen::Moods), 0.155, 0.565, 0.21, 0.27, 0.0),
-            (What::Widget(Screen::Habits), 0.4175, 0.7, 0.275, 0.36, 0.0),
-            (What::Widget(Screen::Calendar), 0.685, 0.68, 0.2, 0.38, 0.0),
-            (art("art-flowers", 8.0 / 15.0), 0.8825, 0.695, 0.141, 0.0, -2.5),
+        let widget = |screen, size| What::Widget(Widget::new(screen, size));
+        // The middle of each on the page they were drawn on, and how wide a picture is.
+        for (what, x, y, w, turn) in [
+            (widget(Screen::Weather, Size::Wide), 240.0, 115.0, 0.0, 0.0),
+            (art("art-poster", 2.0 / 3.0), 566.0, 184.0, 176.0, -2.2),
+            (widget(Screen::Notebook, Size::Big), 830.0, 164.0, 0.0, 0.0),
+            (What::Picture(lake), 1088.0, 160.0, 204.0, 3.5),
+            (widget(Screen::Moods, Size::Small), 132.0, 281.0, 0.0, 0.0),
+            (widget(Screen::Clock, Size::Small), 348.0, 281.0, 0.0, 0.0),
+            (widget(Screen::Habits, Size::Wide), 240.0, 447.0, 0.0, 0.0),
+            (widget(Screen::Calendar, Size::Big), 610.0, 478.0, 0.0, 0.0),
+            (art("art-sticker", 1.0), 862.0, 414.0, 104.0, 8.0),
+            (art("art-flowers", 8.0 / 15.0), 1074.0, 474.0, 172.0, -2.5),
         ] {
-            board.add(what, Place { x, y, w, h, turn });
+            let (w, h) = if let What::Widget(widget) = &what { widget.share() } else { (w / DRAWN_W, 0.0) };
+            board.add(what, Place { x: x / DRAWN_W, y: y / DRAWN_H, w, h, turn });
         }
         board
+    }
+
+    // A widget from before they came in sizes becomes the one it looks most like.
+    pub fn settle(&mut self) {
+        for thing in &mut self.things {
+            let What::Widget(widget) = &mut thing.what else { continue };
+            let ((w, h), (is_w, is_h)) = (widget.share(), (thing.at.w, thing.at.h));
+            if (w - is_w).abs() + (h - is_h).abs() > 0.001 {
+                widget.size = Size::nearest(widget.screen.sizes(widget.face), (is_w * DRAWN_W, is_h * DRAWN_H));
+                (thing.at.w, thing.at.h) = widget.share();
+            }
+        }
+    }
+
+    // It stays where its middle is, or where the corner across from the one that is pulled is.
+    pub fn set_widget(&mut self, id: u32, to: Widget, pulled: Option<(f32, f32)>, page: Page) {
+        let Some(thing) = self.thing_mut(id).filter(|thing| matches!(thing.what, What::Widget(_))) else { return };
+        let was = thing.spot(page);
+        thing.what = What::Widget(to);
+        (thing.at.w, thing.at.h) = to.share();
+        if let Some((x, y)) = pulled {
+            let now = thing.spot(page);
+            thing.at.x += x * (now.w - was.w) / 2.0 / page.w;
+            thing.at.y += y * (now.h - was.h) / 2.0 / page.h;
+        }
+    }
+
+    // ---- wallpapers ----
+
+    // The newest comes first, and one that was there already comes to the front.
+    pub fn add_wall(&mut self, wall: Source) {
+        self.walls.retain(|known| *known != wall);
+        self.walls.insert(0, wall.clone());
+        self.wallpaper = wall;
+    }
+
+    // What was on gives way to the one that comes after it, or to the first that comes with Bombers.
+    pub fn drop_wall(&mut self, wall: &Source, first: Source) {
+        let Some(nth) = self.walls.iter().position(|known| known == wall) else { return };
+        self.walls.remove(nth);
+        if self.wallpaper == *wall {
+            self.wallpaper = self.walls.get(nth.min(self.walls.len().saturating_sub(1))).cloned().unwrap_or(first);
+        }
+    }
+
+    // ---- several as one ----
+
+    // All it was put together with, and itself.
+    pub fn with(&self, id: u32) -> Vec<u32> {
+        match self.thing(id).and_then(|thing| thing.with) {
+            Some(with) => self.things.iter().filter(|thing| thing.with == Some(with)).map(|thing| thing.id).collect(),
+            None => vec![id],
+        }
+    }
+
+    // Whether they are all there is of one of those.
+    pub fn is_one(&self, ids: &[u32]) -> bool {
+        ids.len() > 1 && ids.first().is_some_and(|id| {
+            let all = self.with(*id);
+            all.len() == ids.len() && all.iter().all(|id| ids.contains(id))
+        })
+    }
+
+    pub fn put_together(&mut self, ids: &[u32]) {
+        self.made += 1;
+        let (with, opens) = (self.made, ids.iter().find_map(|id| self.thing(*id)?.opens.clone()));
+        for id in ids {
+            if let Some(thing) = self.thing_mut(*id) {
+                thing.with = Some(with);
+            }
+        }
+        self.set_opens(ids, opens);
+    }
+
+    pub fn take_apart(&mut self, ids: &[u32]) {
+        for thing in self.things.iter_mut().filter(|thing| ids.contains(&thing.id)) {
+            thing.with = None;
+        }
     }
 
     pub fn came_from(&self, source: &Source) -> Option<&Path> {
         match source {
             Source::File(name) => self.came_from.get(name).map(Path::new),
-            Source::Art(_) => None,
+            Source::Art(_) | Source::Words(_) => None,
         }
     }
 
@@ -565,7 +879,7 @@ impl Board {
 
     fn add(&mut self, what: What, at: Place) -> u32 {
         self.made += 1;
-        self.things.push(Thing { id: self.made, what, at, opens: None, page: None });
+        self.things.push(Thing { id: self.made, what, at, with: None, opens: None, page: None });
         self.made
     }
 
@@ -575,7 +889,7 @@ impl Board {
     }
 
     pub fn put_page(&mut self, page: String, at: (f32, f32), on: Page) -> u32 {
-        let id = self.put_new(What::Widget(Screen::Notebook), at, on);
+        let id = self.put_new(What::Widget(Widget::new(Screen::Notebook, Size::Big)), at, on);
         self.say_page(id, Some(page));
         id
     }
@@ -586,14 +900,25 @@ impl Board {
         }
     }
 
-    pub fn copy(&mut self, id: u32, page: Page) -> Option<u32> {
-        let Thing { what, mut at, opens, page: shows, .. } = self.thing(id)?.clone();
-        at.x += 18.0 / page.w;
-        at.y += 18.0 / page.h;
-        let id = self.add(what, at);
-        self.set_opens(id, opens);
-        self.say_page(id, shows);
-        Some(id)
+    // What was put together stays so, and has nothing to do with what it was copied from.
+    pub fn copy(&mut self, ids: &[u32], page: Page) -> Vec<u32> {
+        let mut groups: BTreeMap<u32, u32> = BTreeMap::new();
+        let all: Vec<Thing> = self.things.iter().filter(|thing| ids.contains(&thing.id)).cloned().collect();
+        let mut fresh = Vec::new();
+        for Thing { what, mut at, with, opens, page: shows, .. } in all {
+            at.x += 18.0 / page.w;
+            at.y += 18.0 / page.h;
+            let id = self.add(what, at);
+            let with = with.map(|with| *groups.entry(with).or_insert_with(|| {
+                self.made += 1;
+                self.made
+            }));
+            if let Some(thing) = self.thing_mut(id) {
+                (thing.with, thing.opens, thing.page) = (with, opens, shows);
+            }
+            fresh.push(id);
+        }
+        fresh
     }
 
     pub fn thing(&self, id: u32) -> Option<&Thing> {
@@ -604,15 +929,19 @@ impl Board {
         self.things.iter_mut().find(|thing| thing.id == id)
     }
 
-    pub fn set_opens(&mut self, id: u32, opens: Option<Do>) {
-        if let Some(thing) = self.thing_mut(id).filter(|thing| matches!(thing.what, What::Picture(_))) {
-            thing.opens = opens;
+    // A widget opens what it shows.
+    pub fn set_opens(&mut self, ids: &[u32], opens: Option<Do>) {
+        for thing in self.things.iter_mut().filter(|thing| ids.contains(&thing.id) && matches!(thing.what, What::Picture(_))) {
+            thing.opens = opens.clone();
         }
     }
 
-    // A page that was put here by itself doesn't count.
-    pub fn has(&self, what: &What) -> bool {
-        self.things.iter().any(|thing| thing.what == *what && thing.page.is_none())
+    // The widget of that part, the one on top. A page that was put here by itself doesn't count.
+    pub fn widget(&self, screen: Screen) -> Option<(u32, Widget)> {
+        self.things.iter().rev().filter(|thing| thing.page.is_none()).find_map(|thing| match thing.what {
+            What::Widget(widget) if widget.screen == screen => Some((thing.id, widget)),
+            _ => None,
+        })
     }
 
     // The one on top at that point.
@@ -648,13 +977,61 @@ mod tests {
         let mut board = Board::first();
         let of = |board: &Board, is_picture: bool| board.things.iter().find(|thing| matches!(thing.what, What::Picture(_)) == is_picture).unwrap().id;
         let (picture, widget) = (of(&board, true), of(&board, false));
-        board.set_opens(picture, Do::read("open weather"));
-        board.set_opens(widget, Do::read("open weather"));
+        board.set_opens(&[picture, widget], Do::read("open weather"));
         assert!(board.thing(widget).unwrap().opens.is_none());
-        let copy = board.copy(picture, PAGE).unwrap();
+        let copy = board.copy(&[picture], PAGE)[0];
         assert_eq!(board.thing(copy).unwrap().opens, Do::read("open weather"));
         let again: Board = serde_json::from_str(&serde_json::to_string(&board).unwrap()).unwrap();
         assert_eq!(again, board);
+    }
+
+    #[test]
+    fn several_things_are_one_until_they_are_taken_apart() {
+        let mut board = Board::first();
+        let pictures: Vec<u32> = board.things.iter().filter(|thing| matches!(thing.what, What::Picture(_))).map(|thing| thing.id).take(2).collect();
+        assert_eq!((board.with(pictures[0]), board.is_one(&pictures)), (vec![pictures[0]], false));
+        board.set_opens(&pictures[1..], Do::read("open money"));
+        board.put_together(&pictures);
+        // What one of them opened, all of it opens.
+        assert!(pictures.iter().all(|id| board.thing(*id).unwrap().opens == Do::read("open money")));
+        assert_eq!((board.with(pictures[1]), board.is_one(&pictures), board.is_one(&pictures[1..])), (pictures.clone(), true, false));
+        let copies = board.copy(&pictures, PAGE);
+        assert!(board.is_one(&copies) && board.is_one(&pictures));
+        board.take_apart(&pictures);
+        assert!(!board.is_one(&pictures) && board.is_one(&copies));
+    }
+
+    #[test]
+    fn a_widget_of_any_size_becomes_one_of_those_it_comes_in() {
+        assert_eq!([(300.0, 220.0), (200.0, 130.0), (500.0, 160.0)].map(|is| Size::nearest(&Size::ALL, is)), [Size::Big, Size::Small, Size::Wide]);
+        let old = r#"{ "things": [{ "id": 3, "what": { "Widget": "Weather" }, "at": { "x": 0.2, "y": 0.3, "w": 0.17, "h": 0.2, "turn": 0.0 } }],
+            "wallpaper": { "Art": "wall-sea" }, "made": 3 }"#;
+        let mut board: Board = serde_json::from_str(old).unwrap();
+        board.settle();
+        let (id, widget) = board.widget(Screen::Weather).unwrap();
+        assert_eq!((id, widget), (3, Widget::new(Screen::Weather, Size::Small)));
+        assert!(near((board.things[0].spot(PAGE).w, board.things[0].spot(PAGE).h), (192.0, 142.0)));
+        assert!(near((board.things[0].at.x, board.things[0].at.y), (0.2, 0.3)));
+        // Pulled by its lower right corner, the upper left one stays.
+        let was = board.things[0].spot(PAGE).point(-1.0, -1.0);
+        board.set_widget(3, Widget { size: Size::Wide, ..widget }, Some((1.0, 1.0)), PAGE);
+        assert!(near(board.things[0].spot(PAGE).point(-1.0, -1.0), was));
+        let mut again = board.clone();
+        again.settle();
+        assert_eq!(again, board);
+    }
+
+    #[test]
+    fn every_wallpaper_stays_until_it_is_taken_off() {
+        let (one, two, first) = (Source::File("1.png".into()), Source::File("2.gif".into()), Source::art("wall-dusk"));
+        let mut board = Board::first();
+        board.add_wall(one.clone());
+        board.add_wall(two.clone());
+        assert_eq!((&board.walls, &board.wallpaper), (&vec![two.clone(), one.clone()], &two));
+        board.drop_wall(&two, first.clone());
+        assert_eq!((board.walls.len(), &board.wallpaper), (1, &one));
+        board.drop_wall(&one, first.clone());
+        assert_eq!((board.walls.len(), &board.wallpaper), (0, &first));
     }
 
     #[test]
@@ -789,7 +1166,7 @@ mod tests {
         let mut board = Board::first();
         board.raise(&[1, 3], true);
         let order: Vec<_> = board.things.iter().map(|thing| thing.id).collect();
-        assert_eq!(order, [2, 4, 5, 6, 7, 8, 9, 1, 3]);
+        assert_eq!(order, [2, 4, 5, 6, 7, 8, 9, 10, 1, 3]);
         board.raise(&[9], false);
         assert_eq!(board.things[0].id, 9);
     }

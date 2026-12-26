@@ -213,7 +213,7 @@ fn bar(share: f32, high: f32, ink: Rgba) -> Div {
     div().w_full().flex_none().h(em(high)).rounded_full().bg(sheet().tint_on).child(div().h_full().w(relative(share.clamp(0.0, 1.0))).rounded_full().bg(ink))
 }
 
-fn name_of(timer: &Timer) -> String {
+pub(super) fn name_of(timer: &Timer) -> String {
     if timer.name.is_empty() { "Timer".into() } else { timer.name.clone() }
 }
 
@@ -755,7 +755,7 @@ fn narrow(all: &Clock, (w, h): (f32, f32), desk: &Desk, cx: &mut Context<Desk>) 
 // ---- on Home, and from the top bar ----
 
 // The time without its AM or PM, and that beside it.
-fn time_apart() -> (String, Option<&'static str>) {
+pub(super) fn time_apart() -> (String, Option<&'static str>) {
     let now = Zoned::now().time();
     let said = region().time(now);
     match said.split_once(' ') {
@@ -940,7 +940,14 @@ pub fn notices(wide: f32, desk: &Desk, cx: &mut Context<Desk>) -> Option<Div> {
                 Rings::Timer(_) => ("timer", Some("Again")),
                 Rings::Reminder => ("bell", Some("In 10 minutes")),
                 Rings::Focus => ("tomato", None),
+                Rings::Came => ("book", None),
             };
+            let is_long = rang.is == Rings::Came;
+            let (says, more) = match rang.name.split_once(": ") {
+                Some((says, more)) if is_long => (says.to_owned(), more.to_owned()),
+                _ => (rang.name.clone(), time_of(rang.at)),
+            };
+            let says = figure(says, if is_long { 1.0 } else { 1.15 }).line_height(relative(1.4));
             let keys = row()
                 .justify_end()
                 .gap(em(0.4))
@@ -955,8 +962,9 @@ pub fn notices(wide: f32, desk: &Desk, cx: &mut Context<Desk>) -> Option<Div> {
                     .child(
                         row()
                             .gap(em(0.7))
+                            .when(is_long, |row| row.items_start())
                             .child(icon(sign, 1.3, colours.mark))
-                            .child(column().flex_1().min_w_0().child(one_line(figure(rang.name.clone(), 1.15).line_height(relative(1.4)))).child(words(time_of(rang.at), 0.9).text_color(colours.soft))),
+                            .child(column().flex_1().min_w_0().child(if is_long { says } else { one_line(says) }).child(words(more, 0.9).text_color(colours.soft))),
                     )
                     .when(can, |card| card.child(keys)),
             )

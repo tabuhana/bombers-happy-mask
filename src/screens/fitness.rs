@@ -21,7 +21,7 @@ const LEFT: f32 = 21.0;
 const RIGHT: f32 = 19.5;
 
 // A whole one, with its thousands apart.
-fn whole(is: f64) -> String {
+pub(super) fn whole(is: f64) -> String {
     let digits = (is.abs().round() as u64).to_string();
     let mut said = String::new();
     for (nth, digit) in digits.chars().enumerate() {
@@ -300,15 +300,15 @@ fn under_line() -> Div {
 
 // ---- food ----
 
-fn eaten_on(food: &Food, day: Date) -> Amounts {
+pub(super) fn eaten_on(food: &Food, day: Date) -> Amounts {
     food.days.iter().find(|one| one.day == day).map_or(Amounts::default(), |one| one.amounts)
 }
 
-fn goal_of(food: &Food) -> Option<Amounts> {
+pub(super) fn goal_of(food: &Food) -> Option<Amounts> {
     food.goal.as_ref().map(|goal| goal.is.amounts).filter(|goal| goal.calories > 0.0)
 }
 
-fn three(is: &Amounts) -> [(&'static str, f64, Rgba); 3] {
+pub(super) fn three(is: &Amounts) -> [(&'static str, f64, Rgba); 3] {
     let colours = sheet();
     [("Protein", is.protein, colours.blue), ("Carbs", is.carbs, colours.yellow), ("Fat", is.fat, colours.orange)]
 }

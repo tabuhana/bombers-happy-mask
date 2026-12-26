@@ -9,12 +9,14 @@ pub mod money;
 mod monitor;
 pub mod moods;
 mod music;
+pub mod scenes;
 pub mod weather;
 
 use serde::{Deserialize, Serialize};
 
 use gpui::{AnyElement, App, ClickEvent, Context, SharedString, Window, rgb, rgba};
 
+use crate::board::{Face, Size};
 use crate::desk::Desk;
 use crate::theme::Sheet;
 
@@ -37,7 +39,7 @@ pub enum Screen {
 }
 
 // What a press does. Whatever it lies on may take presses too, and doesn't get this one.
-fn listens<F: Fn(&mut Desk, &mut Context<Desk>) + 'static>(cx: &Context<Desk>, does: F) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<F> {
+pub fn listens<F: Fn(&mut Desk, &mut Context<Desk>) + 'static>(cx: &Context<Desk>, does: F) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<F> {
     let desk = cx.weak_entity();
     move |_, _, cx| {
         cx.stop_propagation();
@@ -67,6 +69,22 @@ impl Screen {
     // The rest are only opened.
     pub fn has_widget(self) -> bool {
         self != Screen::Terminal
+    }
+
+    // The looks its widget comes in, and the sizes of each.
+    pub fn faces(self) -> &'static [Face] {
+        match self {
+            Screen::Moods | Screen::Terminal | Screen::Monitor => &[Face::Plain],
+            _ => &[Face::Plain, Face::Scene],
+        }
+    }
+
+    pub fn sizes(self, face: Face) -> &'static [Size] {
+        match (face, self) {
+            (Face::Scene, Screen::Money | Screen::Fitness) => &[Size::Small, Size::Wide],
+            (Face::Scene, Screen::Notebook) => &[Size::Small, Size::Big],
+            _ => &Size::ALL,
+        }
     }
 
     // What Bombers knows it by. It is also what is locked.

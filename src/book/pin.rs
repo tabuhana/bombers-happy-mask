@@ -23,6 +23,11 @@ const LINES: usize = 40;
 
 type Pressed = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+// The words of one line.
+pub fn line(shelf: &Shelf, words: &str, letters: Letters, is_done: bool) -> impl IntoElement + use<> {
+    say_words(shelf, words, letters, is_done).0
+}
+
 // `ticks` is told a block, and what it says from then on.
 pub fn face(page: &Page, shelf: &Shelf, (h, above): (f32, f32), ticks: impl Fn(String, String) -> Pressed) -> AnyElement {
     let colours = sheet();

@@ -3,7 +3,7 @@
 
 use bombers_shared::Song;
 use bombers_shared::Colour;
-use bombers_shared::parts::{Aim, Event, Every, Feel, Felt, Habit, Mood, Note, Order as At, Piece, Reminder, Spot, Todo, Write};
+use bombers_shared::parts::{Aim, Event, Every, Feel, Felt, Habit, Mood, NOTEBOOK, Note, Notice, Order as At, Piece, Reminder, Spot, Todo, Write};
 use bombers_shared::see::{
     Day, Disk, Graphics, Hour, Monitor, Moon, Music, Now, Outline, OutlineOf, Processor, Program, Repeat, Room, See, Seen, Sky, Songs, Stations, Town, Track, Weather, WeatherMap,
 };
@@ -19,7 +19,7 @@ use crate::desk::calendar::{Types, View};
 use crate::desk::moods::{self, today};
 use crate::kit::HUES;
 
-const HABITS: [&str; 4] = ["Read a few pages", "Water", "Go outside", "Sweets"];
+pub(super) const HABITS: [&str; 4] = ["Read a few pages", "Water", "Go outside", "Sweets"];
 
 pub(super) fn new(is: Piece) -> Write {
     Write::New(is)
@@ -31,7 +31,7 @@ fn event(name: &str, day: Date, times: Option<(i8, i8)>) -> Event {
 }
 
 // Something on most days, always the same.
-fn notebook() -> Vec<Vec<Write>> {
+pub(super) fn notebook() -> Vec<Vec<Write>> {
     let now = today();
     let events = [
         Event { place: Some("Room 4".into()), ..event("Design review", now, Some((9, 10))) },
@@ -55,7 +55,7 @@ fn notebook() -> Vec<Vec<Write>> {
     vec![first, habits]
 }
 
-fn page(name: &str) -> Write {
+pub(super) fn page(name: &str) -> Write {
     Write::Note(Note::NewPage { at: Spot { page: None, order: At::Last }, name: name.into() })
 }
 
@@ -365,6 +365,16 @@ impl Check<'_> {
         self.wait(900).await;
         self.until("the weather is there", 4000, Desk::has_forecast).await?;
         self.picture("s0-home")?;
+        // As it is told on the first start.
+        let came = "Came over from the old Bombers: notes (12), days written down (9), moods (7), sets (5), people (3), to-dos (3), routines (2), timer lengths (2), \
+            workouts (1), habits (1), events (1), drawings (1). Your notes as they were are in before-old-bombers.db, beside them. Delete it once all is well";
+        let notice = Notice { section: NOTEBOOK.into(), text: came.into(), at: Timestamp::now() };
+        self.ask(|desk, cx| desk.hear_notice(notice, cx))?;
+        self.wait(13_000).await;
+        self.now("what came over from the old Bombers stays until it is put away", |desk| desk.notices().len() == 1)?;
+        self.picture("s0-came-over")?;
+        self.ask(|desk, cx| desk.notices().first().map(|one| one.nth).into_iter().for_each(|nth| desk.done_with(nth, cx)))?;
+        self.until("and then it goes", 2000, |desk| desk.notices().is_empty()).await?;
         for screen in [Screen::Weather, Screen::Music, Screen::Monitor] {
             self.just(screen).await?;
             self.wait(2200).await;
@@ -375,7 +385,8 @@ impl Check<'_> {
             self.ask(|desk, cx| desk.open(screen, None, cx))?;
             self.wait(900).await;
         }
-        self.picture("s2-beside-each-other")
+        self.picture("s2-beside-each-other")?;
+        self.records().await
     }
 }
 

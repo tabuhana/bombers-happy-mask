@@ -38,14 +38,16 @@ impl Follows {
         self.since.set(Some(Instant::now()));
     }
 
-    // Lies under what opened. A little of the way each frame, until all of it is there or its top is.
+    // Lies under what opened. A little of the way each frame, until all of it is there or its top is. What was open above it may have
+    // closed, so it can be too high as well.
     pub fn sees(&self) -> impl IntoElement + use<> {
         let Follows { column, since } = self.clone();
         let look = move |at: Bounds<Pixels>, window: &mut gpui::Window, _: &mut App| {
             let Some(from) = since.get() else { return };
             let (room, air) = (column.bounds(), px(12.0));
-            let under = (at.bottom() + air - room.bottom()).min(at.top() - air - room.top());
-            let is_there = under <= px(0.5) || at.left() < room.left() || at.right() > room.right();
+            let too_high = at.top() - air - room.top();
+            let under = (at.bottom() + air - room.bottom()).max(px(0.0)).min(too_high);
+            let is_there = under.abs() <= px(0.5) || (under < px(0.0) && column.offset().y >= px(0.0)) || at.left() < room.left() || at.right() > room.right();
             if is_there || from.elapsed() > FOLLOWS {
                 // What was just opened isn't laid out as tall as it gets in its first frame.
                 if from.elapsed() > FOLLOWS / 4 {
@@ -53,7 +55,9 @@ impl Follows {
                 }
             } else {
                 let is = column.offset();
-                column.set_offset(point(is.x, is.y - (under * 0.22).max(px(1.0)).min(under)));
+                let step = (under.abs() * 0.22).max(px(1.0)).min(under.abs());
+                let to = if under < px(0.0) { (is.y + step).min(px(0.0)) } else { is.y - step };
+                column.set_offset(point(is.x, to));
             }
             window.request_animation_frame();
         };

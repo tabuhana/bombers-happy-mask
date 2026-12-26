@@ -19,7 +19,7 @@ use jiff::civil::time;
 const BUDGETS: [(&str, i64, Option<usize>); 6] =
     [("Groceries", 45_000, Some(3)), ("Eating out", 12_000, Some(1)), ("Transport", 15_000, Some(4)), ("Gifts", 25_000, Some(5)), ("Fun", 12_000, Some(2)), ("Home", 10_000, None)];
 
-fn bank_book() -> Vec<Write> {
+pub(super) fn bank_book() -> Vec<Write> {
     let now = today();
     let text = |text: &str| Some(text.to_owned());
     let account = |name: &str, began| new(Piece::Account(Account { name: name.into(), began }));
@@ -58,7 +58,7 @@ fn amounts(calories: f64, protein: f64, carbs: f64, fat: f64) -> Amounts {
     Amounts { calories, protein, carbs, fat }
 }
 
-fn food() -> Vec<Write> {
+pub(super) fn food() -> Vec<Write> {
     let now = today();
     let kinds = [
         ("Porridge oats", "40 g", amounts(150.0, 5.0, 27.0, 3.0)),

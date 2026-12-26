@@ -1,10 +1,12 @@
 // `happy-mask.exe --check` tries the swap by itself, `--check-panes` the panes, `--check-home` Home, `--check-looks` the two looks, `--check-themes` the themes, `--check-glass` glass, `--check-town` Home in 3D,
 // `--check-parts` the built-in parts, `--check-shown` the weather, the music and this PC, `--check-games` the games menu, `--check-desk` the games desk and the consoles,
-// `--check-walls` the wallpapers, `--check-apps` the apps menu, `--check-added` what Link added, `--check-lock` the lock, `--check-terminal` the terminal, `--check-brain` Bombers' brain, `--check-alone` doing without it, and then the window closes.
+// `--check-flat` the 2D Home as somebody's own, `--check-scenes` the widgets that are a small living scene, `--check-walls` the wallpapers, `--check-apps` the apps menu, `--check-added` what Link added, `--check-lock` the lock, `--check-terminal` the terminal, `--check-brain` Bombers' brain, `--check-alone` doing without it, and then the window closes.
 // The real mouse and keys are left alone.
 
 mod daily;
+mod flat;
 mod parts;
+mod scenes;
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -20,7 +22,7 @@ use gpui::{App, AsyncWindowContext, Entity, Keystroke, ScrollDelta, ScrollEvent,
 
 use crate::art::{Comes, Goes};
 use crate::brain;
-use crate::board::{Cut, Look, Print, Side, Source, Spot, Style, What};
+use crate::board::{Board, Cut, Look, Print, Side, Source, Spot, Style, What};
 use crate::desk::{Desk, Falls, KeySpot, LockSpot, RIM, SoundSpot};
 use crate::desk::town::{Behind, Part};
 #[cfg(feature = "pictures")]
@@ -87,6 +89,16 @@ pub fn begin() -> anyhow::Result<()> {
     for old in std::fs::read_dir(&saves)?.flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with("bombers-")) {
         let _ = std::fs::remove_dir_all(old.path());
     }
+    if asked() == "--check-flat" {
+        let _ = std::fs::remove_dir_all(saves.join("pictures"));
+    }
+    // Whatever that check left, the look it would come back to is one that nobody gets by itself.
+    let kept = saves.join("bombers.json");
+    if asked() == "--check-alone" && kept.exists() {
+        let mut said: serde_json::Value = serde_json::from_slice(&std::fs::read(&kept)?)?;
+        said["chosen"]["values"]["theme"] = "everforest".into();
+        std::fs::write(&kept, serde_json::to_vec(&said)?)?;
+    }
     // The user's own pictures: one that can be a wallpaper, and one that is cut out.
     if asked() == "--check-walls" {
         let own = saves.join("pictures");
@@ -96,6 +108,10 @@ pub fn begin() -> anyhow::Result<()> {
         image::RgbaImage::from_fn(1200, 800, colours).save(own.join("whole.png"))?;
         let round = |x: u32, y: u32| image::Rgba([230, 120, 90, if x.abs_diff(150).pow(2) + y.abs_diff(150).pow(2) < 150 * 150 { 255 } else { 0 }]);
         image::RgbaImage::from_fn(300, 300, round).save(own.join("cut-out.png"))?;
+        // From before every added wallpaper had its place on a list.
+        let mut before = serde_json::to_value(Board::first())?;
+        before.as_object_mut().context("a Home is an object")?.retain(|name, _| name != "walls" && name != "outside");
+        std::fs::write(saves.join("home.json"), serde_json::to_vec(&before)?)?;
     }
     if asked() == "--check-added" {
         lay_out_apps(&crate::added::own_folder()?.join("apps"))?;
@@ -153,6 +169,8 @@ pub fn run(desk: Entity<Desk>, window: &mut Window, cx: &mut App) {
                 "--check-looks" => check.looks().await,
                 "--check-themes" => check.themes().await,
                 "--check-glass" => check.glass().await,
+                "--check-flat" => check.flat().await,
+                "--check-scenes" => check.scenes().await,
                 "--check-town" => check.town().await,
                 "--check-terminal" => check.terminals().await,
                 "--check-keys" => check.windows_keys().await,
@@ -279,6 +297,9 @@ impl Check<'_> {
                 break;
             }
             self.wait(10).await;
+        }
+        if play::was_disturbed(key) {
+            eprintln!("[check] somebody typed on this PC just now, so {key:?} was another key");
         }
         play::let_up(key);
         self.wait(60).await;
@@ -1057,7 +1078,7 @@ impl Check<'_> {
         self.press("alt-b").await?;
         self.picture("y1-coming")?;
         self.until("alt-b brings the wallpapers, with the one in use in the middle", 4000, |desk| desk.walls_are_out() && is_on(desk, "Dusk")).await?;
-        self.now("the user's own is one of them, but not one that is cut out", |desk| desk.picked_wall().2 == 6)?;
+        self.now("the user's own is one of them, but not one that is cut out", |desk| desk.picked_wall().2 == 7)?;
         self.picture("y2-walls")?;
         self.press("right").await?;
         self.until("the arrow goes to the next, which is tried on", 3000, |desk| desk.walls_are_out() && is_on(desk, "Sea") && !desk.wears_its_own()).await?;
@@ -1438,7 +1459,7 @@ impl Check<'_> {
         self.picture("t0-as-it-came")?;
         self.ask(|desk, cx| desk.arrange_home(true, cx))?;
         self.wait(300).await;
-        self.click(Desk::in_window((41.0, 41.0 + 58.0 * 3.0))).await;
+        self.click(Desk::in_window((41.0, 41.0 + 58.0 * 6.0))).await;
         self.wait(500).await;
         self.picture("t1-the-rail")?;
 
@@ -1528,7 +1549,7 @@ impl Check<'_> {
         eprintln!("[check] the window draws in {solid:.2} ms solid, {glass:.2} ms glass, {acrylic:.2} ms acrylic");
 
         self.ask(|desk, cx| desk.arrange_home(true, cx))?;
-        self.ask(|desk, cx| desk.show_shelf(3, cx))?;
+        self.ask(|desk, cx| desk.show_shelf(6, cx))?;
         self.wait(500).await;
         self.picture("g3-acrylic-page")?;
         for (nth, along, name) in [(7, 0.0, "frost"), (6, 1.0, "glass")] {
@@ -1759,7 +1780,7 @@ impl Check<'_> {
         } else {
             self.tell(&format!("without the brain, ever, it looks as it came: {theme}"), theme == "happy-mask" && themes == 1);
         }
-        self.ask(|desk, cx| desk.show_shelf(3, cx))?;
+        self.ask(|desk, cx| desk.show_shelf(6, cx))?;
         self.wait(900).await;
         self.ask(|desk, cx| desk.choose_theme(None, Some("nord"), cx))?;
         self.wait(300).await;
@@ -2077,12 +2098,12 @@ impl Check<'_> {
         self.ask(|desk, _| (desk.frames(), std::mem::take(&mut desk.town.paces)))?;
         self.wait(11_000).await;
         self.until("while it waits to go back it rests", 2500, |desk| desk.town.rests).await?;
-        // The clock on the wall wakes it for a moment every minute, and that isn't it.
+        // The clock on the wall and the light wake it for a moment every minute, and that isn't it.
         let mut goes = false;
-        for _ in 0..60 {
+        for _ in 0..50 {
             self.wait(100).await;
             if self.ask(|desk, _| !desk.town.rests)? {
-                self.wait(500).await;
+                self.wait(1800).await;
                 goes = self.ask(|desk, _| !desk.town.rests)?;
                 if goes {
                     break;
@@ -2090,7 +2111,7 @@ impl Check<'_> {
             }
         }
         self.tell("left alone for fifteen seconds it goes back", goes);
-        self.wait(1300).await;
+        self.wait(800).await;
         self.now("slowly", |desk| !desk.town.rests)?;
         self.both("u1-going-back").await?;
         self.turn_a_bit().await;
@@ -2600,12 +2621,13 @@ impl Check<'_> {
         self.until("it is drawn again", 1500, Desk::is_drawn).await?;
         self.picture("h2-bigger-and-turned")?;
 
-        let (.., weather) = self.thing(|what| *what == What::Widget(Screen::Weather))?;
+        let is_weather = |what: &What| matches!(what, What::Widget(widget) if widget.screen == Screen::Weather);
+        let (.., weather) = self.thing(is_weather)?;
         self.click(Desk::in_window((weather.x, weather.y))).await;
         let from = weather.point(1.0, 1.0);
-        self.drag_on_home(from, (from.0 + 30.0, from.1 - 40.0)).await;
-        let (.., now) = self.thing(|what| *what == What::Widget(Screen::Weather))?;
-        self.tell("a widget can be any shape", near((now.w, now.h), (weather.w + 30.0, weather.h - 40.0), 1.0));
+        self.drag_on_home(from, (from.0 + 12.0, from.1 - 9.0)).await;
+        let (.., now) = self.thing(is_weather)?;
+        self.tell("a widget only has its own sizes", near((now.w, now.h), (weather.w, weather.h), 1.0));
 
         for wide in [240, 800] {
             let (drawn, turned) = self.ask(|desk, _| desk.time_a_picture(wide))??;
@@ -2806,11 +2828,11 @@ impl Check<'_> {
         let below = look(what).map(|look| look.below);
         self.tell(&format!("a turned one is written on too: {below:?}"), below.as_deref() == Some("lake day, july"));
 
-        for (nth, name) in ["h6-shelf-widgets", "h7-shelf-pictures", "h8-shelf-wallpaper"].into_iter().enumerate() {
+        for (nth, name) in ["h6-shelf-widgets", "h7-shelf-pictures", "h7b-shelf-words", "h8-shelf-wallpaper"].into_iter().enumerate() {
             self.click(Desk::in_window((41.0, 41.0 + 58.0 * nth as f32))).await;
             self.picture(name)?;
         }
-        self.click(Desk::in_window((41.0, 41.0 + 58.0 * 2.0))).await;
+        self.click(Desk::in_window((41.0, 41.0 + 58.0 * 3.0))).await;
         self.now("the rail's keys open the shelf, and close it", |desk| !desk.shelf_is_out())?;
         self.picture("h8b-the-rail")?;
         self.ask(|desk, cx| desk.take_wallpaper("wall-sea", cx))?;
@@ -2821,7 +2843,7 @@ impl Check<'_> {
         self.picture("h8c-carried-off-the-shelf")?;
         self.release(Desk::in_window((930.0, 420.0))).await;
         self.now("the shelf is back after that", Desk::shelf_is_out)?;
-        let carried = self.ask(|desk, _| desk.things())?.pop().filter(|(_, what, _)| *what == What::Widget(Screen::ALL[0]));
+        let carried = self.ask(|desk, _| desk.things())?.pop().filter(|(_, what, _)| matches!(what, What::Widget(widget) if widget.screen == Screen::ALL[0]));
         self.tell("a widget is carried off the shelf", carried.is_some_and(|(.., at)| near((at.x, at.y), (930.0, 420.0), 9.0)));
         self.picture("h9-new-wallpaper-and-widget")?;
 
@@ -2845,7 +2867,7 @@ impl Check<'_> {
         self.picture("h11-undone")?;
 
         for screen in Screen::ALL {
-            let Ok((.., at)) = self.thing(|what| *what == What::Widget(screen)) else { continue };
+            let Ok((.., at)) = self.thing(|what| matches!(what, What::Widget(widget) if widget.screen == screen)) else { continue };
             self.click(Desk::in_window((at.x, at.y + at.h * 0.4))).await;
             self.drag_on_home(at.point(1.0, 1.0), at.point(-1.0, -1.0)).await;
         }
@@ -2858,7 +2880,7 @@ impl Check<'_> {
         self.wait(400).await;
         let is_poster = |what: &What| matches!(what, What::Picture(look) if look.source == Source::art("art-poster"));
         let (poster, ..) = self.thing(is_poster)?;
-        self.ask(|desk, cx| desk.make_it_open(poster, Do::read("open notebook"), cx))?;
+        self.ask(|desk, cx| desk.make_it_open(&[poster], Do::read("open notebook"), cx))?;
         self.wait(100).await;
         for (screen, name) in [(Screen::Notebook, "h12-notebook"), (Screen::Calendar, "h13-both")] {
             // A press on a picture opens what it is set to.

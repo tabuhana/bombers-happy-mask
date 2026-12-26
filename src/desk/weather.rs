@@ -115,6 +115,12 @@ impl Desk {
         Some(within).filter(|within| !within.is_empty())
     }
 
+    // The moon stands on its head there. Nobody knows before the map was seen.
+    pub fn is_in_the_south(&self) -> bool {
+        let town = self.rain.map.as_ref().and_then(|map| map.borrow().town().cloned());
+        town.is_some_and(|town| town.north < 0.0 && self.forecast().is_some_and(|weather| weather.place == town.name))
+    }
+
     // Before each frame.
     pub(super) fn keep_rain(&mut self) {
         let is_seen = self.view == View::Panes && self.stage != Stage::Game && !self.is_all_hidden() && self.panes.iter().any(|pane| pane.closed.is_none() && pane.screen == Some(Screen::Weather));

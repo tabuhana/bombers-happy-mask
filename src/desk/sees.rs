@@ -105,7 +105,12 @@ impl Desk {
         let mut screens = BTreeSet::new();
         match self.view {
             _ if is_hidden => {}
-            View::Home if !self.in_3d() => screens.extend(self.home.widgets()),
+            View::Home if !self.in_3d() => {
+                screens.extend(self.home.widgets());
+                if self.shelf_has_widgets() {
+                    screens.extend(Screen::ALL.into_iter().filter(|screen| screen.has_widget()));
+                }
+            }
             View::Home => {}
             View::Panes => screens.extend(self.panes.iter().filter(|pane| pane.closed.is_none()).filter_map(|pane| pane.screen)),
         }
@@ -114,7 +119,7 @@ impl Desk {
         }
         let is_live = self.view == View::Home && self.in_3d() && self.town.stands.weather.is_none() && !is_hidden;
         let mut sees = Vec::new();
-        if screens.contains(&Screen::Weather) || is_live {
+        if screens.contains(&Screen::Weather) || is_live || self.flat_wants_weather() {
             sees.push(See::Weather);
         }
         if screens.contains(&Screen::Monitor) {
@@ -140,6 +145,10 @@ impl Desk {
         sees.push(See::Clock);
         self.clock.is_open = self.view == View::Panes && screens.contains(&Screen::Clock);
         self.clock.is_shown = !is_hidden && (screens.contains(&Screen::Clock) || self.flap_is() == Some(Screen::Clock));
+        // The apps menu finds pages by their names.
+        if self.apps.out.on && self.shows_screen(Screen::Notebook) {
+            sees.push(See::Pages);
+        }
         // The same can be on the screen twice.
         sees.sort();
         sees.dedup();
@@ -179,6 +188,23 @@ impl Desk {
                 (falls, much, blowing(weather.now.wind).max(blows))
             }
             (None, None) => (Falls::Clear, 1.0, blows),
+        }
+    }
+
+    // What the forecast says falls right now, how much of it, and how hard it blows.
+    pub(super) fn falls_now(&self) -> (Falls, f32, f32) {
+        self.forecast().map_or((Falls::Clear, 0.0, 0.0), |weather| {
+            let (falls, much) = falling(weather.now.sky);
+            (falls, much, blowing(weather.now.wind))
+        })
+    }
+
+    // How grey the sky is when nothing falls from it.
+    pub(super) fn cloudy_now(&self) -> f32 {
+        match self.forecast().map(|weather| weather.now.sky) {
+            Some(Sky::Fog) => 0.26,
+            Some(Sky::Cloudy) => 0.16,
+            _ => 0.0,
         }
     }
 

@@ -974,7 +974,7 @@ pub fn face(desk: &Desk, (w, h): (f32, f32), cx: &mut Context<Desk>) -> AnyEleme
     let colours = sheet();
     let Some(money) = desk.money_now() else { return div().into_any_element() };
     let (unit, coin) = (f32::from(em(1.0)), desk.coin());
-    let face = column().size_full().px(em(0.85)).pb(em(0.7)).text_color(colours.ink);
+    let face = column().size_full().px(em(0.85)).pt(em(0.25)).pb(em(0.7)).text_color(colours.ink);
     let Some(left) = money.left else {
         return face
             .items_start()
@@ -990,7 +990,7 @@ pub fn face(desk: &Desk, (w, h): (f32, f32), cx: &mut Context<Desk>) -> AnyEleme
         .child(strong("Left this month", 0.86).text_color(colours.soft))
         .child(figure(said, size).when(left < 0, |left| left.text_color(colours.red)))
         .child(stack(&money.budgets, 0.45).mt(em(0.4)));
-    let room = h / unit - 5.0;
+    let room = h / unit - 5.25;
     if room < 5.2 {
         return face.child(div().flex_1()).child(words(big_first(&days_to_go()), 0.86).text_color(colours.soft)).into_any_element();
     }

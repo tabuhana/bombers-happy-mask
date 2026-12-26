@@ -155,7 +155,7 @@ mod tests {
         let (mut all, mut made) = (base.to_vec(), Vec::new());
         let own = |made: &Vec<Option<String>>, id: &str| id.strip_prefix('#').map_or(id.to_owned(), |nth| made[nth.parse::<usize>().unwrap()].clone().unwrap());
         for write in writes {
-            let mut put = |all: &mut Vec<Block>, block: Block, order: &Order, made: &Vec<Option<String>>| {
+            let put = |all: &mut Vec<Block>, block: Block, order: &Order, made: &Vec<Option<String>>| {
                 let at = match order {
                     Order::First => 0,
                     Order::After(id) => all.iter().position(|one| one.id == own(made, id)).unwrap() + 1,

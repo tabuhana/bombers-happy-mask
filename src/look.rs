@@ -319,7 +319,7 @@ pictures!(
     "dock-lift-bar", "dock-lift-ends", "dock-lift", "dock-purse-clasp", "dock-purse-coin", "dock-purse-note", "dock-purse", "dock-sky-cloud",
     "dock-sky-drops", "dock-sky-sun", "lock", "trees", "box",
     "minus", "grip", "page", "chevron", "down", "graph", "link", "pen", "brush", "marker", "line", "boxpen", "oval", "fill", "eraser", "tag", "table",
-    "lies-left", "lies-middle", "lies-right", "list", "todo", "heading", "callout", "smileadd", "wallet", "dumbbell", "more", "sidebar", "rail", "feather", "jar", "journal", "sliders", "flame", "bell", "bell-off", "bowl", "scale", "trophy", "card", "coins", "piggy", "car", "house", "sunrise", "sunset", "feels", "layers",
+    "lies-left", "lies-middle", "lies-right", "list", "todo", "heading", "callout", "smileadd", "wallet", "dumbbell", "more", "sidebar", "rail", "feather", "jar", "journal", "sliders", "flame", "bell", "bell-off", "bowl", "scale", "trophy", "card", "coins", "piggy", "car", "house", "sunrise", "sunset", "feels", "layers", "together", "apart",
     "arrowup", "arrowdown", "swap", "target", "back-one", "receipt", "bank", "globe", "timer", "stop", "tomato", "skip",
 );
 

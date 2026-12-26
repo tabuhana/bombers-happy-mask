@@ -2,7 +2,10 @@
 
 pub mod calendar;
 pub mod choose;
+pub mod clock;
+pub mod fitness;
 pub mod habits;
+pub mod money;
 mod monitor;
 pub mod moods;
 mod music;
@@ -10,7 +13,7 @@ pub mod weather;
 
 use serde::{Deserialize, Serialize};
 
-use gpui::{AnyElement, Context, rgb, rgba};
+use gpui::{AnyElement, App, ClickEvent, Context, SharedString, Window, rgb, rgba};
 
 use crate::desk::Desk;
 use crate::theme::Sheet;
@@ -31,6 +34,19 @@ pub enum Screen {
     Music,
     Terminal,
     Monitor,
+}
+
+// What a press does. Whatever it lies on may take presses too, and doesn't get this one.
+fn listens<F: Fn(&mut Desk, &mut Context<Desk>) + 'static>(cx: &Context<Desk>, does: F) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<F> {
+    let desk = cx.weak_entity();
+    move |_, _, cx| {
+        cx.stop_propagation();
+        let _ = desk.update(cx, |desk, cx| does(desk, cx));
+    }
+}
+
+fn id_of(what: &str, id: &str) -> SharedString {
+    format!("{what} {id}").into()
 }
 
 impl Screen {
@@ -181,7 +197,9 @@ impl Screen {
                 ink: rgb(0xF3F7FC),
                 soft: rgb(0xC9D8EA),
                 edge: rgba(0xD6E4F538),
+                card: rgb(0x1A2F54),
                 tint: rgba(0x05122859),
+                tint_on: rgb(0x46709E),
                 blue: rgb(0x8EC5F2),
                 yellow: rgb(0xF6C677),
                 ..note
@@ -195,10 +213,13 @@ impl Screen {
             Screen::Calendar => Some(calendar::face(desk, room, cx)),
             Screen::Habits => Some(habits::face(desk, room, cx)),
             Screen::Moods => Some(moods::face(desk, room, cx)),
-            Screen::Weather => Some(weather::face(desk, room.1)),
+            Screen::Clock => Some(clock::face(desk, room, cx)),
+            Screen::Money => Some(money::face(desk, room, cx)),
+            Screen::Fitness => Some(fitness::face(desk, room, cx)),
+            Screen::Weather => Some(weather::face(desk, room, cx)),
             Screen::Monitor => Some(monitor::face(desk, room.1)),
             Screen::Music => Some(music::face(desk, room.1, cx)),
-            Screen::Clock | Screen::Money | Screen::Fitness | Screen::Notebook | Screen::Terminal => None,
+            Screen::Notebook | Screen::Terminal => None,
         }
     }
 
@@ -208,10 +229,13 @@ impl Screen {
             Screen::Calendar => Some(calendar::full(pane, (w, h), desk, cx)),
             Screen::Habits => Some(habits::full(pane, (w, h), desk, cx)),
             Screen::Moods => Some(moods::full((w, h), desk, cx)),
-            Screen::Weather => Some(weather::full(pane, w, h, desk, cx)),
+            Screen::Clock => Some(clock::full((w, h), desk, cx)),
+            Screen::Money => Some(money::full((w, h), desk, cx)),
+            Screen::Fitness => Some(fitness::full((w, h), desk, cx)),
+            Screen::Weather => Some(weather::full((w, h), desk, cx)),
             Screen::Monitor => Some(monitor::full(w, h, desk)),
             Screen::Music => Some(music::full(w, h, desk, cx)),
-            Screen::Clock | Screen::Money | Screen::Fitness | Screen::Notebook | Screen::Terminal => None,
+            Screen::Notebook | Screen::Terminal => None,
         }
     }
 }

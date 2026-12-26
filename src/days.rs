@@ -84,6 +84,7 @@ pub struct Year {
 
 impl Year {
     // The year up to that day, as the heat map has it.
+    #[cfg(test)]
     pub fn up_to(day: Date) -> Year {
         Year::of(after(months_after(day, -12), 1), day)
     }

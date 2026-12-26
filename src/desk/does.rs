@@ -32,8 +32,7 @@ impl Desk {
                 return cx.notify();
             }
             Said::Notice(notice) => {
-                self.say(notice.text);
-                return cx.notify();
+                return self.hear_notice(notice, cx);
             }
             Said::Do(n, what) => return self.answer(n, &what, cx),
             Said::Mixed => {

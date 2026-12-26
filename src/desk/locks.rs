@@ -803,7 +803,7 @@ impl Desk {
         let air = (self.space.1 * 0.08).min(64.0);
         let time = column()
             .items_center()
-            .child(words(clock(), 5.4).font_family(display()).line_height(gpui::relative(1.05)))
+            .child(words(time_is(), 5.4).font_family(display()).line_height(gpui::relative(1.05)))
             .child(words(day(), 1.15));
         let letters = canvas(|_, _, _| (), move |bounds, _, window, cx| saver::draw_letters(&art, None, at, &worn, bounds, window, cx)).size_full();
         let window_keys = row()

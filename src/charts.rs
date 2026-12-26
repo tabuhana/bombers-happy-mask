@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use gpui::{Bounds, PathBuilder, Pixels, Rgba, Styled, Window, canvas, fill, point, px, size};
+use gpui::{Bounds, PathBuilder, Pixels, Point, Rgba, Styled, Window, canvas, fill, point, px, size};
 use jiff::civil::Date;
 
 use crate::days::Year;
@@ -110,7 +110,16 @@ pub fn reaches(values: impl IntoIterator<Item = f64>, from_nothing: bool) -> (f6
 }
 
 // Values over time. Where there is none the line goes on to the next one.
-pub fn line(values: Vec<Option<f64>>, (least, most): (f64, f64), colour: Rgba, wide: f32, comes: f32) -> Drawn {
+pub fn line(values: Vec<Option<f64>>, reach: (f64, f64), colour: Rgba, wide: f32, comes: f32) -> Drawn {
+    line_over(values, reach, colour, (wide, 0.28), comes)
+}
+
+// The same with nothing under it.
+pub fn thread(values: Vec<Option<f64>>, reach: (f64, f64), colour: Rgba, wide: f32) -> Drawn {
+    line_over(values, reach, colour, (wide, 0.0), 1.0)
+}
+
+fn line_over(values: Vec<Option<f64>>, (least, most): (f64, f64), colour: Rgba, (wide, fills): (f32, f32), comes: f32) -> Drawn {
     drawn(move |bounds, window| {
         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
         let last = values.len().saturating_sub(1).max(1) as f32;
@@ -140,10 +149,10 @@ pub fn line(values: Vec<Option<f64>>, (least, most): (f64, f64), colour: Rgba, w
         along(&mut under);
         under.line_to(at((end.0, h)));
         under.close();
-        if let Ok(under) = under.build() {
+        if let Some(under) = under.build().ok().filter(|_| fills > 0.0) {
             let fades = gpui::linear_gradient(
                 180.0,
-                gpui::linear_color_stop(faint(colour, 0.28), 0.0),
+                gpui::linear_color_stop(faint(colour, fills), 0.0),
                 gpui::linear_color_stop(faint(colour, 0.0), 1.0),
             );
             window.paint_path(under, fades);
@@ -154,6 +163,23 @@ pub fn line(values: Vec<Option<f64>>, (least, most): (f64, f64), colour: Rgba, w
         if let Ok(line) = line.build() {
             window.paint_path(line, colour);
         }
+    })
+    .size_full()
+}
+
+// The dots on such a line: one for each value, or only the ring at its end.
+pub fn spots(values: Vec<Option<f64>>, (least, most): (f64, f64), colour: Rgba, under: Rgba, has_all: bool) -> Drawn {
+    drawn(move |bounds, window| {
+        let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let last = values.len().saturating_sub(1).max(1) as f32;
+        let at = |nth: usize, value: f64| bounds.origin + point(px(nth as f32 / last * w), px(h - ((value - least) / (most - least)) as f32 * h));
+        let mut spots: Vec<_> = values.iter().enumerate().filter_map(|(nth, value)| Some(at(nth, (*value)?))).collect();
+        let Some(end) = spots.pop() else { return };
+        for spot in spots.into_iter().filter(|_| has_all) {
+            window.paint_quad(fill(Bounds::centered_at(spot, size(px(5.0), px(5.0))), colour).corner_radii(px(2.5)));
+        }
+        let ring = fill(Bounds::centered_at(end, size(px(9.0), px(9.0))), under);
+        window.paint_quad(ring.corner_radii(px(4.5)).border_widths(px(2.0)).border_color(colour));
     })
     .size_full()
 }
@@ -170,54 +196,152 @@ fn bends(before: Spot, one: Spot, two: Spot, after: Spot) -> (Spot, Spot) {
     ((one.0 + third, one.1 + leaves * third), (two.0 - third, two.1 - comes * third))
 }
 
-// One for each value, from 0 to 1, each in a colour of its own.
-pub fn bars(values: Vec<(f32, Rgba)>, share_of_gap: f32, round: f32, comes: f32) -> Drawn {
+// How much of all of it, going round from the top. More than all of it is a whole ring.
+pub fn ring(share: f32, thick: f32, colour: Rgba, rest: Rgba) -> Drawn {
     drawn(move |bounds, window| {
-        let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        let many = values.len().max(1) as f32;
-        let step = w / many;
-        let wide = (step * (1.0 - share_of_gap)).max(1.0);
-        for (nth, (value, colour)) in values.iter().enumerate() {
-            let here = ease(comes * 1.5 - 0.5 * nth as f32 / many);
-            let tall = value.clamp(0.0, 1.0) * h * here;
-            // The least there is can still be seen.
-            let tall = if *value > 0.0 { tall.max(2.0) } else { continue };
-            let at = bounds.origin + point(px(nth as f32 * step + (step - wide) / 2.0), px(h - tall));
-            window.paint_quad(fill(Bounds::new(at, size(px(wide), px(tall))), *colour).corner_radii(px(round.min(wide / 2.0).min(tall / 2.0))));
+        let across = f32::from(bounds.size.width.min(bounds.size.height));
+        paint_ring(window, bounds.center(), (across - thick) / 2.0, share, thick, colour, rest);
+    })
+    .size_full()
+}
+
+fn on_circle(middle: Point<Pixels>, round: f32, turn: f32) -> Point<Pixels> {
+    let way = turn * std::f32::consts::TAU;
+    middle + point(px(way.sin() * round), px(-way.cos() * round))
+}
+
+// `round` is to the middle of how thick it is.
+fn paint_ring(window: &mut Window, middle: Point<Pixels>, round: f32, share: f32, thick: f32, colour: Rgba, rest: Rgba) {
+    let across = round * 2.0 + thick;
+    let all = Bounds::centered_at(middle, size(px(across), px(across)));
+    window.paint_quad(fill(all, gpui::transparent_black()).corner_radii(px(across / 2.0)).border_widths(px(thick)).border_color(rest));
+    let share = share.clamp(0.0, 1.0);
+    if share <= 0.0 {
+        return;
+    }
+    let at = |turn: f32| on_circle(middle, round, turn);
+    let mut arc = PathBuilder::stroke(px(thick));
+    arc.move_to(at(0.0));
+    // Never the whole way in one go: it would end where it begins, and be nothing.
+    let half = share / 2.0;
+    for turn in [half, share] {
+        arc.arc_to(point(px(round), px(round)), px(0.0), false, true, at(turn));
+    }
+    if let Ok(arc) = arc.build() {
+        window.paint_path(arc, colour);
+    }
+    // Its ends are round.
+    for turn in [0.0, share] {
+        window.paint_quad(fill(Bounds::centered_at(at(turn), size(px(thick), px(thick))), colour).corner_radii(px(thick / 2.0)));
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct DialInks {
+    pub arc: Rgba,
+    pub rest: Rgba,
+    // Every fifth minute, and those between.
+    pub fifth: Rgba,
+    pub minute: Rgba,
+    // What it lies on.
+    pub under: Rgba,
+}
+
+// What is left, going round from the top, with a mark for each minute there is and a knob at its end. `thick` is of 200, as it was drawn.
+pub fn dial(share: f32, minutes: Option<u32>, thick: f32, inks: DialInks) -> Drawn {
+    drawn(move |bounds, window| {
+        let one = f32::from(bounds.size.width.min(bounds.size.height)) / 200.0;
+        let (middle, round, thick) = (bounds.center(), 86.0 * one, thick * one);
+        // More of them would run into each other.
+        let step = if minutes.is_some_and(|minutes| minutes > 60) { 5 } else { 1 };
+        let marks = |is_fifth: bool, from: f32, wide: f32, ink: Rgba, window: &mut Window| {
+            let minutes = minutes.unwrap_or(0);
+            let mut lines = PathBuilder::stroke(px((wide * one).max(1.0)));
+            let mut any = false;
+            for minute in (0..minutes).step_by(step).filter(|minute| (minute % 5 == 0) == is_fifth) {
+                let turn = minute as f32 / minutes as f32;
+                lines.move_to(on_circle(middle, from * one, turn));
+                lines.line_to(on_circle(middle, 100.5 * one, turn));
+                any = true;
+            }
+            if let Some(lines) = any.then(|| lines.build().ok()).flatten() {
+                window.paint_path(lines, ink);
+            }
+        };
+        marks(false, 96.5, 1.1, inks.minute, window);
+        marks(true, 95.0, 1.6, inks.fifth, window);
+        paint_ring(window, middle, round, share, thick, inks.arc, inks.rest);
+        if share > 0.0 && share < 1.0 {
+            let across = thick * 2.4;
+            let knob = Bounds::centered_at(on_circle(middle, round, share), size(px(across), px(across)));
+            window.paint_quad(fill(knob, inks.under).corner_radii(px(across / 2.0)).border_widths(px(thick * 0.5)).border_color(inks.arc));
         }
     })
     .size_full()
 }
 
-// How much of all of it, going round from the top. More than all of it is a whole ring.
-pub fn ring(share: f32, thick: f32, colour: Rgba, rest: Rgba) -> Drawn {
+// The way of the sun over a day, from its rise at the left to its set at the right. Without a share it isn't up.
+pub fn daylight(share: Option<f32>, sun: Rgba, rest: Rgba, ground: Rgba) -> Drawn {
+    const DOTS: usize = 27;
     drawn(move |bounds, window| {
-        let across = f32::from(bounds.size.width.min(bounds.size.height));
-        let (middle, round) = (bounds.center(), (across - thick) / 2.0);
-        let all = Bounds::centered_at(middle, size(px(across), px(across)));
-        window.paint_quad(fill(all, gpui::transparent_black()).corner_radii(px(across / 2.0)).border_widths(px(thick)).border_color(rest));
-        let share = share.clamp(0.0, 1.0);
-        if share <= 0.0 {
-            return;
-        }
-        let at = |turn: f32| {
-            let way = turn * std::f32::consts::TAU;
-            middle + point(px(way.sin() * round), px(-way.cos() * round))
+        let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let round = (h - 9.0).min(w / 2.0 - 9.0).max(1.0);
+        let foot = bounds.origin + point(px(w / 2.0), px(h - 2.0));
+        let at = |share: f32| {
+            let way = std::f32::consts::PI * (1.0 - share);
+            foot + point(px(way.cos() * round), px(-way.sin() * round))
         };
-        let mut arc = PathBuilder::stroke(px(thick));
-        arc.move_to(at(0.0));
-        // Never the whole way in one go: it would end where it begins, and be nothing.
-        let half = share / 2.0;
-        for turn in [half, share] {
-            arc.arc_to(point(px(round), px(round)), px(0.0), false, true, at(turn));
+        let up = share.map(|share| share.clamp(0.0, 1.0));
+        for nth in 0..=DOTS {
+            let share = nth as f32 / DOTS as f32;
+            if up.is_none_or(|up| share > up) {
+                window.paint_quad(fill(Bounds::centered_at(at(share), size(px(2.0), px(2.0))), rest).corner_radii(px(1.0)));
+            }
         }
-        if let Ok(arc) = arc.build() {
-            window.paint_path(arc, colour);
+        window.paint_quad(fill(Bounds::new(bounds.origin + point(px(0.0), px(h - 2.0)), size(px(w), px(1.0))), ground));
+        let Some(up) = up else { return };
+        if up > 0.0 {
+            let mut gone = PathBuilder::stroke(px(2.0));
+            gone.move_to(at(0.0));
+            for share in [up / 2.0, up] {
+                gone.arc_to(point(px(round), px(round)), px(0.0), false, true, at(share));
+            }
+            if let Ok(gone) = gone.build() {
+                window.paint_path(gone, sun);
+            }
         }
-        // Its ends are round.
-        for turn in [0.0, share] {
-            window.paint_quad(fill(Bounds::centered_at(at(turn), size(px(thick), px(thick))), colour).corner_radii(px(thick / 2.0)));
+        window.paint_quad(fill(Bounds::centered_at(at(up), size(px(10.0), px(10.0))), sun).corner_radii(px(5.0)));
+    })
+    .size_full()
+}
+
+// A clock with hands, of 40 as it was drawn.
+pub fn face(minutes: u32, under: Rgba, ink: Rgba, edge: Rgba, dot: Rgba) -> Drawn {
+    drawn(move |bounds, window| {
+        let one = f32::from(bounds.size.width.min(bounds.size.height)) / 40.0;
+        let middle = bounds.center();
+        let round = |window: &mut Window, at: Point<Pixels>, across: f32, colour: Rgba| {
+            window.paint_quad(fill(Bounds::centered_at(at, size(px(across), px(across))), colour).corner_radii(px(across / 2.0)));
+        };
+        let all = Bounds::centered_at(middle, size(px(38.8 * one), px(38.8 * one)));
+        window.paint_quad(fill(all, under).corner_radii(px(19.4 * one)).border_widths(px(0.8 * one)).border_color(edge));
+        for hour in 0..12 {
+            let is_quarter = hour % 3 == 0;
+            let (across, shows) = if is_quarter { (2.2, 0.8) } else { (1.4, 0.45) };
+            round(window, on_circle(middle, 15.5 * one, hour as f32 / 12.0), across * one, faint(ink, shows));
         }
+        let hands = [((minutes % 720) as f32 / 720.0, 9.0, 2.4), ((minutes % 60) as f32 / 60.0, 13.5, 1.5)];
+        for (turn, long, wide) in hands {
+            let end = on_circle(middle, long * one, turn);
+            let mut hand = PathBuilder::stroke(px(wide * one));
+            hand.move_to(middle);
+            hand.line_to(end);
+            if let Ok(hand) = hand.build() {
+                window.paint_path(hand, ink);
+            }
+            round(window, end, wide * one, ink);
+        }
+        round(window, middle, 3.6 * one, dot);
     })
     .size_full()
 }

@@ -5,10 +5,11 @@ use bombers_shared::Song;
 use bombers_shared::Colour;
 use bombers_shared::parts::{Aim, Event, Every, Feel, Felt, Habit, Mood, Note, Order as At, Piece, Reminder, Spot, Todo, Write};
 use bombers_shared::see::{
-    Day, Disk, Graphics, Hour, Monitor, Music, Now, Outline, OutlineOf, Processor, Program, Repeat, Room, See, Seen, Sky, Songs, Stations, Town, Track, Weather, WeatherMap,
+    Day, Disk, Graphics, Hour, Monitor, Moon, Music, Now, Outline, OutlineOf, Processor, Program, Repeat, Room, See, Seen, Sky, Songs, Stations, Town, Track, Weather, WeatherMap,
 };
 use jiff::Timestamp;
 use jiff::civil::{Date, time};
+use jiff::tz::TimeZone;
 
 use super::*;
 use crate::days;
@@ -20,7 +21,7 @@ use crate::kit::HUES;
 
 const HABITS: [&str; 4] = ["Read a few pages", "Water", "Go outside", "Sweets"];
 
-fn new(is: Piece) -> Write {
+pub(super) fn new(is: Piece) -> Write {
     Write::New(is)
 }
 
@@ -70,14 +71,14 @@ const LINES: [&str; 8] = [
 ];
 
 impl Check<'_> {
-    async fn write(&mut self, all: Vec<Write>) -> anyhow::Result<Vec<String>> {
+    pub(super) async fn write(&mut self, all: Vec<Write>) -> anyhow::Result<Vec<String>> {
         let (tell, mut heard) = unbounded();
         self.ask(|desk, cx| desk.write_then(all, move |_, ids, _| drop(tell.unbounded_send(ids)), cx))?;
         let ids = heard.next().await.flatten().context("it couldn't be written")?;
         Ok(ids.into_iter().flatten().collect())
     }
 
-    async fn types(&mut self, words: &str) -> anyhow::Result<()> {
+    pub(super) async fn types(&mut self, words: &str) -> anyhow::Result<()> {
         for letter in words.chars() {
             let key = Keystroke { modifiers: gpui::Modifiers::default(), key: letter.to_lowercase().to_string(), key_char: Some(letter.to_string()) };
             self.cx.update(|window, cx| window.dispatch_keystroke(key, cx))?;
@@ -86,7 +87,7 @@ impl Check<'_> {
         Ok(())
     }
 
-    async fn just(&mut self, screen: Screen) -> anyhow::Result<()> {
+    pub(super) async fn just(&mut self, screen: Screen) -> anyhow::Result<()> {
         for (pane, ..) in self.ask(|desk, _| desk.panes())? {
             self.ask(|desk, cx| desk.close(pane, cx))?;
         }
@@ -105,6 +106,7 @@ impl Check<'_> {
             self.just(screen).await?;
             self.picture(&format!("e0-empty-{}", screen.id()))?;
         }
+        self.daily_empty().await?;
 
         let mut ids = Vec::new();
         for all in notebook() {
@@ -239,13 +241,15 @@ impl Check<'_> {
         self.wait(1200).await;
         self.picture("f6-two")?;
 
+        self.daily().await?;
+
         // From the top bar.
         for (pane, ..) in self.ask(|desk, _| desk.panes())? {
             self.ask(|desk, cx| desk.close(pane, cx))?;
         }
         self.wait(700).await;
         self.picture("f7-home")?;
-        for screen in [Screen::Habits, Screen::Moods, Screen::Calendar] {
+        for screen in [Screen::Habits, Screen::Money, Screen::Moods, Screen::Calendar, Screen::Clock] {
             let chip = self.ask(|desk, _| desk.chip_spot(screen))?.with_context(|| format!("{} isn't in the bar", screen.name()))?;
             self.click(chip).await;
             self.now(&format!("{} in the bar opens its panel", screen.name()), |desk| desk.flap_is() == Some(screen) && desk.panes().is_empty())?;
@@ -261,7 +265,9 @@ impl Check<'_> {
         self.picture("f9-it-grows")?;
         self.until("enter makes it the whole part", 1500, |desk| desk.flap_is().is_none() && desk.panes().iter().map(|(_, screen, _)| *screen).eq([Some(Screen::Calendar)])).await?;
         self.wait(700).await;
-        self.picture("g0-grown")
+        self.picture("g0-grown")?;
+        // With a reminder still to come Bombers would stay after the window has gone.
+        self.elsewhere("quit").await.map(drop)
     }
 
     // With the mouse and the keys, as anybody would.
@@ -364,11 +370,51 @@ impl Check<'_> {
             self.wait(2200).await;
             self.picture(&format!("s1-{}", screen.id()))?;
         }
+        self.weather().await?;
         for screen in [Screen::Weather, Screen::Music] {
             self.ask(|desk, cx| desk.open(screen, None, cx))?;
             self.wait(900).await;
         }
         self.picture("s2-beside-each-other")
+    }
+}
+
+impl Check<'_> {
+    async fn weather(&mut self) -> anyhow::Result<()> {
+        self.just(Screen::Weather).await?;
+        self.until("the rain is there", 4000, |desk| desk.rain.has_hours()).await?;
+        self.keys("right right right")?;
+        let at = self.ask(|desk, _| desk.rain.at())?;
+        self.tell("an arrow goes on by an hour", (2.9..=4.1).contains(&at));
+        self.keys("space")?;
+        self.wait(900).await;
+        let (plays, on) = self.ask(|desk, _| (desk.rain.is_playing(), desk.rain.at()))?;
+        self.tell("space plays the day", plays && on > at + 0.5);
+        self.keys("space")?;
+        self.now("and stops it", |desk| !desk.rain.is_playing())?;
+        let line = self.ask(|desk, _| desk.rain.spot.get())?;
+        let on_line = |along: f32| (line.x + line.w * along, line.y + line.h * 0.3);
+        self.click(on_line(0.3)).await;
+        self.drag(on_line(0.3), on_line(0.75)).await;
+        self.release(on_line(0.75)).await;
+        self.now("the mouse pulls it to any hour", |desk| (desk.rain.along() - 0.75).abs() < 0.02)?;
+        self.picture("s3-later-rain")?;
+        self.ask(|desk, cx| desk.find_town(cx))?;
+        self.wait(200).await;
+        self.types("Winder").await?;
+        self.until("towns are found as they are typed", 3000, |desk| desk.found_towns().is_some_and(|towns| towns.is_ok_and(|towns| towns.len() == 2))).await?;
+        self.wait(300).await;
+        self.picture("s4-finding-a-town")?;
+        self.keys("escape")?;
+        self.now("escape puts them away", |desk| !desk.is_choosing_town())?;
+        let chip = self.ask(|desk, _| desk.chip_spot(Screen::Weather))?.context("the weather isn't in the bar")?;
+        self.click(chip).await;
+        self.wait(700).await;
+        self.now("the weather in the bar opens its panel", |desk| desk.flap_is() == Some(Screen::Weather))?;
+        self.picture("s5-panel")?;
+        self.keys("escape")?;
+        self.wait(500).await;
+        Ok(())
     }
 }
 
@@ -388,7 +434,7 @@ fn weather(town: &Town) -> Weather {
         let warmth = 9.0 + 5.0 * ((f64::from(hour) - 9.0) / 24.0 * std::f64::consts::TAU).sin();
         let sky = skies[(nth / 4) as usize % skies.len()];
         let wet = if matches!(sky, Sky::Rain | Sky::Drizzle | Sky::Storm) { 80.0 - (nth % 4) as f64 * 9.0 } else { 5.0 };
-        Some(Hour { day: at.date(), time: at.time().with().minute(0).second(0).subsec_nanosecond(0).build().ok()?, sky, is_day: (7..20).contains(&hour), degrees: warmth, wet })
+        Some(Hour { day: at.date(), time: at.time().with().minute(0).second(0).subsec_nanosecond(0).build().ok()?, sky, is_day: (7..20).contains(&hour), degrees: warmth, wet, rain: wet / 60.0, wind: 23.0, wind_from: 240.0 })
     });
     let days = (0..10_i64).map(|nth| Day {
         day: days::after(today(), nth),
@@ -399,11 +445,14 @@ fn weather(town: &Town) -> Weather {
         wind: 12.0 + nth as f64 * 2.0,
         sunrise: Some(time(7, 48, 0, 0)),
         sunset: Some(time(16, 21, 0, 0)),
+        moon: Moon { phase: (0.52 + nth as f64 / 29.5) % 1.0, rise: Some(time(16, 40, 0, 0)), set: Some(time(8, 5, 0, 0)) },
     });
     Weather {
         place: town.name.clone(),
+        zone: TimeZone::system().iana_name().unwrap_or("UTC").into(),
         at: Timestamp::now(),
         now: Now { sky: Sky::Rain, is_day: true, degrees: 11.4, feels: 8.9, humidity: 81.0, wind: 23.0, wind_from: 240.0 },
+        today: hours.clone().take(24).collect(),
         hours: hours.collect(),
         days: days.collect(),
     }
@@ -417,7 +466,7 @@ fn map(town: &Town) -> WeatherMap {
         (0..across * across)
             .map(|nth| {
                 let far = ((nth % across) as f32 - middle.0).hypot((nth / across) as f32 - middle.1);
-                (6.0 - far).max(0.0)
+                6.0 * (-(far / 3.2).powi(2)).exp()
             })
             .collect()
     });
@@ -452,6 +501,7 @@ pub(super) fn made_up() -> anyhow::Result<String> {
     let all = [
         (See::Weather, Seen::Weather(weather(&town))),
         (See::WeatherMap, Seen::WeatherMap(map(&town))),
+        (See::Towns { words: "Winder".into() }, Seen::Towns(vec![town.clone(), Town { name: "Windermere".into(), within: "Cumbria, England, United Kingdom".into(), north: 54.4, east: -2.9 }])),
         (See::Music, Seen::Music(music)),
         (See::Songs, Seen::Songs(Songs { list: songs.clone() })),
         (See::Stations, Seen::Stations(Stations { found: stations.clone(), kept: stations })),

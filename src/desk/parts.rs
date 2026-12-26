@@ -9,7 +9,7 @@ use gpui::KeyDownEvent;
 
 use super::*;
 
-const NOT_HERE: &str = "Bombers isn’t on, so this can’t be kept";
+pub(super) const NOT_HERE: &str = "Bombers isn’t on, so this can’t be kept";
 
 // The ids are in the order of what was written, with none for a change that made nothing. Without any it couldn't be written.
 type Then = Box<dyn FnOnce(&mut Desk, Option<Vec<Option<String>>>, &mut Context<Desk>)>;
@@ -91,6 +91,10 @@ impl Desk {
                 Screen::Moods => self.moods_see(is_whole),
                 Screen::Habits => self.habits_see(is_whole),
                 Screen::Calendar => self.calendar_see(is_whole, cx),
+                Screen::Clock => self.clock_see(is_whole, cx),
+                Screen::Money => self.money_see(is_whole, cx),
+                Screen::Fitness => self.fitness_see(is_whole),
+                Screen::Weather => self.weather_sees(is_whole),
                 _ => Vec::new(),
             });
         }
@@ -110,6 +114,10 @@ impl Desk {
             Some((Screen::Moods, is_small)) => self.press_in_moods(press, is_small, cx),
             Some((Screen::Habits, _)) => self.press_in_habits(press, cx),
             Some((Screen::Calendar, false)) => self.press_in_calendar(press, cx),
+            Some((Screen::Clock, is_small)) => self.press_in_clock(press, is_small, cx),
+            Some((Screen::Money, false)) => self.press_in_money(press, cx),
+            Some((Screen::Fitness, false)) => self.press_in_fitness(press, cx),
+            Some((Screen::Weather, false)) => self.press_in_weather(press, cx),
             _ => false,
         }
     }
@@ -120,6 +128,9 @@ impl Desk {
             (Screen::Moods, _) => self.moods_want(cx),
             (Screen::Habits, _) => self.habits_want(cx),
             (Screen::Calendar, false) => self.calendar_wants(cx),
+            (Screen::Clock, false) => self.clock_wants(cx),
+            (Screen::Money, false) => self.money_wants(cx),
+            (Screen::Fitness, false) => self.fitness_wants(cx),
             _ => None,
         }
     }
@@ -130,6 +141,9 @@ impl Desk {
             Screen::Moods => self.let_go_in_moods(cx),
             Screen::Habits => self.let_go_in_habits(cx),
             Screen::Calendar if !is_small => self.let_go_in_calendar(cx),
+            Screen::Clock if !is_small => self.let_go_in_clock(cx),
+            Screen::Money if !is_small => self.let_go_in_money(cx),
+            Screen::Fitness if !is_small => self.let_go_in_fitness(cx),
             _ => false,
         };
         if !let_go && is_small {
@@ -140,7 +154,7 @@ impl Desk {
 
     // The last thing that was written anywhere in the parts goes back.
     pub(super) fn step_in_parts(&mut self, again: bool, cx: &mut Context<Self>) -> bool {
-        let is_part = matches!(self.part_in_use(), Some((Screen::Moods | Screen::Habits | Screen::Calendar, _)));
+        let is_part = matches!(self.part_in_use(), Some((Screen::Moods | Screen::Habits | Screen::Calendar | Screen::Clock | Screen::Money | Screen::Fitness, _)));
         if is_part {
             self.take_back(again);
             cx.notify();

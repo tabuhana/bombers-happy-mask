@@ -5,9 +5,10 @@ use std::collections::HashMap;
 use bombers_shared::Colour;
 use bombers_shared::parts::{HabitDay, HabitDays, Habits};
 use gpui::prelude::*;
-use gpui::{AnyElement, App, ClickEvent, Context, Div, FontWeight, MouseDownEvent, MouseMoveEvent, Rgba, ScrollEvent, Stateful, Window, div, px, relative};
+use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, MouseDownEvent, MouseMoveEvent, Rgba, ScrollEvent, Stateful, div, px, relative};
 use jiff::civil::{Date, date};
 
+use super::listens;
 use crate::charts::{self, Heat, Squares};
 use crate::days::{self, Year};
 use crate::desk::Desk;
@@ -27,17 +28,6 @@ const BIGGEST: f32 = 16.0;
 // The names of the days beside the squares, and of the months over them.
 const NAMES: f32 = 2.05;
 const MONTHS: f32 = 1.25;
-
-fn listens(cx: &Context<Desk>, does: impl Fn(&mut Desk, &mut Context<Desk>) + 'static) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-    cx.listener(move |desk, _: &ClickEvent, _, cx| {
-        cx.stop_propagation();
-        does(desk, cx);
-    })
-}
-
-fn big(text: impl Into<gpui::SharedString>, size: f32) -> Div {
-    strong(text, size).font_family(display())
-}
 
 fn hue_is(habit: &HabitDays) -> Rgba {
     hue(habit.habit.is.colour, &habit.habit.is.name)

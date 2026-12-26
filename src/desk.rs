@@ -4,6 +4,7 @@ mod added;
 mod apps;
 mod books;
 pub mod calendar;
+pub mod clock;
 mod cards;
 mod consoles;
 mod dock;
@@ -16,6 +17,8 @@ pub mod habits;
 mod home;
 mod keys;
 mod locks;
+pub mod fitness;
+pub mod money;
 pub mod moods;
 mod parts;
 mod picker;
@@ -28,6 +31,7 @@ mod table;
 pub mod town;
 mod volume;
 mod walls;
+pub mod weather;
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -62,6 +66,10 @@ use added::Added;
 use apps::Apps;
 use books::Books;
 use calendar::DatePage;
+use clock::ClockPage;
+use weather::RainPage;
+use fitness::FitnessPage;
+use money::MoneyPage;
 use consoles::{Consoles, Runner};
 use dock::{Dock, Held};
 use dress::Dress;
@@ -186,6 +194,8 @@ enum Hand {
     Dock(Held),
     // A line or a band of the music player.
     Music(Slide),
+    // The hour that is on the rain map.
+    Rain,
 }
 
 struct Pane {
@@ -239,8 +249,12 @@ pub struct Desk {
     pub moods: MoodPage,
     pub habits: HabitPage,
     pub calendar: DatePage,
+    pub clock: ClockPage,
+    pub money: MoneyPage,
+    pub fitness: FitnessPage,
     flap: Flap,
     pub towns: Towns,
+    pub rain: RainPage,
     watched: Vec<Watched>,
     pub player: Player,
     pub focus: FocusHandle,
@@ -371,8 +385,12 @@ impl Desk {
             moods: MoodPage::new(cx),
             habits: HabitPage::new(cx),
             calendar: DatePage::new(cx),
+            clock: ClockPage::new(cx),
+            money: MoneyPage::new(cx),
+            fitness: FitnessPage::new(cx),
             flap: Flap::new(),
             towns: Towns::new(cx),
+            rain: RainPage::new(),
             watched: Vec::new(),
             player: Player::new(cx),
             focus: cx.focus_handle(),
@@ -608,10 +626,13 @@ impl Desk {
         if let Some(Hand::Music(slide)) = self.hand {
             return self.drag_slide(slide, to, cx);
         }
+        if matches!(self.hand, Some(Hand::Rain)) {
+            return self.drag_rain(to, cx);
+        }
         let (all, gap) = (self.whole(), self.gap());
         let Some(tree) = &mut self.tree else { return };
         match &mut self.hand {
-            None | Some(Hand::Board(_) | Hand::Town | Hand::Volume(_) | Hand::Dock(_) | Hand::Music(_)) => return,
+            None | Some(Hand::Board(_) | Hand::Town | Hand::Volume(_) | Hand::Dock(_) | Hand::Music(_) | Hand::Rain) => return,
             Some(Hand::Line { after, off }) => {
                 let Some(line) = tree.place(all, gap).1.into_iter().find(|line| line.after == *after) else { return };
                 let along = if line.along == Along::Row { to.0 } else { to.1 };
@@ -698,6 +719,9 @@ impl Desk {
         if matches!(hand, Hand::Town) {
             let does = if lands { play::Mouse::Release } else { play::Mouse::Move };
             play::order(Order::TownMouse(does, at.0, at.1));
+            return cx.notify();
+        }
+        if matches!(hand, Hand::Rain) {
             return cx.notify();
         }
         if matches!(hand, Hand::Music(_)) {
@@ -1439,6 +1463,8 @@ impl Desk {
             || self.flap.out.is_moving()
             || self.moods.is_moving()
             || self.habits.is_moving()
+            || self.clock.is_moving()
+            || self.rain.is_playing()
             || self.player.small.is_moving()
             || self.keys.out.is_moving()
             || self.locks.is_moving()
@@ -1480,6 +1506,8 @@ impl Render for Desk {
         self.keep_saver();
         self.keep_locks(cx);
         self.keep_seen(cx);
+        self.keep_clock(cx);
+        self.keep_rain();
         self.keep_books(window, cx);
         self.jars.begin(window);
         self.keep_added(window.scale_factor());
@@ -1576,7 +1604,7 @@ impl Render for Desk {
             )
             .child(self.plate(inner))
             // Over a game too.
-            .children([self.draw_locked_games(cx), self.draw_volume(cx), self.draw_flap(cx), self.draw_apps(cx), self.draw_keys(cx), self.draw_locks(cx), self.draw_picker(cx), self.draw_walls(cx), self.draw_over_dock(cx)].into_iter().flatten().map(|panel| {
+            .children([self.draw_locked_games(cx), self.draw_volume(cx), self.draw_flap(cx), self.draw_apps(cx), self.draw_keys(cx), self.draw_locks(cx), self.draw_picker(cx), self.draw_walls(cx), self.draw_over_dock(cx), self.draw_notices(cx)].into_iter().flatten().map(|panel| {
                 div().absolute().top(px(RIM)).left(px(RIM)).right(px(RIM)).bottom(px(RIM)).overflow_hidden().child(panel)
             }))
             // Floating, it comes out from under the rim, and its shadow stays off it.
@@ -1773,7 +1801,7 @@ fn window_key(sign: &'static str, does: WindowControlArea, hover: Rgba) -> State
         .child(words(sign, 0.72))
 }
 
-fn clock() -> String {
+fn time_is() -> String {
     crate::region::region().time(jiff::Zoned::now().time())
 }
 

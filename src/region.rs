@@ -3,6 +3,7 @@
 use std::sync::RwLock;
 
 use bombers_shared::Chosen;
+use bombers_shared::parts::{Heavy, Unit};
 use jiff::civil::{Date, Time, Weekday};
 
 use crate::days::{MONTHS, NAMES, WEEKDAYS};
@@ -21,9 +22,10 @@ pub struct Region {
     pub dates: Dates,
     pub is_fahrenheit: bool,
     pub is_miles: bool,
+    pub weight: Unit,
 }
 
-const PLAIN: Region = Region { is_twelve: false, week: Weekday::Monday, dates: Dates::DayFirst, is_fahrenheit: false, is_miles: false };
+const PLAIN: Region = Region { is_twelve: false, week: Weekday::Monday, dates: Dates::DayFirst, is_fahrenheit: false, is_miles: false, weight: Unit::Kg };
 
 static NOW: RwLock<Region> = RwLock::new(PLAIN);
 
@@ -44,6 +46,7 @@ impl Region {
             },
             is_fahrenheit: is("degrees", "fahrenheit"),
             is_miles: is("distance", "miles"),
+            weight: chosen.is("weight").and_then(Unit::read).unwrap_or(Unit::Kg),
         }
     }
 
@@ -112,6 +115,11 @@ impl Region {
         if self.is_fahrenheit { (celsius * 9.0 / 5.0 + 32.0).round() as i32 } else { celsius.round() as i32 }
     }
 
+    // How heavy it is, in what the user has.
+    pub fn heavy(&self, heavy: Heavy) -> f64 {
+        heavy.shown_in(self.weight).much
+    }
+
     // How fast the wind is, from km/h.
     pub fn speed(&self, kilometres: f64) -> String {
         if self.is_miles { format!("{:.0} mph", kilometres / 1.609_344) } else { format!("{kilometres:.0} km/h") }
@@ -173,7 +181,7 @@ mod tests {
         let at = |hour, minute| time(hour, minute, 0, 0);
         assert_eq!((PLAIN.time(at(9, 5)), PLAIN.times(at(12, 0), at(20, 0)), PLAIN.hour(9)), ("9:05".into(), "12:00 – 20:00".into(), "9:00".into()));
         assert_eq!((PLAIN.day(day, false), PLAIN.days(date(2026, 12, 21), date(2026, 12, 27))), ("Friday 25 December".into(), "21 – 27 December".into()));
-        let there = Region { is_twelve: true, dates: Dates::MonthFirst, is_fahrenheit: true, is_miles: true, week: Weekday::Sunday };
+        let there = Region { is_twelve: true, dates: Dates::MonthFirst, is_fahrenheit: true, is_miles: true, week: Weekday::Sunday, weight: Unit::Lb };
         assert_eq!((there.time(at(0, 0)), there.times(at(12, 0), at(20, 0)), there.times(at(9, 0), at(13, 0))), ("12:00 AM".into(), "12:00 – 8:00 PM".into(), "9:00 AM – 1:00 PM".into()));
         assert_eq!((there.hour(24), there.time_short(at(19, 0)), there.time_short(at(10, 30))), ("12 AM".into(), "7pm".into(), "10:30am".into()));
         assert_eq!((there.day(day, false), there.day_and_month(day, true)), ("Friday, December 25".into(), "Dec 25".into()));

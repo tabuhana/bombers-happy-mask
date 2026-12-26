@@ -5,10 +5,11 @@ use std::collections::HashMap;
 use bombers_shared::parts::{Calendar, Event, Every, HABITS, Kept, MOODS, OnDay, Other, Piece, Todo};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Rgba, Stateful, Window, div, point, px, relative,
+    AnyElement, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Rgba, Stateful, div, point, px, relative,
 };
 use jiff::civil::Date;
 
+use super::listens;
 use crate::days;
 use crate::desk::Desk;
 use crate::desk::calendar::{Edit, EditTodo, Kind, Picks, Spot, Types, View, at_minute, began, is_on_now, lasts, of_day, to_do};
@@ -40,17 +41,6 @@ const HOURS_SHOWN: f32 = 14.0;
 const LEAST_HOUR: f32 = 2.42;
 // Shorter than this it is one line.
 const SHORT: u32 = 60;
-
-fn listens(cx: &Context<Desk>, does: impl Fn(&mut Desk, &mut Context<Desk>) + 'static) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-    cx.listener(move |desk, _: &ClickEvent, _, cx| {
-        cx.stop_propagation();
-        does(desk, cx);
-    })
-}
-
-fn big(text: impl Into<gpui::SharedString>, size: f32) -> Div {
-    strong(text, size).font_family(display())
-}
 
 fn event_hue(event: &Event) -> Rgba {
     hue(event.colour, &event.name)
@@ -265,7 +255,7 @@ fn will(all: &[Kind], kind: Kind, piece: &Piece, cx: &mut Context<Desk>) -> Div 
         )
 }
 
-fn often(every: Every) -> &'static str {
+pub(super) fn often(every: Every) -> &'static str {
     match every {
         Every::Day => "Every day",
         Every::Weekday => "Every weekday",
@@ -1155,12 +1145,12 @@ fn repeats(picked: Option<Every>, cx: &mut Context<Desk>) -> Div {
 
 // ---- the year ----
 
-fn small_day(day: Date, high: f32) -> Div {
+pub(super) fn small_day(day: Date, high: f32) -> Div {
     row().justify_center().size(em(high)).rounded_full().child(words(day.day().to_string(), high * 0.48).line_height(relative(1.0)))
 }
 
 // A month in little: only the days that are in it, under their letters.
-fn mini(of: Date, high: f32, has_weeks: bool, mut draw: impl FnMut(Date) -> AnyElement) -> Div {
+pub(super) fn mini(of: Date, high: f32, has_weeks: bool, mut draw: impl FnMut(Date) -> AnyElement) -> Div {
     let colours = sheet();
     let side = |says: String| row().flex_none().justify_center().w(em(1.7)).h(em(high)).child(strong(says, high * 0.42).text_color(colours.soft));
     let names = row().w_full().when(has_weeks, |row| row.child(side(String::new()))).children(

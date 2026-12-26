@@ -448,6 +448,7 @@ mod tests {
             days: Vec::new(),
             streak: 0,
             best_streak: 0,
+            kept: 0,
         };
         assert_eq!(aim_is(&habit("cups", true, None), day).unwrap(), "at most 2.5 cups");
         assert_eq!(aim_is(&habit("reps", false, Some(Steps { to: 40.0, by: 1.0, every: 1 })), day).unwrap(), "2.5 reps, up to 40");

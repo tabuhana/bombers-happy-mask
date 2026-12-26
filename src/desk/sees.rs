@@ -136,6 +136,10 @@ impl Desk {
         if !is_hidden {
             sees.extend(self.parts_see(&screens, cx));
         }
+        // Always, or a timer that rings while nobody looks isn't known.
+        sees.push(See::Clock);
+        self.clock.is_open = self.view == View::Panes && screens.contains(&Screen::Clock);
+        self.clock.is_shown = !is_hidden && (screens.contains(&Screen::Clock) || self.flap_is() == Some(Screen::Clock));
         // The same can be on the screen twice.
         sees.sort();
         sees.dedup();
@@ -182,6 +186,9 @@ impl Desk {
         self.hear_book_seen(see, cx);
         self.hear_moods(see);
         self.hear_calendar(see, cx);
+        self.hear_clock(see, cx);
+        self.hear_money(see, cx);
+        self.hear_rain(see);
         if *see == See::Weather {
             self.towns.waits = None;
         }
@@ -259,6 +266,8 @@ impl Desk {
         if self.brain.ask(|n| Ask::WeatherAt { n, town }) {
             // The one before says nothing about this one.
             self.brain.forget(&See::Weather);
+            self.brain.forget(&See::WeatherMap);
+            self.rain.map = None;
             self.towns.waits = Some(name);
             self.choose_town(false, cx);
         } else {

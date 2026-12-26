@@ -6,6 +6,7 @@ mod book;
 mod brain;
 mod charts;
 mod check;
+mod coins;
 mod console;
 mod days;
 mod desk;

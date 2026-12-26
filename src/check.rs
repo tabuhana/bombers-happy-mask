@@ -3,6 +3,7 @@
 // `--check-walls` the wallpapers, `--check-apps` the apps menu, `--check-added` what Link added, `--check-lock` the lock, `--check-terminal` the terminal, `--check-brain` Bombers' brain, `--check-alone` doing without it, and then the window closes.
 // The real mouse and keys are left alone.
 
+mod daily;
 mod parts;
 
 use std::io::{BufRead, BufReader};
@@ -1580,7 +1581,7 @@ impl Check<'_> {
     }
 
     // Asked by another program, with what it was told when it couldn't be done.
-    async fn elsewhere(&mut self, line: &str) -> anyhow::Result<Option<String>> {
+    pub(super) async fn elsewhere(&mut self, line: &str) -> anyhow::Result<Option<String>> {
         let what = Do::read(line).context("nothing was asked")?;
         let (tell, mut heard) = unbounded();
         let talk = Talk::open(brain::home()?, &brain::program(), None, move |heard| drop(tell.unbounded_send(heard)))?;

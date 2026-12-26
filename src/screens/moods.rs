@@ -2,9 +2,10 @@
 
 use bombers_shared::parts::{Feel, Felt, Kept, Mood, Moods};
 use gpui::prelude::*;
-use gpui::{AnyElement, App, ClickEvent, Context, Div, FontWeight, MouseDownEvent, Rgba, Stateful, Window, div, px, relative, rgb};
+use gpui::{AnyElement, Context, Div, FontWeight, MouseDownEvent, Rgba, Stateful, div, px, relative, rgb};
 use jiff::civil::{Date, date};
 
+use super::listens;
 use crate::area::{Face, Letters, area};
 use crate::days;
 use crate::desk::Desk;
@@ -34,10 +35,6 @@ struct Room {
     is_low: bool,
 }
 
-fn big(text: impl Into<gpui::SharedString>, size: f32) -> Div {
-    strong(text, size).font_family(display())
-}
-
 fn many(marbles: usize) -> String {
     match marbles {
         0 => "No marbles yet".into(),
@@ -54,14 +51,6 @@ fn marbles_of(desk: &Desk, all: &Moods, month: Date) -> Vec<Marble> {
     let felt = felt(all, days::first_of(month), last_of(month));
     let of = |felt: &Kept<Felt>| felt.is.moods.iter().enumerate().map(|(nth, name)| Marble { colour: colour_of(all, name), falls: desk.moods.falls(&felt.id, nth) }).collect::<Vec<_>>();
     felt.into_iter().flat_map(of).collect()
-}
-
-fn listens(cx: &Context<Desk>, does: impl Fn(&mut Desk, &mut Context<Desk>) + 'static) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-    cx.listener(move |desk, _: &ClickEvent, _, cx| {
-        // What it lies on may take presses too.
-        cx.stop_propagation();
-        does(desk, cx);
-    })
 }
 
 pub fn full((w, h): (f32, f32), desk: &Desk, cx: &mut Context<Desk>) -> AnyElement {

@@ -10,11 +10,12 @@ use gpui::KeyDownEvent;
 use super::*;
 use crate::kit::{measured, sign_key};
 use crate::region::region;
-use crate::screens::{calendar, habits, moods, weather};
+use crate::screens::{calendar, clock, habits, money, moods, weather};
 
 const WIDE: f32 = 340.0;
 // From the bar down to it, and how far from the window's edge it stays.
 const HANGS: f32 = 4.0;
+const NOTICE: f32 = 290.0;
 const COMES: Duration = Duration::from_millis(260);
 // How far it still is under the bar when it begins to come.
 const DROPS: f32 = 14.0;
@@ -47,7 +48,7 @@ impl Flap {
 
 // The rest of the parts open as a pane right away.
 fn has_flap(screen: Screen) -> bool {
-    matches!(screen, Screen::Habits | Screen::Moods | Screen::Calendar)
+    matches!(screen, Screen::Habits | Screen::Moods | Screen::Calendar | Screen::Clock | Screen::Money | Screen::Weather)
 }
 
 impl Desk {
@@ -55,8 +56,8 @@ impl Desk {
         if self.stage != Stage::Bombers || self.is_at_games() || self.space.0 < ROOM_FOR_SOME {
             return Vec::new();
         }
-        let all = [Screen::Habits, Screen::Moods, Screen::Weather, Screen::Calendar, Screen::Music];
-        let few = [Screen::Calendar];
+        let all = [Screen::Habits, Screen::Money, Screen::Moods, Screen::Weather, Screen::Calendar, Screen::Clock, Screen::Music];
+        let few = [Screen::Calendar, Screen::Clock];
         let shown = if self.space.0 < ROOM_FOR_ALL { &few[..] } else { &all[..] };
         shown.iter().copied().filter(|screen| self.shows_screen(*screen)).collect()
     }
@@ -68,6 +69,7 @@ impl Desk {
             match screen {
                 Screen::Moods => sees.extend(self.moods_see(false)),
                 Screen::Weather => sees.push(See::Weather),
+                Screen::Money => sees.extend(self.money_see(false, cx)),
                 _ => {}
             }
         }
@@ -146,12 +148,14 @@ impl Desk {
         let chip = row().gap(em(0.38));
         match screen {
             Screen::Habits => chip.child(icon("flame", 1.0, ink)),
+            Screen::Money => chip.child(icon("wallet", 1.0, ink)).children(money::chip_says(self).map(|left| strong(left, 0.93))),
             Screen::Moods => chip.child(self.jars.marble(moods::last_marble(self), 1.1, false)),
             Screen::Weather => match self.forecast() {
                 Some(now) => chip.child(icon(weather::sign_now(now), 1.05, ink)).child(strong(format!("{}°", region().degrees(now.now.degrees)), 0.93)),
                 None => chip.child(icon(Screen::Weather.icon(), 1.05, ink)),
             },
             Screen::Calendar => chip.child(words(day(), 0.93)),
+            Screen::Clock => chip.child(strong(time_is(), 0.93)),
             _ => chip.child(icon(screen.icon(), 1.05, ink)),
         }
     }
@@ -169,14 +173,22 @@ impl Desk {
                 .on_click(cx.listener(move |desk, _, _, cx| desk.press_chip(screen, cx)))
         });
         let chips: Vec<_> = chips.collect();
-        row().flex_none().gap(em(0.1)).children(chips).child(strong(clock(), 0.93).px(em(0.6)).whitespace_nowrap())
+        // The time is there whatever else is, only then it opens nothing.
+        let has_time = self.chips().contains(&Screen::Clock);
+        row().flex_none().gap(em(0.1)).children(chips).when(!has_time, |bar| bar.child(strong(time_is(), 0.93).px(em(0.6)).whitespace_nowrap()))
+    }
+
+    // Under the middle of what opened it. Money's and Weather's end where that does.
+    fn flap_left(&self, of: Screen, chip: Rect) -> f32 {
+        let left = if matches!(of, Screen::Money | Screen::Weather) { chip.x + chip.w - WIDE } else { chip.x + chip.w / 2.0 - WIDE / 2.0 };
+        left.clamp(INSET, (self.space.0 - INSET - WIDE).max(INSET))
     }
 
     pub(super) fn draw_flap(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let out = self.flap.out.now();
         let of = self.flap.of.filter(|of| out > 0.0 && self.shows_screen(*of))?;
         let chip = self.flap.spots.borrow().get(&Some(of)).copied().map(in_area)?;
-        let left = (chip.x + chip.w / 2.0 - WIDE / 2.0).clamp(INSET, (self.space.0 - INSET - WIDE).max(INSET));
+        let left = self.flap_left(of, chip);
         let top = mix(BAR_AIR, 0.0, self.outside.now()) + BAR + HANGS - RIM;
         let unit = f32::from(em(1.0));
         let air = 0.95 * unit;
@@ -195,6 +207,9 @@ impl Desk {
         let inner = match of {
             Screen::Habits => column().w_full().child(head("Today", habits::small_sum(self), cx)).child(habits::small(WIDE - 2.0 * air, self, cx)),
             Screen::Moods => column().w_full().child(head("How are you?", None, cx)).child(moods::small(self, cx)),
+            Screen::Money => div().relative().w_full().child(money::small(self, cx)).child(div().absolute().top_0().right_0().child(grow(cx))),
+            Screen::Weather => div().relative().w_full().child(weather::small(self, cx)).child(div().absolute().top_0().right_0().child(grow(cx))),
+            Screen::Clock => div().relative().w_full().child(clock::small(self, cx)).child(div().absolute().top_0().right_0().child(grow(cx))),
             _ => div().relative().w_full().child(calendar::small(self, cx)).child(div().absolute().top_0().right_0().child(grow(cx))),
         };
         let panel = panel()
@@ -221,6 +236,18 @@ impl Desk {
         // A press beside it only puts it away.
         let beside = div().id("beside the panel").absolute().inset_0().when(self.flap.out.on, |beside| beside.occlude());
         Some(div().absolute().inset_0().child(beside).child(panel).into_any_element())
+    }
+
+    // Under the bar at the right, and beside the panel when that is there.
+    pub(super) fn draw_notices(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let cards = clock::notices(NOTICE, self, cx)?;
+        let panel = self.flap.spots.borrow().get(&self.flap.of).copied().filter(|_| self.flap.of.is_some()).map(in_area);
+        let beside = panel.map_or(0.0, |chip| {
+            let left = self.flap.of.map_or(INSET, |of| self.flap_left(of, chip));
+            self.space.0 - INSET - left + INSET
+        });
+        let top = if self.stage == Stage::Bombers { mix(BAR_AIR, 0.0, self.outside.now()) + BAR + HANGS - RIM } else { INSET };
+        Some(div().absolute().top(px(top)).right(px(INSET + beside * self.flap.out.now())).child(cards).into_any_element())
     }
 
     // ---- for the self-check ----

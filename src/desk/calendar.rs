@@ -271,6 +271,10 @@ impl Desk {
 
     pub(super) fn hear_calendar(&mut self, see: &See, cx: &mut Context<Self>) {
         let (See::Meant { line }, Some(Seen::Meant(all))) = (see, self.brain.seen(see)) else { return };
+        // The clock and the book have a line of their own.
+        if *line != self.calendar.typed(Types::Add, cx) {
+            return;
+        }
         self.calendar.heard = Some((line.clone(), all.clone()));
         if std::mem::take(&mut self.calendar.adds) {
             self.add_line(cx);
@@ -695,17 +699,21 @@ fn moves(event: &mut Event, by: i64) {
 // The first day of the time it is on that day: one of several days can be pressed on any of them.
 pub fn began(event: &Event, on: Date) -> Date {
     let long = event.last_day.map_or(0, |last| days::between(event.day, last).max(0));
-    let is_first = |day: Date| match event.every {
-        None => day == event.day,
+    (0..=long).map(|back| days::after(on, -back)).find(|day| comes_on(event.every, event.day, *day)).unwrap_or(on)
+}
+
+// Whether something is on that day, by the first day it was on.
+pub fn comes_on(every: Option<Every>, first: Date, day: Date) -> bool {
+    match every {
+        None => day == first,
         Some(Every::Day) => true,
         Some(Every::Weekday) => !days::is_weekend(day),
-        Some(Every::Week) => days::between(event.day, day) % 7 == 0,
-        Some(Every::TwoWeeks) => days::between(event.day, day) % 14 == 0,
+        Some(Every::Week) => days::between(first, day) % 7 == 0,
+        Some(Every::TwoWeeks) => days::between(first, day) % 14 == 0,
         // The last day of a shorter month stands for one it doesn't have.
-        Some(Every::Month) => day.day() == event.day.day().min(day.days_in_month()),
-        Some(Every::Year) => day.month() == event.day.month() && day.day() == event.day.day().min(day.days_in_month()),
-    };
-    (0..=long).map(|back| days::after(on, -back)).find(|day| is_first(*day)).unwrap_or(on)
+        Some(Every::Month) => day.day() == first.day().min(day.days_in_month()),
+        Some(Every::Year) => day.month() == first.month() && day.day() == first.day().min(day.days_in_month()),
+    }
 }
 
 #[cfg(test)]

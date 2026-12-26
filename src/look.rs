@@ -279,6 +279,16 @@ pub fn strong(text: impl Into<SharedString>, size: f32) -> Div {
     words(text, size).font_weight(FontWeight::SEMIBOLD)
 }
 
+// A number or a name that is the first thing to be read.
+pub fn big(text: impl Into<SharedString>, size: f32) -> Div {
+    strong(text, size).font_family(display())
+}
+
+// The same on one line, no taller than it has to be.
+pub fn figure(text: impl Into<SharedString>, size: f32) -> Div {
+    big(text, size).line_height(relative(1.1)).whitespace_nowrap()
+}
+
 // One line, cut short with dots when it doesn't fit. It is tall enough for the tails of its letters.
 pub fn one_line(text: Div) -> Div {
     text.min_w_0().truncate().line_height(relative(1.5))
@@ -309,7 +319,7 @@ pictures!(
     "dock-lift-bar", "dock-lift-ends", "dock-lift", "dock-purse-clasp", "dock-purse-coin", "dock-purse-note", "dock-purse", "dock-sky-cloud",
     "dock-sky-drops", "dock-sky-sun", "lock", "trees", "box",
     "minus", "grip", "page", "chevron", "down", "graph", "link", "pen", "brush", "marker", "line", "boxpen", "oval", "fill", "eraser", "tag", "table",
-    "lies-left", "lies-middle", "lies-right", "list", "todo", "heading", "callout", "smileadd", "wallet", "dumbbell", "more", "sidebar", "rail", "feather", "jar", "journal", "sliders", "flame", "bell",
+    "lies-left", "lies-middle", "lies-right", "list", "todo", "heading", "callout", "smileadd", "wallet", "dumbbell", "more", "sidebar", "rail", "feather", "jar", "journal", "sliders", "flame", "bell", "bell-off", "bowl", "scale", "trophy", "card", "coins", "piggy", "car", "house", "sunrise", "sunset", "feels", "layers",
     "arrowup", "arrowdown", "swap", "target", "back-one", "receipt", "bank", "globe", "timer", "stop", "tomato", "skip",
 );
 

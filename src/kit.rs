@@ -1,7 +1,11 @@
 // The small things the parts' pages are made of, as they were drawn for all of them. They have the colours of the page they are on.
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Bounds, BoxShadow, Div, ElementId, Entity, Pixels, Rgba, SharedString, Stateful, canvas, div, point, px, relative};
+use gpui::{AnyElement, App, Bounds, BoxShadow, Div, ElementId, Entity, Pixels, Rgba, ScrollHandle, SharedString, Stateful, canvas, div, point, px, relative};
 
 use bombers_shared::Colour;
 
@@ -18,6 +22,43 @@ pub const CARD: f32 = 0.71;
 // Calls with where it was laid out, in the window. It lies under what it is in.
 pub fn measured(tell: impl Fn(Rect) + 'static) -> impl IntoElement {
     canvas(move |at: Bounds<Pixels>, _, _| tell(rect(at)), |_, _, _, _| ()).absolute().inset_0()
+}
+
+// A column that moves by itself when what opened in it is partly out of sight.
+#[derive(Clone, Default)]
+pub struct Follows {
+    pub column: ScrollHandle,
+    since: Rc<Cell<Option<Instant>>>,
+}
+
+const FOLLOWS: Duration = Duration::from_millis(700);
+
+impl Follows {
+    pub fn opened(&self) {
+        self.since.set(Some(Instant::now()));
+    }
+
+    // Lies under what opened. A little of the way each frame, until all of it is there or its top is.
+    pub fn sees(&self) -> impl IntoElement + use<> {
+        let Follows { column, since } = self.clone();
+        let look = move |at: Bounds<Pixels>, window: &mut gpui::Window, _: &mut App| {
+            let Some(from) = since.get() else { return };
+            let (room, air) = (column.bounds(), px(12.0));
+            let under = (at.bottom() + air - room.bottom()).min(at.top() - air - room.top());
+            let is_there = under <= px(0.5) || at.left() < room.left() || at.right() > room.right();
+            if is_there || from.elapsed() > FOLLOWS {
+                // What was just opened isn't laid out as tall as it gets in its first frame.
+                if from.elapsed() > FOLLOWS / 4 {
+                    since.set(None);
+                }
+            } else {
+                let is = column.offset();
+                column.set_offset(point(is.x, is.y - (under * 0.22).max(px(1.0)).min(under)));
+            }
+            window.request_animation_frame();
+        };
+        canvas(look, |_, _, _, _| ()).absolute().inset_0()
+    }
 }
 
 pub fn rect(at: Bounds<Pixels>) -> Rect {

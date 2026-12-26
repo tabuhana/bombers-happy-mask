@@ -776,6 +776,7 @@ impl Desk {
         if on { self.menu.hold() } else { self.menu.let_go() }
     }
 
+    #[cfg(feature = "pictures")]
     pub fn menu_picture(&self, scale: f32) -> RgbaImage {
         self.picture_of_menu(scale)
     }

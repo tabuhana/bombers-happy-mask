@@ -51,7 +51,11 @@ const things = () => [rises, light.hour, ...places.moving()];
 let loop = null, runs = true, woke = true, drawn = 0;
 // Only the weather moves, which needs no more pictures than this many milliseconds apart.
 let isCalm = false, isAtRest = false, before = 0;
+// What Happy Mask was last told is behind the room.
+let came;
 const CALM = 11;
+// And what lives behind the room even fewer.
+const SLOW = 32;
 let gaps = [], last = 0;
 
 function wake() {
@@ -398,7 +402,8 @@ flight.begin(() => say({ says: 'in' }));
 say({ says: 'hello' });
 const began = await begun;
 look = began.look;
-const models = await modelsOf(look);
+behind.begin(wake);
+const [models] = await Promise.all([modelsOf(look), behind.ready(began.is)]);
 
 Fuse.setup({ name: 'town', alpha: true, fog: false, skyLight: false, camera: { fov: 24, near: 1, far: 120 }, shadowMap: 2048, shadowArea: 9.5 });
 
@@ -408,7 +413,7 @@ Fuse.start({
     const run = renderer.setAnimationLoop.bind(renderer);
     renderer.setAnimationLoop = (draws) => {
       const frame = (now, ...more) => {
-        if (isCalm && now - before < CALM) return;
+        if (isCalm && now - before < (weather.isMoving() ? CALM : SLOW)) return;
         before = now;
         draws(now, ...more);
       };
@@ -474,9 +479,10 @@ Fuse.start({
     writeHour(at);
     flight.draw();
     if (++drawn === 3) say({ says: 'drew' });
+    if (!behind.isMoving() && came !== behind.placeNow()) say({ says: 'behind', is: (came = behind.placeNow()) });
     const still = !mouse.held && !glide && !behind.isMoving() && !flight.isMoving() && [...sights, ...things()].every(is_there);
     isCalm = still && !weather.isChanging();
     isAtRest = drawn > 3 && isCalm && !flight.isFlying();
-    if (drawn > 3 && still && !weather.isMoving() && !(told.views && isAtRest && view.wants())) rest();
+    if (drawn > 3 && still && !weather.isMoving() && !behind.isAlive() && !(told.views && isAtRest && view.wants())) rest();
   },
 });

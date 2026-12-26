@@ -19,7 +19,7 @@ use windows::Win32::System::Ole::{
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::{
-    CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CLSID_DragDropHelper, DragQueryFileW, FILEDESCRIPTORW, FILEGROUPDESCRIPTORW, HDROP, IDropTargetHelper,
+    CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CLSID_DragDropHelper, DragQueryFileW, FILEDESCRIPTORW, HDROP, IDropTargetHelper,
 };
 use windows::core::{PCWSTR, Ref, implement};
 
@@ -293,7 +293,7 @@ pub mod by_hand {
     use windows::Win32::Graphics::Gdi::ClientToScreen;
     use windows::Win32::System::Com::STGMEDIUM_0;
     use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc};
-    use windows::Win32::UI::Shell::{BHID_DataObject, IShellItem, SHCreateDataObject, SHCreateItemFromParsingName, SHCreateMemStream};
+    use windows::Win32::UI::Shell::{BHID_DataObject, FILEGROUPDESCRIPTORW, IShellItem, SHCreateDataObject, SHCreateItemFromParsingName, SHCreateMemStream};
     use windows::core::HSTRING;
 
     use super::*;

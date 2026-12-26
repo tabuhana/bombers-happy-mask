@@ -88,7 +88,7 @@ The ring around it is the day. The sun follows the real time; drag it to pick an
 Arrange lets you pick things up and drop them on another place, and change the models, the time, the wallpaper and the theme.
 
 It is a page, in `town/room/`, made with Fuse, Bombers' games engine, which it looks for in `../games/engines/3d` and which isn't in this repo. It draws
-only while something moves. What lies behind the room, a forest, a city, a river or a colour, is in `town/behind/`. A set of models is a folder in `town/looks/` with a `look.json`; what it doesn't have comes from `cosy`. One with a television also says where its `glass` is.
+only while something moves. What lies behind the room, a forest, a city, a river or a colour, is in `town/places/`, one model each, painted by `town/room/behind.js`; their little pictures are in `town/behind/`. A set of models is a folder in `town/looks/` with a `look.json`; what it doesn't have comes from `cosy`. One with a television also says where its `glass` is.
 
 The models are made by scripts, in Blender 5.3. Name the parts to make only those:
 

@@ -1,508 +1,599 @@
-// What is behind the room: a forest, a city or a river round it, or a colour, or only the sky. It is softer than the room, melts into
-// the sky before it ends, and what would stand between you and the room sinks into the ground.
+// What is behind the room: a forest, the roof of a house in a city, or a river, or a colour, or only the sky. Blender made the places
+// (`town/places/`); what of them moves, lights up or gets in the way is told by its name there. All of it is softer than the room,
+// melts into the sky before it ends, and what would stand between you and the room makes way.
 
 import { eased, is_there, mix, smooth, step } from './eased.js';
-import { pixels, seconds, sky as weather } from './weather.js';
+import { readModel } from './models.js';
+import { pixels, sky as weather } from './weather.js';
 
 const TAU = Math.PI * 2;
 // Between the places on the floor, which is where it lies round, and how high its ground is.
 const MIDDLE = 3.2;
 export const GROUND = -1.73;
-// Nothing stands nearer than this. From there on it melts away, until it is gone.
-const CLEAR = 10.5, GONE = 31;
+// How far each goes, how much of the sun comes through leaves, what colour the sun has in it, how much of the sky's light gets in,
+// and what it goes over into further off: by day and at night.
+// `brush`: how fine the dabs are, how much their tone differs, and how much their warmth does.
+const PLACES = {
+  forest: { ends: 31, dapples: 1, sun: [1.22, 1.1, 0.8], open: 0.84, air: '#4d7a69', night: '#142b33', haze: ['#28473c', '#0b1a24'], from: 9, brush: [1.25, 0.4, 0.9] },
+  city: { ends: 60, dapples: 0, sun: [1.5, 1.18, 0.84], open: 0.8, air: '#8d9cab', night: '#222c50', haze: ['#8c8794', '#1a2038'], from: 11, brush: [1.4, 0.3, 0.6] },
+  river: { ends: 31, dapples: 0, sun: [1.24, 1.08, 0.78], open: 1, air: '#93b8c2', night: '#1b3854', haze: ['#8fb3b0', '#12283a'], from: 14, brush: [1.25, 0.32, 0.8] },
+};
+const LIGHTS = 4;
+// The shadows reach this far, and are drawn on so many dots.
+const SHADE = 19, SHADE_DOTS = 2048;
 
 const vec = (x = 0, y = 0, z = 0) => ({ value: new THREE.Vector3(x, y, z) });
+// In seconds since the page began, for all that lives there. It stands still when things should.
+const lives = { value: 0 };
 const all = {
-  toward: { value: new THREE.Vector2() }, screen: { value: new THREE.Vector2(1, 1) }, seconds, comes: { value: 0 }, dark: { value: 0 },
-  wind: { value: 0 }, white: { value: 0 }, wet: { value: 0 }, way: vec(0, 1, 0), sunny: vec(), high: vec(), low: vec(),
-  sky: { value: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()] },
+  toward: { value: new THREE.Vector2(0, 1) }, screen: { value: new THREE.Vector2(1, 1) }, lives, comes: { value: 0 }, dark: { value: 0 }, ends: { value: 31 }, rise: { value: 0.6 }, haze: vec(),
+  wind: { value: 0 }, white: { value: 0 }, wet: { value: 0 }, dapples: { value: 0 }, from: { value: 9 }, brush: vec(1, 0.44, 1), way: vec(0, 1, 0), sunny: vec(), high: vec(), low: vec(),
+  sky: { value: [vec(), vec(), vec()].map(({ value }) => value) },
+  lampAt: { value: Array.from({ length: LIGHTS }, () => new THREE.Vector3()) }, lampIs: { value: Array.from({ length: LIGHTS }, () => new THREE.Vector3()) },
+  shade: { value: null }, shaded: { value: new THREE.Matrix4() },
 };
 
 // ---- how it is painted ----
 
-const BOTH = `
-  uniform vec3 way, sunny, high, low, sky[3];
-  uniform vec2 screen;
-  uniform float seconds, comes, dark, white, wet;
-  // The page's own sky, right there on the screen.
-  vec3 skyHere() {
-    vec2 at = vec2(gl_FragCoord.x / screen.x, 1.0 - gl_FragCoord.y / screen.y);
-    float out_ = length((at - vec2(0.5, 0.46)) / vec2(0.7071, 0.7637));
-    return out_ < 0.52 ? mix(sky[0], sky[1], out_ / 0.52) : mix(sky[1], sky[2], min(1.0, (out_ - 0.52) / 0.48));
-  }
+const NOISE = `
   float hash(vec2 at) { return fract(sin(dot(at, vec2(41.3, 289.1))) * 43758.5453); }
   float noise(vec2 at) {
     vec2 cell = floor(at), in_ = fract(at);
     in_ *= in_ * (3.0 - 2.0 * in_);
     return mix(mix(hash(cell), hash(cell + vec2(1.0, 0.0)), in_.x), mix(hash(cell + vec2(0.0, 1.0)), hash(cell + vec2(1.0, 1.0)), in_.x), in_.y);
   }
+`;
+
+const MOVES = `
+  attribute vec3 color;
+  // What it is held by: it makes way as one thing.
+  attribute vec3 stands;
+  uniform vec2 toward;
+  uniform float lives, comes, wind, sways, waves, line, ends, rise;
+  varying vec3 tint, faces, at, was;
+  varying float is, high;
+  void main() {
+    vec4 here = modelMatrix * vec4(position, 1.0);
+    was = here.xyz;
+    // Cloth on a line: the lower, the further it goes.
+    float hangs = max(0.0, line - here.y);
+    here.xz += vec2(0.92, 0.35) * waves * hangs * (sin(lives * 3.1 + (here.x + here.z) * 1.9 + hangs * 1.7) * (0.05 + wind * 0.22) + wind * 0.3);
+    high = here.y - (${GROUND.toFixed(2)});
+    vec2 held = stands.x > 900.0 ? here.xz : stands.xy, out_ = held - ${MIDDLE.toFixed(1)};
+    // It sinks where it would hide the room, which takes more the further it is this way. Beside it, it may be as high as it likes, but for what is so near that only its leaves would be seen.
+    float front = dot(out_, toward), side = length(out_ - toward * front), reach = 1.2 + min(2.0, max(0.0, front - 6.0) * rise);
+    is = 1.0 - smoothstep(4.9, 5.2, front) * (1.0 - smoothstep(8.2, 8.5, side - max(0.0, front - 6.0) * 0.5)) * (stands.x > 900.0 ? smoothstep(reach, reach + 1.2, high) : smoothstep(reach, reach + 0.3, stands.z));
+    is *= smoothstep(0.0, 1.0, comes * 2.2 - length(out_) / ends * 1.2);
+    float gust = 0.18 + wind * (0.7 + 0.3 * sin(lives * 0.9 + held.x * 0.2)), up = max(0.0, high);
+    here.xz += vec2(0.92, 0.35) * sways * gust * min(up * up * 0.012, 0.5) * (0.5 + sin(lives * 1.7 + held.x + here.z * 0.6));
+    // One thing goes down in one piece. A wall gets lower.
+    here.y -= (stands.x > 900.0 ? up : stands.z + 0.3) * (1.0 - is);
+    tint = color;
+    faces = mat3(modelMatrix) * normal;
+    at = here.xyz;
+    gl_Position = projectionMatrix * viewMatrix * here;
+  }
+`;
+
+const SEEN = `
+  uniform vec3 way, sunny, high_, low, haze, brush, sky[3], lampAt[${LIGHTS}], lampIs[${LIGHTS}];
+  uniform vec2 screen;
+  uniform float lives, comes, dark, white, wet, dapples, ends, from;
+  uniform sampler2D shade;
+  uniform mat4 shaded;
+  // The page's own sky, right there on the screen.
+  vec3 skyHere() {
+    vec2 at = vec2(gl_FragCoord.x / screen.x, 1.0 - gl_FragCoord.y / screen.y);
+    float out_ = length((at - vec2(0.5, 0.46)) / vec2(0.7071, 0.7637));
+    return out_ < 0.52 ? mix(sky[0], sky[1], out_ / 0.52) : mix(sky[1], sky[2], min(1.0, (out_ - 0.52) / 0.48));
+  }
+  float sunAt(vec3 at, vec3 faces) {
+    vec3 on = (shaded * vec4(at + faces * 0.05, 1.0)).xyz * 0.5 + 0.5;
+    float far = length(at.xz - ${MIDDLE.toFixed(1)}), sun = 0.0;
+    if (far > ${(SHADE - 0.5).toFixed(1)} || on.z > 1.0) return 1.0;
+    for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) sun += step(on.z - 0.0016, texture2D(shade, on.xy + vec2(x, y) * ${(1.3 / SHADE_DOTS).toFixed(7)}).r);
+    return mix(sun / 9.0, 1.0, smoothstep(${(SHADE - 4).toFixed(1)}, ${(SHADE - 0.5).toFixed(1)}, far));
+  }
+  vec2 two(vec2 at) {
+    vec3 by = fract(vec3(at.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    by += dot(by, by.yzx + 33.33);
+    return fract((by.xx + by.yz) * by.zy);
+  }
+  // Dabs of paint. Says where the middle of this one is from here, and in z and w what it is like: two numbers of its own.
+  vec4 dabOf(vec2 at, out float rim) {
+    vec2 cell = floor(at), own = vec2(0.0), to = vec2(0.0);
+    float first = 9.0, second = 9.0;
+    for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) {
+      vec2 next = cell + vec2(x, y), is = two(next), way_ = next + 0.12 + 0.76 * is - at;
+      float far = dot(way_, way_);
+      if (far < first) second = first, first = far, own = is, to = way_;
+      else second = min(second, far);
+    }
+    rim = sqrt(second) - sqrt(first);
+    return vec4(to, own);
+  }
   // Lit, and as far into the sky as it is away. What glows does so through some of the haze.
-  vec4 seen(vec3 colour, vec3 faces, float far, vec3 glows) {
-    float up = faces.y * 0.5 + 0.5;
-    colour = mix(colour, vec3(0.86, 0.9, 0.96), white * smoothstep(0.35, 0.8, faces.y));
+  vec4 seen(vec3 colour, vec3 at, vec3 was, vec3 faces, vec3 glows) {
+    // The ground is one soft thing, however it was cut.
+    if (faces.y > 0.7) faces = normalize(mix(faces, vec3(0.0, 1.0, 0.0), 0.88));
+    float up = faces.y * 0.5 + 0.5, far = length(at.xz - ${MIDDLE.toFixed(1)});
+    // It is painted in dabs, which lie on the thing itself: each has a tone of its own, and the light on it is one light.
+    bool lies = abs(faces.y) > 0.6;
+    vec2 on = lies ? was.xz : vec2(was.x * abs(faces.z) + was.z * abs(faces.x), was.y);
+    float rim;
+    vec2 long_ = lies ? vec2(5.4, 4.0) : vec2(5.8, 2.9), stroke;
+    long_ *= brush.x;
+    stroke = (on + vec2(noise(on * 1.1), noise(on * 1.1 + 5.0)) * 0.45 / brush.x) * long_;
+    vec4 dab = dabOf(stroke, rim);
+    float clear = smoothstep(1.0, 0.4, max(length(dFdx(stroke)), length(dFdy(stroke)))), patch_ = noise(on * 0.55 + 11.0) - 0.5;
+    vec2 middle = lies ? dab.xy / long_ * clear : vec2(0.0);
+    colour *= 1.0 + ((dab.z - 0.5) * brush.y - 0.08 * smoothstep(0.16, 0.0, rim)) * clear + patch_ * 0.3 * brush.z;
+    colour *= mix(vec3(0.88, 0.98, 1.12), vec3(1.14, 1.03, 0.8), clamp(0.5 + ((dab.w - 0.5) * clear + patch_ * 0.7) * brush.z, 0.0, 1.0));
+    colour = mix(colour, vec3(0.5, 0.6, 0.77) * (1.0 + (dab.z - 0.5) * 0.22 * clear + patch_ * 0.24), white * smoothstep(0.35, 0.8, faces.y));
     colour *= 1.0 - wet * 0.18;
-    vec3 lit = colour * (mix(low, high, up) + sunny * max(0.0, dot(faces, way)));
-    float ends = mix(${CLEAR.toFixed(1)}, ${GONE.toFixed(1)}, comes), away = smoothstep(${(CLEAR - 6).toFixed(1)}, ends, far);
+    float sun = max(0.0, dot(faces, way));
+    if (sun > 0.0) {
+      sun *= sunAt(at + vec3(middle.x, 0.0, middle.y) * 0.7, faces);
+      // Through the leaves it comes in spots, which wander a little.
+      vec2 spot = (at.xz + middle - way.xz / max(way.y, 0.25) * at.y) * 0.85 + vec2(sin(lives * 0.31), cos(lives * 0.23)) * 0.12;
+      sun *= mix(1.0, 0.1 + 1.5 * smoothstep(0.47, 0.62, noise(spot) * 0.6 + noise(spot * 2.3 + 3.0) * 0.4), dapples);
+    }
+    vec3 lit = mix(low, high_, up) + sunny * sun;
+    for (int nth = 0; nth < ${LIGHTS}; nth++) {
+      vec3 to = lampAt[nth] - at;
+      float near = dot(to, to);
+      lit += lampIs[nth] * (0.35 + 0.65 * max(0.0, dot(faces, to) / sqrt(near + 0.001))) / (1.0 + near * 0.55) * smoothstep(90.0, 20.0, near);
+    }
+    float last = mix(8.0, ends, comes), away = smoothstep(last * 0.62, last, far);
     if (away > 0.992) discard;
-    vec3 shown = pow(lit, vec3(1.0 / 2.2));
-    shown = mix(shown, skyHere(), 0.16 + 0.84 * away);
-    return vec4(shown + glows * (1.0 - away * 0.9), 1.0);
+    vec3 shown = pow(max(colour * lit, 0.0), vec3(1.0 / 2.2));
+    // A fine dotted grain, stronger where it is dark.
+    vec2 dot_ = fract(gl_FragCoord.xy / 3.0) - 0.5;
+    shown *= 1.0 - 0.1 * smoothstep(0.35, 0.1, length(dot_)) * (1.0 - dot(shown, vec3(0.3, 0.59, 0.11)));
+    shown = mix(shown, haze, 0.05 + 0.7 * smoothstep(from, from + 18.0, far));
+    shown = mix(shown, skyHere(), away);
+    return vec4(shown + glows * (1.0 - away * 0.85), 1.0);
   }
 `;
 
 const THING = `
-  attribute vec4 tint;
-  // Where it stands and how it is turned, how big it is, and what is its own: a colour, and a number.
-  attribute vec4 stands, dye;
-  attribute vec3 big;
-  uniform vec2 toward;
-  uniform float seconds, comes, wind, sways;
-  varying vec4 tinted;
-  varying vec3 faces, own;
-  varying float far;
-  flat varying float which;
-  vec3 turned(vec3 at) {
-    float c = cos(stands.w), s = sin(stands.w);
-    return vec3(c * at.x + s * at.z, at.y, c * at.z - s * at.x);
-  }
+  ${NOISE} ${SEEN}
+  uniform vec3 dye, glow;
+  uniform float glows;
+  varying vec3 tint, faces, at, was;
+  varying float is, high;
   void main() {
-    vec2 out_ = stands.xz - ${MIDDLE.toFixed(1)};
-    far = length(out_);
-    // It sinks where it would be in the way.
-    float front = dot(out_, toward), side = length(out_ - toward * front);
-    float is = 1.0 - smoothstep(6.0, 11.0, front) * (1.0 - smoothstep(17.0, 27.0, side));
-    is *= smoothstep(0.0, 1.0, comes * 2.2 - far / ${GONE.toFixed(1)} * 1.2);
-    own = position * big;
-    vec3 at = turned(own) * is;
-    float gust = wind * (0.7 + 0.3 * sin(seconds * 0.9 + stands.x * 0.2));
-    at.xz += vec2(0.92, 0.35) * sways * gust * own.y * own.y * 0.022 * (0.6 + sin(seconds * 2.1 + stands.x + stands.z * 1.7));
-    faces = normalize(turned(normal / big));
-    tinted = vec4(tint.rgb * dye.rgb, tint.a);
-    which = dye.a;
-    gl_Position = projectionMatrix * viewMatrix * vec4(at + stands.xyz, 1.0);
+    // What has made way is gone but for the ground it stood on.
+    if (is < 0.06 && high > 0.14) discard;
+    vec3 out_ = normalize(faces) * (gl_FrontFacing ? 1.0 : -1.0), colour = tint * dye;
+    gl_FragColor = seen(colour * (1.0 + glows * 0.6), at, was, out_, (pow(colour, vec3(0.45)) * 0.75 + 0.1) * glows + glow);
   }
 `;
 
-const PLAIN = `
-  ${BOTH}
-  varying vec4 tinted;
-  varying vec3 faces, own;
-  varying float far;
-  flat varying float which;
+// The water has the sky in it, and the light in strokes that go with the stream. At night the stars are in it.
+const WATER = `
+  ${NOISE} ${SEEN}
+  varying vec3 tint, faces, at;
+  varying float is, high;
+  float bed(float across) { return 15.0 + sin(across * 0.13 + 0.6) * 3.4 + sin(across * 0.05) * 2.5; }
   void main() {
-    vec3 colour = tinted.rgb * mix(0.9, 1.08, which);
-    gl_FragColor = seen(colour, normalize(faces), far, tinted.a * dark * vec3(0.95, 0.68, 0.32));
-  }
-`;
-
-// Windows, a storey at a time. Some of them have a light on at night, always the same ones.
-const HOUSE = `
-  ${BOTH}
-  varying vec4 tinted;
-  varying vec3 faces, own;
-  varying float far;
-  flat varying float which;
-  void main() {
-    vec3 colour = tinted.rgb * mix(0.94, 1.05, which), glows = vec3(0.0);
-    vec3 side = normalize(faces);
-    if (side.y < 0.5 && tinted.a < 0.5) {
-      vec3 flat_ = normalize(cross(dFdx(own), dFdy(own)));
-      vec2 at = vec2(abs(flat_.x) > 0.5 ? own.z : own.x, own.y) / vec2(0.46, 0.58);
-      vec2 cell = floor(at), in_ = fract(at);
-      // Soft by as much as one dot of the screen covers, so far ones don't crackle.
-      vec2 soft = fwidth(at) * 0.75, edges = smoothstep(vec2(0.24, 0.26) - soft, vec2(0.24, 0.26) + soft, in_) * smoothstep(vec2(0.76, 0.78) + soft, vec2(0.76, 0.78) - soft, in_);
-      float is = edges.x * edges.y * step(1.0, at.y);
-      float who = hash(cell + which * 91.0 + (abs(flat_.x) > 0.5 ? 17.0 : 0.0));
-      float on = step(0.52, who) * smoothstep(who * 0.5, who * 0.5 + 0.25, dark);
-      colour = mix(colour, mix(vec3(0.2, 0.3, 0.38), vec3(0.42, 0.55, 0.62), who), is * 0.75);
-      glows = is * on * mix(vec3(0.6, 0.34, -0.06), vec3(0.5, 0.42, 0.12), fract(who * 7.0));
-    }
-    gl_FragColor = seen(colour, side, far, glows);
-  }
-`;
-
-const LAND = `
-  varying vec3 at;
-  void main() {
-    at = (modelMatrix * vec4(position, 1.0)).xyz;
-    gl_Position = projectionMatrix * viewMatrix * vec4(at, 1.0);
-  }
-`;
-
-const lands = {
-  forest: `
-    vec3 grass = mix(vec3(0.105, 0.2, 0.075), vec3(0.2, 0.29, 0.09), noise(q * 0.32) * 0.7 + noise(q * 1.7) * 0.3);
-    // Darker under the trees.
-    grass *= mix(1.12, 0.66, smoothstep(8.5, 15.0, far + noise(q * 0.5) * 4.0));
-    // A path that winds out of the clearing.
-    float path = abs(q.y - q.x * 0.35 - sin(q.x * 0.24) * 2.6 - 1.5);
-    float walked = smoothstep(1.05, 0.7, path + noise(q * 2.4) * 0.35) * smoothstep(5.0, 8.0, far);
-    colour = mix(grass, vec3(0.36, 0.25, 0.14), walked * 0.8);
-    // The light of the fire.
-    vec2 fire = q - vec2(4.6, -9.6);
-    glows = vec3(0.55, 0.28, 0.08) * dark * exp(-dot(fire, fire) * 0.22);
-  `,
-  city: `
-    vec2 cell = mod(q, 8.0) - 4.0, apart = abs(cell);
-    float isSquare = step(max(abs(q.x), abs(q.y)), 10.8);
-    float street = step(min(apart.x, apart.y), 1.15) * (1.0 - isSquare);
-    // Paving, a walk along the street, and the street with its dashes.
-    vec2 slab = abs(fract(q * 0.83) - 0.5);
-    vec3 paving = mix(vec3(0.42, 0.37, 0.33), vec3(0.5, 0.45, 0.4), hash(floor(q * 0.83))) * (1.0 - 0.16 * step(0.47, max(slab.x, slab.y)));
-    colour = mix(vec3(0.44, 0.41, 0.4), paving, isSquare);
-    float dash = step(apart.x, 0.05) * step(0.5, fract(q.y * 0.5)) + step(apart.y, 0.05) * step(0.5, fract(q.x * 0.5));
-    dash *= step(1.4, max(apart.x, apart.y));
-    colour = mix(colour, mix(vec3(0.115, 0.12, 0.15), vec3(0.6, 0.56, 0.45), dash * 0.8), street);
-    // A lawn in the square, round the room.
-    float lawn = smoothstep(9.3, 9.2, max(abs(q.x), abs(q.y))) * smoothstep(7.4, 7.5, length(q));
-    colour = mix(colour, vec3(0.15, 0.25, 0.1) * (0.85 + 0.3 * noise(q * 1.6)), lawn);
-    // Light under every lamp. They stand where two streets meet.
-    vec2 lamp = abs(apart - 1.45);
-    glows = vec3(0.5, 0.31, 0.12) * dark * exp(-dot(lamp, lamp) * 0.55) * (1.0 - isSquare);
-  `,
-  river: `
-    float across = q.x - q.y, along = -(q.x + q.y);
-    float off = abs(along * 0.7071 - bed(across * 0.7071));
-    vec3 grass = mix(vec3(0.15, 0.26, 0.085), vec3(0.25, 0.34, 0.11), noise(q * 0.28) * 0.7 + noise(q * 1.9) * 0.3);
-    vec3 flowers = mix(vec3(0.75, 0.42, 0.42), vec3(0.78, 0.66, 0.3), step(0.5, hash(floor(q * 3.0) + 7.0)));
-    grass = mix(grass, flowers, step(0.955, hash(floor(q * 3.0))) * step(length(fract(q * 3.0) - 0.5), 0.3) * step(7.5, far));
-    vec3 sand = vec3(0.52, 0.42, 0.27) * (0.9 + 0.2 * noise(q * 3.0));
-    float edge = off + noise(q * 0.9) * 0.5;
-    colour = mix(sand, grass, smoothstep(3.1, 3.7, edge));
-    // The water has the sky in it, and the light in strokes that go with the stream.
-    float water = smoothstep(2.75, 2.6, edge);
-    vec2 stream = vec2(across * 0.7071 * 0.45 - seconds * 0.5, along * 0.7071 * 2.1);
+    vec2 q = at.xz - ${MIDDLE.toFixed(1)};
+    float across = (q.x - q.y) * 0.7071, along = -(q.x + q.y) * 0.7071, off = abs(along - bed(across));
+    vec2 stream = vec2(across * 0.45 - lives * 0.5, along * 2.1);
     float strokes = smoothstep(0.66, 0.8, noise(stream) * 0.65 + noise(stream * 2.3 + 5.0) * 0.35);
-    vec3 deep = mix(pow(sky[0], vec3(2.2)) * 0.75, vec3(0.05, 0.16, 0.2), 0.35 + 0.35 * smoothstep(2.6, 0.4, edge));
-    colour = mix(colour, deep, water);
-    glows = vec3(0.16, 0.2, 0.2) * strokes * water * mix(1.0, 0.45, dark) + vec3(0.1) * water * smoothstep(2.3, 2.6, edge);
-    // At night the stars are in it.
+    vec3 colour = mix(pow(sky[0], vec3(2.2)) * 0.6, vec3(0.03, 0.2, 0.27), 0.5 + 0.3 * smoothstep(2.6, 0.4, off));
+    vec3 glows = vec3(0.16, 0.2, 0.2) * strokes * mix(1.0, 0.45, dark) + vec3(0.1) * smoothstep(2.2, 2.6, off);
+    // The rings where rain lands.
+    vec2 cell = floor(q * 1.4), in_ = fract(q * 1.4) - 0.5;
+    float gone = fract(lives * 0.9 + hash(cell)), ring = abs(length(in_ - (vec2(hash(cell + 2.0), hash(cell + 5.0)) - 0.5) * 0.4) - gone * 0.4);
+    glows += vec3(0.24) * wet * smoothstep(0.05, 0.01, ring) * (1.0 - gone);
     vec2 star = fract(q * 1.9) - 0.5, whose = floor(q * 1.9);
-    glows += vec3(0.75, 0.8, 0.95) * water * dark * step(0.9, hash(whose)) * smoothstep(0.09, 0.02, length(star + (vec2(hash(whose + 3.0), hash(whose + 9.0)) - 0.5) * 0.7));
-  `,
+    glows += vec3(0.75, 0.8, 0.95) * dark * (1.0 - wet) * step(0.9, hash(whose)) * smoothstep(0.09, 0.02, length(star + (vec2(hash(whose + 3.0), hash(whose + 9.0)) - 0.5) * 0.7));
+    gl_FragColor = seen(colour, at, at, vec3(0.0, 1.0, 0.0), glows);
+  }
+`;
+
+const CASTS = 'varying float is, high; void main() { if (is < 0.06 || high < 0.03) discard; gl_FragColor = vec4(1.0); }';
+
+function paintOf(fragment, own) {
+  const uniforms = { ...all, high_: all.high, ...own };
+  const paint = new THREE.ShaderMaterial({ uniforms, vertexShader: MOVES, fragmentShader: fragment, side: THREE.DoubleSide });
+  // The same, as the sun sees it.
+  const casts = new THREE.ShaderMaterial({ uniforms, vertexShader: MOVES, fragmentShader: CASTS, side: THREE.DoubleSide });
+  return { paint, casts };
+}
+
+// ---- what of it holds together ----
+
+// Too wide to be one thing: the ground, a wall, a path. Each corner of those makes way by itself.
+const WIDE = 7;
+const BY_ITSELF = 999;
+// So low that it never has to make way.
+const STAYS = -1;
+
+// Everything that hangs together makes way as one. Found by the corners its faces share.
+function holding(mesh, middles) {
+  const { position } = mesh.geometry.attributes, corners = mesh.geometry.index.array, many = position.count, dot = new THREE.Vector3();
+  const [where, same, known] = [new Float32Array(many * 3), new Uint32Array(many), new Map()];
+  for (let k = 0; k < many; k++) {
+    dot.fromBufferAttribute(position, k).applyMatrix4(mesh.matrixWorld).toArray(where, k * 3);
+    // Three numbers in one that is still exact.
+    const key = (Math.round((dot.x + 100) * 250) * 65536 + Math.round((dot.y + 100) * 250)) * 65536 + Math.round((dot.z + 100) * 250);
+    same[k] = known.get(key) ?? (known.set(key, k), k);
+  }
+  const first = (k) => {
+    while (same[k] !== k) k = same[k] = same[same[k]];
+    return k;
+  };
+  for (let k = 0; k < corners.length; k += 3) for (const other of [corners[k + 1], corners[k + 2]]) same[first(other)] = first(corners[k]);
+  const boxes = new Map(), covers = new Map(), stands = new Float32Array(many * 3);
+  for (let k = 0; k < many; k++) {
+    const [x, z, y, of] = [where[k * 3], where[k * 3 + 2], where[k * 3 + 1] - GROUND, first(k)], box = boxes.get(of);
+    if (box) [box[0], box[1], box[2], box[3], box[4], box[5]] = [Math.min(box[0], x), Math.max(box[1], x), Math.min(box[2], z), Math.max(box[3], z), Math.max(box[4], y), Math.min(box[5], y)];
+    else boxes.set(of, [x, x, z, z, y, y]);
+  }
+  const [one, two] = [new THREE.Vector3(), new THREE.Vector3()];
+  for (let k = 0; k < corners.length; k += 3) {
+    const [a, b, c] = [corners[k] * 3, corners[k + 1] * 3, corners[k + 2] * 3], of = first(corners[k]);
+    one.set(where[b] - where[a], where[b + 1] - where[a + 1], where[b + 2] - where[a + 2]);
+    two.set(where[c] - where[a], where[c + 1] - where[a + 1], where[c + 2] - where[a + 2]);
+    covers.set(of, (covers.get(of) ?? 0) + one.cross(two).length() / 2);
+  }
+  // Posts and wires hide nothing, so they stay where they are.
+  const isThin = (of, box) => { const long = Math.max(box[1] - box[0], box[3] - box[2], box[4] - box[5]); return long > 1.2 && covers.get(of) < long * 0.5; };
+  // A thing of several parts goes as its widest one does: a lid with its barrel, a pot with its shelf.
+  const across = ([left, right, back, front]) => Math.max(right - left, front - back);
+  const wide = [...boxes].filter(([of, box]) => across(box) > 0.9 && across(box) <= WIDE && !isThin(of, box)).sort(([, a], [, b]) => across(b) - across(a)).map(([, box]) => ({ box, top: box[4] }));
+  const partOf = ([left, right, back, front]) => wide.find(({ box }) => (left + right) / 2 > box[0] - 0.5 && (left + right) / 2 < box[1] + 0.5 && (back + front) / 2 > box[2] - 0.5 && (back + front) / 2 < box[3] + 0.5);
+  // What stands much higher is only beside it.
+  const parts = new Map([...boxes].map(([of, box]) => [of, across(box) > WIDE ? null : partOf(box)]).map(([of, part]) => [of, part && boxes.get(of)[4] < part.box[4] * 1.6 + 0.3 ? part : null]));
+  // Leaves up in the air belong to the tree that is nearest.
+  const trees = wide.filter(({ box }) => box[4] > 3 && box[5] < 0.6);
+  for (const [of, box] of boxes) if (trees.length && box[5] > 0.9 && across(box) < 2) {
+    const far = (tree) => Math.hypot(box[0] + box[1] - tree.box[0] - tree.box[1], box[2] + box[3] - tree.box[2] - tree.box[3]) / 2;
+    const nearest = trees.reduce((one, other) => (far(other) < far(one) ? other : one));
+    if (far(nearest) < 5) parts.set(of, nearest);
+  }
+  for (const [of, part] of parts) if (part) part.top = Math.max(part.top, boxes.get(of)[4]);
+  const held = new Map([...boxes].map(([of, itself]) => {
+    const part = parts.get(of), [left, right, back, front] = part?.box ?? itself, top = part?.top ?? itself[4];
+    const at = [(left + right) / 2, (back + front) / 2];
+    // What is on a house goes with the house.
+    const house = middles.find(({ box }) => at[0] > box.min.x - 0.6 && at[0] < box.max.x + 0.6 && at[1] > box.min.z - 0.6 && at[1] < box.max.z + 0.6);
+    return [of, house ? house.at : !part && isThin(of, itself) ? [...at, STAYS] : Math.max(right - left, front - back) > WIDE ? [BY_ITSELF, 0, 0] : [...at, top]];
+  }));
+  for (let k = 0; k < many; k++) stands.set(held.get(first(k)), k * 3);
+  return stands;
+}
+
+const every = (many, at) => {
+  const stands = new Float32Array(many * 3);
+  for (let k = 0; k < many; k++) stands.set(at, k * 3);
+  return stands;
 };
-// Where the river lies, seen from where the room is first looked at: behind it, from one side to the other.
-const bed = (across) => 15 + Math.sin(across * 0.13 + 0.6) * 3.4 + Math.sin(across * 0.05) * 2.5;
-const BED = 'float bed(float across) { return 15.0 + sin(across * 0.13 + 0.6) * 3.4 + sin(across * 0.05) * 2.5; }';
 
-const landPaint = (name) => new THREE.ShaderMaterial({
-  uniforms: all, vertexShader: LAND,
-  fragmentShader: `${BOTH} ${BED}
-    varying vec3 at;
-    void main() {
-      vec2 q = at.xz - ${MIDDLE.toFixed(1)};
-      float far = length(q);
-      vec3 colour, glows = vec3(0.0);
-      ${lands[name]}
-      gl_FragColor = seen(colour, vec3(0.0, 1.0, 0.0), far, glows);
-    }`,
-});
+// ---- what moves and lights up, by its name ----
 
-// ---- what stands there, made of a few simple shapes ----
+const kindOf = (name) => name.split(/[- ]/)[0];
+// How much the wind bends each.
+const SWAYS = { trunk: 0.35, far: 0.3, willow: 1.6, reeds: 9, lilies: 0.4, plants: 9 };
+// They go as one, from where they stand.
+const AS_ONE = ['trunk', 'willow', 'boat', 'tank'];
+// They go elsewhere, so where they are is where they stand.
+const GOES = ['car', 'train', 'ducks'];
+// What hangs between two posts stays with them.
+const HANGS = ['bulbs', 'washing'];
+const wave = (every_, from = 0) => Math.sin((lives.value / every_ + from) * TAU);
+const chance = (nth) => { const is = Math.sin(nth * 78.233 + 4.1) * 43758.5453; return is - Math.floor(is); };
 
-const colourOf = (hex) => new THREE.Color(hex).toArray();
-let last = 3;
-const some = () => (last = last * 48271 % 2147483647) / 2147483647;
-const from = (low, high) => mix(low, high, some());
-const pick = (list) => list[Math.floor(some() * list.length)];
+// Each is told of itself, how dark it is, and the hour. What it answers is how much it glows.
+const LIVES = {
+  lantern: ({ node, nth }) => {
+    const much = 0.035 + weather.wind.at * 0.16;
+    node.rotation.set(wave(3.1, nth * 0.37) * much, 0, wave(2.6, nth * 0.61) * much);
+  },
+  flame: ({ node, scale }, dark) => {
+    const big = mix(0.55, 1, dark);
+    node.scale.set(scale.x * big * (1 + wave(0.37) * 0.05), scale.y * big * (1 + wave(0.29) * 0.1 + wave(0.83) * 0.08), scale.z * big);
+    return mix(0.3, 0.5, dark) * (1 + wave(0.23) * 0.1);
+  },
+  // Now and then they open, look about, close once or twice and are gone.
+  eyes: ({ node, scale }, dark) => {
+    const at = lives.value % 31, open = smooth(6, 6.4, at) * (1 - smooth(13.5, 13.8, at)), shuts = [8.4, 11.2, 11.6].some((one) => at > one && at < one + 0.14);
+    node.visible = dark > 0.55 && open > 0;
+    node.scale.y = scale.y * (shuts ? 0.06 : open);
+    return node.visible ? 0.9 : 0;
+  },
+  sign: ({}, dark) => dark * (0.8 + 0.2 * wave(4.6)),
+  tv: ({}, dark) => dark * (0.55 + 0.3 * noiseAt(lives.value * 2.4)),
+  // Some go on early and off late, each group at its own time.
+  lit: ({ nth }, dark, at) => {
+    const on = smooth(0.12 + nth * 0.17, 0.3 + nth * 0.17, dark), late = at < 12 ? at + 24 : at, off = 22.8 + nth * 0.9;
+    return on * (nth === 3 ? 1 : 1 - smooth(off, off + 0.2, late) * smooth(12, 13, late));
+  },
+  someone: ({ node, stood }, dark) => {
+    node.visible = dark > 0.35;
+    node.position.x = stood.x + wave(23) * 0.12;
+  },
+  washing: () => {},
+  car: ({ node, stood, runs, nth }, dark) => {
+    const speed = 4.2 + chance(nth) * 2.4, gone = (lives.value * speed + chance(nth + 20) * runs) % runs;
+    node.position.copy(stood).addScaledVector(ahead(node), gone);
+    node.visible = dark > 0.05;
+    return dark * smooth(0, 3, gone) * (1 - smooth(runs - 3, runs, gone));
+  },
+  // It comes by, and then not for a while.
+  train: ({ node, stood, runs }, dark) => {
+    const gone = lives.value % 55 * 6.5;
+    node.visible = gone < runs;
+    node.position.copy(stood).addScaledVector(ahead(node), Math.min(gone, runs));
+    return dark;
+  },
+  boat: ({ node, stood }) => {
+    node.position.y = stood.y + wave(3.4) * 0.025;
+    node.rotation.set(wave(4.1) * 0.02, node.userData.turn.y, wave(2.9, 0.3) * (0.03 + weather.wind.at * 0.04));
+  },
+  ducks: ({ node, stood }) => {
+    const [along, across] = [wave(44) * 1.5, wave(27, 0.2) * 0.18];
+    node.position.set(stood.x + (along + across) * Math.SQRT1_2, stood.y + wave(2.3) * 0.012, stood.z + (across - along) * Math.SQRT1_2);
+  },
+};
+const noiseAt = (at) => { const cell = Math.floor(at); return mix(chance(cell), chance(cell + 1), smooth(0, 1, at - cell)) * 2 - 1; };
+const forward = new THREE.Vector3();
+const ahead = (node) => forward.set(0, 0, 1).applyQuaternion(node.quaternion);
 
-class Shape {
-  spots = [];
-  normals = [];
-  tints = [];
+// ---- what is so small that it is only a dot, or only light ----
 
-  corner(at, faces, tint, glows) {
-    this.spots.push(...at);
-    this.normals.push(...faces);
-    this.tints.push(...tint, glows);
-  }
-
-  face(corners, tint, glows = 0) {
-    const [a, b, c] = corners, [u, v] = [b, c].map((one) => one.map((n, k) => n - a[k]));
-    const faces = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], long = Math.hypot(...faces) || 1;
-    for (let k = 1; k + 1 < corners.length; k++) for (const at of [a, corners[k], corners[k + 1]]) this.corner(at, faces.map((n) => n / long), tint, glows);
-    return this;
-  }
-
-  // Its middle on the floor of it.
-  box([x, y, z], [w, h, d], tint, glows = 0) {
-    const [l, r, b, t, n, f] = [x - w / 2, x + w / 2, y, y + h, z - d / 2, z + d / 2];
-    this.face([[l, t, f], [r, t, f], [r, t, n], [l, t, n]], tint, glows);
-    this.face([[l, b, f], [r, b, f], [r, t, f], [l, t, f]], tint, glows);
-    this.face([[r, b, n], [l, b, n], [l, t, n], [r, t, n]], tint, glows);
-    this.face([[r, b, f], [r, b, n], [r, t, n], [r, t, f]], tint, glows);
-    return this.face([[l, b, n], [l, b, f], [l, t, f], [l, t, n]], tint, glows);
-  }
-
-  // Round, from one height to another, each as wide as it says.
-  round([x, y, z], [below, above], high, sides, tint, glows = 0) {
-    const at = (nth, wide, up) => [x + Math.sin(nth / sides * TAU) * wide, y + up, z + Math.cos(nth / sides * TAU) * wide];
-    for (let k = 0; k < sides; k++) {
-      const [a, b] = [at(k, below, 0), at(k + 1, below, 0)];
-      this.face(above ? [a, b, at(k + 1, above, high), at(k, above, high)] : [a, b, [x, y + high, z]], tint, glows);
+const DOTS = `
+  attribute vec2 own;
+  uniform float lives, comes, dark, dots, wind;
+  varying float shows, isSmoke;
+  void main() {
+    vec3 at = (modelMatrix * vec4(position, 1.0)).xyz;
+    isSmoke = own.y;
+    float across;
+    if (isSmoke > 0.5) {
+      float gone = fract(lives * 0.16 + own.x);
+      at += vec3(sin(lives * 0.7 + own.x * 20.0) * 0.12 + wind * gone * 1.6, 0.35 + gone * 2.9, cos(lives * 0.6 + own.x * 30.0) * 0.1 + wind * gone * 0.6);
+      across = 0.16 + gone * 0.5;
+      shows = smoothstep(0.0, 0.15, gone) * (1.0 - gone) * 0.16;
+    } else {
+      float t = lives * 0.35 + own.x * 40.0;
+      at += vec3(sin(t * 1.3) + sin(t * 0.61 + 2.0), sin(t * 0.9 + own.x * 9.0) * 0.45, cos(t * 1.1) + sin(t * 0.47)) * 0.6;
+      across = 0.11;
+      shows = smoothstep(0.35, 0.8, dark) * smoothstep(0.1, 0.9, sin(lives * (0.9 + own.x * 0.8) + own.x * 60.0) * 0.5 + 0.5);
     }
-    if (above) this.face(Array.from({ length: sides }, (_, k) => at(k, above, high)), tint, glows);
-    return this;
+    shows *= comes;
+    vec4 seen = viewMatrix * vec4(at, 1.0);
+    gl_Position = projectionMatrix * seen;
+    gl_PointSize = max(2.0, across * projectionMatrix[1][1] * dots / -seen.z);
   }
+`;
+const DOT = `
+  uniform float dark;
+  varying float shows, isSmoke;
+  void main() {
+    float near = max(0.0, 1.0 - length(gl_PointCoord - 0.5) * 2.0);
+    vec3 colour = isSmoke > 0.5 ? mix(vec3(0.82, 0.82, 0.84), vec3(0.3, 0.3, 0.36), dark) : mix(vec3(0.75, 0.9, 0.3), vec3(1.0, 1.0, 0.8), smoothstep(0.6, 1.0, near));
+    gl_FragColor = vec4(colour, shows * (isSmoke > 0.5 ? near : near * near * 1.6));
+  }
+`;
+const dots = { value: 1 };
 
-  // A lump of leaves or a stone. The lower it is, the darker.
-  lump([x, y, z], [w, h, d], tint, uneven = 0.12) {
-    const ball = new THREE.IcosahedronGeometry(1, 1).attributes.position, bent = new Map();
-    const at = (k) => {
-      const p = [ball.getX(k), ball.getY(k), ball.getZ(k)], key = p.map((n) => n.toFixed(2)).join();
-      if (!bent.has(key)) bent.set(key, 1 + (some() - 0.5) * 2 * uneven);
-      return p.map((n, axis) => n * bent.get(key) * [w, h, d][axis] + [x, y, z][axis]);
-    };
-    for (let k = 0; k < ball.count; k += 3) {
-      const corners = [at(k), at(k + 1), at(k + 2)], up = (corners.reduce((sum, one) => sum + one[1], 0) / 3 - y) / h;
-      this.face(corners, tint.map((part) => part * mix(0.72, 1.12, up * 0.5 + 0.5)));
+function dotsOf(flies, fire) {
+  const [spots, own] = [[], []], at = new THREE.Vector3();
+  for (const [nth, fly] of flies.entries()) spots.push(...fly.getWorldPosition(at).toArray()), own.push(chance(nth), 0);
+  if (fire) for (let k = 0; k < 9; k++) spots.push(...fire.getWorldPosition(at).toArray()), own.push(k / 9, 1);
+  if (!spots.length) return null;
+  const shape = new THREE.BufferGeometry();
+  shape.setAttribute('position', new THREE.BufferAttribute(new Float32Array(spots), 3));
+  shape.setAttribute('own', new THREE.BufferAttribute(new Float32Array(own), 2));
+  const made = new THREE.Points(shape, new THREE.ShaderMaterial({ uniforms: { ...all, dots }, vertexShader: DOTS, fragmentShader: DOT, transparent: true, depthWrite: false }));
+  Object.assign(made, { frustumCulled: false, renderOrder: 1 });
+  return made;
+}
+
+// The sun in soft beams between the trees, by day and gone toward evening. Each always turns to whoever looks.
+const BEAM = `
+  attribute vec3 foot;
+  uniform vec3 way;
+  varying vec2 on;
+  varying float strong;
+  void main() {
+    vec3 along = normalize(way + vec3(0.0, 0.35, 0.0)), from = foot, eye = cameraPosition - from;
+    vec3 across = normalize(cross(along, eye));
+    on = uv;
+    strong = 0.6 + 0.4 * fract(foot.x * 3.7);
+    gl_Position = projectionMatrix * viewMatrix * vec4(from + along * uv.y * 11.0 + across * position.x * (0.5 + uv.y * 0.9), 1.0);
+  }
+`;
+const LIGHT = `
+  uniform vec3 sunny;
+  uniform float comes, lives, wet;
+  varying vec2 on;
+  varying float strong;
+  void main() {
+    float side = 1.0 - abs(on.x - 0.5) * 2.0, much = side * side * smoothstep(0.0, 0.25, on.y) * smoothstep(1.0, 0.4, on.y);
+    vec3 light = sunny * 0.055 * much * strong * (0.85 + 0.15 * sin(lives * 0.4 + strong * 20.0)) * comes * (1.0 - wet);
+    // Only as solid as it is bright, or it would be black where nothing but the sky is behind it.
+    gl_FragColor = vec4(light, max(light.r, max(light.g, light.b)));
+  }
+`;
+const BEAMS = [[-11.5, -7.5], [-7.2, -12.4], [-13.5, 1.5], [1.8, -13.2], [-10.2, -11.5], [11.8, -6.4], [-5.8, 12.2]];
+function beams() {
+  const shape = new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(2.4, 1));
+  shape.setAttribute('foot', new THREE.InstancedBufferAttribute(new Float32Array(BEAMS.flatMap(([x, z]) => [x + MIDDLE, GROUND, z + MIDDLE])), 3));
+  shape.instanceCount = BEAMS.length;
+  const made = new THREE.Mesh(shape, new THREE.ShaderMaterial({ uniforms: all, vertexShader: BEAM, fragmentShader: LIGHT, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, premultipliedAlpha: true, side: THREE.DoubleSide }));
+  Object.assign(made, { frustumCulled: false, renderOrder: 1 });
+  return made;
+}
+
+// ---- a place, from its file ----
+
+// What is drawn under that name, and not under another one inside it.
+function meshesOf(node) {
+  const found = [], look = (one) => { for (const child of one.children) if (child.isMesh) found.push(child); else if (!child.name) look(child); };
+  look(node);
+  return found;
+}
+
+async function build(name) {
+  const { made: group } = await readModel(`../places/${name}/${name}.glb`, false);
+  group.updateMatrixWorld(true);
+  const place = { group, moving: [], lamps: [], casts: [], paints: [] }, seenOf = {}, flies = [];
+  const nodes = [], houses = [];
+  let fire = null;
+  group.traverse((node) => {
+    if (node.isMesh || !node.name) return;
+    nodes.push(node);
+    if (kindOf(node.name) === 'house') {
+      const box = new THREE.Box3().setFromObject(node);
+      houses.push({ box, at: [(box.min.x + box.max.x) / 2, (box.min.z + box.max.z) / 2, box.max.y - GROUND] });
     }
-    return this;
-  }
-}
-
-const HOLDS = [['stands', 4], ['dye', 4], ['big', 3]];
-
-// Many of one shape. Each is told where it stands, how it is turned and how big it is.
-function many(shape, places, { sways = 0, paint = PLAIN } = {}) {
-  const made = new THREE.InstancedBufferGeometry();
-  for (const [name, wide, numbers] of [['position', 3, shape.spots], ['normal', 3, shape.normals], ['tint', 4, shape.tints]]) {
-    made.setAttribute(name, new THREE.BufferAttribute(new Float32Array(numbers), wide));
-  }
-  for (const [name, wide] of HOLDS) made.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(places.flatMap((place) => place[name])), wide));
-  made.instanceCount = places.length;
-  const mesh = new THREE.Mesh(made, new THREE.ShaderMaterial({ uniforms: { ...all, sways: { value: sways } }, vertexShader: THING, fragmentShader: paint }));
-  mesh.frustumCulled = false;
-  return mesh;
-}
-
-const put = (x, z, big = 1, { turn = some() * TAU, dye = [1, 1, 1], y = 0 } = {}) => (
-  { x, z, stands: [x + MIDDLE, GROUND + y, z + MIDDLE, turn], big: Array.isArray(big) ? big : [big, big, big], dye: [...dye, some()] });
-
-// All round, about so far apart, wherever `may` says. Never on a line.
-function scatter(apart, may, make) {
-  const places = [], most = Math.ceil(GONE / apart);
-  for (let i = -most; i <= most; i++) for (let j = -most; j <= most; j++) {
-    const [x, z] = [(i + from(-0.42, 0.42)) * apart, (j + from(-0.42, 0.42)) * apart], far = Math.hypot(x, z);
-    if (far < GONE - 1 && may(x, z, far)) places.push(make(x, z, far));
-  }
-  return places;
-}
-
-const [BARK, STONE, GRASS] = [colourOf('#6b4f3a'), colourOf('#8d8f92'), colourOf('#5f8a43')];
-
-function conifer(tiers, tint) {
-  const shape = new Shape().round([0, 0, 0], [0.13, 0.1], 0.5, 5, BARK);
-  for (let k = 0; k < tiers; k++) {
-    const share = k / tiers, wide = mix(0.86, 0.34, share);
-    shape.round([0, 0.38 + k * 0.58, 0], [wide, 0], mix(1.15, 0.95, share), 8, tint.map((part) => part * mix(0.78, 1.14, share)));
-  }
-  return shape;
-}
-
-const roundTree = (tint) => new Shape().round([0, 0, 0], [0.12, 0.08], 1.1, 5, BARK).lump([0, 1.75, 0], [0.85, 0.8, 0.85], tint)
-  .lump([0.5, 1.35, 0.2], [0.5, 0.42, 0.5], tint).lump([-0.42, 1.45, -0.28], [0.48, 0.42, 0.48], tint);
-const bush = (tint) => new Shape().lump([0, 0.22, 0], [0.5, 0.36, 0.46], tint).lump([0.36, 0.16, 0.16], [0.32, 0.26, 0.3], tint);
-const stone = () => new Shape().lump([0, 0.12, 0], [0.42, 0.3, 0.34], STONE, 0.22);
-function blades(tint, high = 0.42) {
-  const shape = new Shape();
-  for (let k = 0; k < 6; k++) {
-    const [turn, out] = [k / 6 * TAU, 0.1], [x, z] = [Math.sin(turn) * out, Math.cos(turn) * out], [a, b] = [Math.cos(turn) * 0.035, -Math.sin(turn) * 0.035];
-    const tip = [x * 2.4, high * (0.75 + 0.25 * (k % 3) / 2), z * 2.4];
-    shape.face([[x - a, 0, z - b], [x + a, 0, z + b], tip], tint).face([[x + a, 0, z + b], [x - a, 0, z - b], tip], tint);
-  }
-  return shape;
-}
-
-const [CAMP, FIRE] = [[3.4, -12.2], [4.6, -9.6]];
-function forest() {
-  const onPath = (x, z) => Math.abs(z - x * 0.35 - Math.sin(x * 0.24) * 2.6 - 1.5) < 1.5;
-  const inCamp = (x, z) => Math.hypot(x - CAMP[0], z - CAMP[1]) < 2.4 || Math.hypot(x - FIRE[0], z - FIRE[1]) < 1.6;
-  const wood = (x, z, far) => far > CLEAR + 0.6 && !onPath(x, z) && !inCamp(x, z);
-  const tall = (x, z, far) => put(x, z, from(0.85, 1.25) * mix(0.95, 1.45, smooth(CLEAR, 30, far)));
-  const kinds = [0, 1, 2, 3].map(() => []);
-  for (const place of scatter(2.15, wood, tall)) kinds[pick([0, 0, 0, 1, 1, 2, 3])].push(place);
-  const near = (x, z, far) => far > 7.6 && far < 24 && !onPath(x, z) && !inCamp(x, z);
-  const mushroom = new Shape().round([0, 0, 0], [0.05, 0.04], 0.16, 5, colourOf('#efe4d0')).round([0, 0.14, 0], [0.15, 0], 0.12, 7, colourOf('#c4574a'));
-  const log = new Shape();
-  for (const x of [-0.55, 0.55]) log.box([x, 0, 0], [0.16, 0.16, 0.5], BARK);
-  log.box([0, 0.14, 0], [1.7, 0.3, 0.34], colourOf('#7d5d43')).box([0.86, 0.17, 0], [0.03, 0.24, 0.27], colourOf('#d9b98c'));
-  // Somebody is out here tonight.
-  const [cloth, inside] = [colourOf('#d98a4e'), colourOf('#f7cf85')], tent = new Shape();
-  for (const side of [-1, 1]) {
-    const wall = [[side * 0.95, 0, 1.1], [side * 0.95, 0, -1.1], [0, 1.35, -1.1], [0, 1.35, 1.1]];
-    tent.face(side > 0 ? wall : wall.toReversed(), cloth, 0.22);
-  }
-  tent.face([[0.95, 0, -1.1], [-0.95, 0, -1.1], [0, 1.35, -1.1]], cloth, 0.22).face([[-0.95, 0, 1.08], [0.95, 0, 1.08], [0, 1.35, 1.08]], cloth, 0.22)
-    .face([[-0.36, 0, 1.1], [0.36, 0, 1.1], [0, 1.05, 1.1]], inside, 0.85);
-  const fire = new Shape();
-  for (let k = 0; k < 7; k++) fire.lump([Math.sin(k / 7 * TAU) * 0.42, 0.06, Math.cos(k / 7 * TAU) * 0.42], [0.13, 0.1, 0.13], STONE);
-  for (const turn of [0, 2.1, 4.2]) fire.round([Math.sin(turn) * 0.12, 0, Math.cos(turn) * 0.12], [0.06, 0.05], 0.3, 5, BARK);
-  fire.round([0, 0.1, 0], [0.2, 0], 0.62, 5, colourOf('#f0903c'), 1).round([0.08, 0.1, 0.06], [0.12, 0], 0.4, 5, colourOf('#ffd873'), 1);
-  return [
-    many(tent, [put(...CAMP, 1.15, { turn: 0.85 })]),
-    many(fire, [put(...FIRE, 1.1)]),
-    many(conifer(4, colourOf('#3f7350')), kinds[0], { sways: 1 }),
-    many(conifer(3, colourOf('#5a8a4b')), kinds[1], { sways: 1 }),
-    many(roundTree(colourOf('#7fa04a')), kinds[2], { sways: 1.2 }),
-    many(roundTree(colourOf('#c08a45')), kinds[3], { sways: 1.2 }),
-    many(bush(colourOf('#54803f')), scatter(3.4, (x, z, far) => near(x, z, far) && far > 8.6, (x, z) => put(x, z, from(0.7, 1.4))), { sways: 0.4 }),
-    many(blades(GRASS), scatter(0.95, near, (x, z) => put(x, z, from(0.7, 1.3))), { sways: 5 }),
-    many(stone(), scatter(5.2, near, (x, z) => put(x, z, from(0.5, 1.5)))),
-    many(mushroom, scatter(3.6, (x, z, far) => near(x, z, far) && far < 14, (x, z) => put(x, z, from(0.8, 1.5)))),
-    many(log, [put(-9.4, -3.4, 1, { turn: 0.5 }), put(6.5, -9.9, 1, { turn: 1.5 })]),
-  ];
-}
-
-const WALLS = ['#e9d8c0', '#d9a58c', '#c9b8a6', '#b9c4b0', '#a8b8c6', '#e3c49a', '#c79a94', '#d6cfc6', '#9fb0a8'].map(colourOf);
-
-function city() {
-  const [houses, roofs, tanks, trees, lamps, cars] = [[], [], [], [], [], []];
-  const DYES = ['#c2574c', '#e0b04c', '#5b87a8', '#e8e2d6', '#5f8f78'].map(colourOf);
-  const most = Math.floor(GONE / 8);
-  for (let i = -most; i <= most; i++) for (let j = -most; j <= most; j++) {
-    const [x, z] = [i * 8, j * 8], far = Math.hypot(x, z);
-    // Where the streets meet, at one corner of each block.
-    const meets = [x + 4, z + 4];
-    if (Math.max(...meets.map(Math.abs)) > 11 && Math.hypot(...meets) < GONE - 2) {
-      for (const [a, b] of [[-1.45, -1.45], [1.45, 1.45]]) lamps.push(put(meets[0] + a, meets[1] + b, 1, { turn: Math.atan2(-a, -b) }));
-      if (some() < 0.7) cars.push(put(meets[0] + 0.55, meets[1] + from(2, 5), 1, { turn: 0, dye: pick(DYES) }));
-      if (some() < 0.7) cars.push(put(meets[0] + from(2, 5), meets[1] - 0.55, 1, { turn: TAU / 4, dye: pick(DYES) }));
-    }
-    if (Math.max(Math.abs(i), Math.abs(j)) < 2 || far > GONE - 3) continue;
-    // Now and then a small park.
-    if (some() < 0.13) {
-      for (let k = 0; k < 7; k++) trees.push(put(x + from(-2.2, 2.2), z + from(-2.2, 2.2), from(0.8, 1.15)));
+  });
+  const spot = new THREE.Vector3();
+  for (const node of nodes) {
+    const kind = kindOf(node.name), nth = (seenOf[kind] = (seenOf[kind] ?? -1) + 1);
+    if (kind === 'light') {
+      const [, tint, strong] = node.name.split(' ');
+      place.lamps.push({ node, tint: new THREE.Color(tint), strong: parseFloat(strong), of: kindOf(node.parent.name) });
       continue;
     }
-    const lots = pick([[[0, 0, 5.2, 5.2]], [[-1.35, 0, 2.5, 5.2], [1.35, 0, 2.5, 5.2]], [[0, -1.35, 5.2, 2.5], [0, 1.35, 5.2, 2.5]],
-      [[-1.35, -1.35, 2.5, 2.5], [1.35, -1.35, 2.5, 2.5], [-1.35, 1.35, 2.5, 2.5], [1.35, 1.35, 2.5, 2.5]]]);
-    for (const [a, b, w, d] of lots) {
-      // Whole storeys, so no window is cut.
-      const storeys = Math.round(mix(2.6, 9, smooth(14, 36, far)) * from(0.65, 1.45)), high = storeys * 0.58 + 0.3, dye = pick(WALLS);
-      const at = [x + a, z + b], turn = { turn: 0, dye };
-      houses.push(put(...at, [w, high, d], turn));
-      roofs.push(put(...at, [w + 0.14, 1, d + 0.14], { ...turn, y: high }));
-      for (let k = from(0, 2.6) | 0; k > 0; k--) tanks.push(put(at[0] + from(-0.3, 0.3) * w, at[1] + from(-0.3, 0.3) * d, from(0.7, 1.15), { y: high + 0.12, turn: 0 }));
+    if (kind === 'firefly') flies.push(node);
+    if (kind === 'flame') fire = node;
+    const glows = { value: 0 };
+    if (LIVES[kind]) {
+      node.userData.turn = node.rotation.clone();
+      place.moving.push({ kind, node, nth, glows, stood: node.position.clone(), scale: node.scale.clone(), runs: parseFloat(node.name.split(' ')[1]) || 0 });
+    }
+    const holds = [kind, kindOf(node.parent?.name ?? '')].find((one) => AS_ONE.includes(one));
+    const holder = holds === kind ? node : node.parent;
+    for (const mesh of meshesOf(node)) {
+      const { geometry, material } = mesh, many = geometry.attributes.position.count;
+      const stands = GOES.includes(kind) ? every(many, [BY_ITSELF, 0, 0]) : HANGS.includes(kind) ? every(many, [MIDDLE + 8, MIDDLE, STAYS]) : holds ? every(many, [holder.getWorldPosition(spot).x, spot.z, new THREE.Box3().setFromObject(holder).max.y - GROUND]) : holding(mesh, houses);
+      geometry.setAttribute('stands', new THREE.BufferAttribute(stands, 3));
+      const isLamp = material.name === 'lamp';
+      // What moves by itself says how much it glows. The rest of the lamps come on with the dark.
+      const { paint, casts } = kind === 'water' ? paintOf(WATER, { sways: { value: 0 }, waves: { value: 0 }, line: { value: 0 } }) : paintOf(THING, {
+        dye: { value: new THREE.Vector3().setFromColor(material.color) }, glow: { value: new THREE.Vector3().setFromColor(material.emissive) },
+        glows: isLamp ? (LIVES[kind] && kind !== 'lantern' ? glows : lampsGlow) : { value: 0 },
+        sways: { value: SWAYS[kind] ?? 0 }, waves: { value: kind === 'washing' ? 1 : 0 }, line: { value: node.getWorldPosition(spot).y },
+      });
+      if (kind === 'flame') paint.uniforms.glows = casts.uniforms.glows = glows;
+      Object.assign(mesh, { material: paint, frustumCulled: false, castShadow: false, receiveShadow: false });
+      // The far wood and the far houses would only shade each other.
+      if (!isLamp && !['far', 'street', 'water', 'flame', 'eyes', 'car', 'train', 'lit', 'someone'].includes(kind)) place.casts.push([mesh, casts, paint]);
     }
   }
-  // Trees along the square.
-  for (let k = -4; k <= 4; k++) for (const [x, z] of [[k * 2.3, -10], [k * 2.3, 10], [-10, k * 2.3], [10, k * 2.3]]) if (k % 2 === 0) trees.push(put(x, z, from(0.85, 1.05)));
-  const white = [1, 1, 1], iron = colourOf('#3f444d');
-  const lamp = new Shape().round([0, 0, 0], [0.05, 0.04], 1.5, 5, iron).box([0, 1.46, 0.16], [0.06, 0.05, 0.42], iron).box([0, 1.38, 0.32], [0.13, 0.08, 0.2], colourOf('#f6e3b5'), 1);
-  const car = new Shape().box([0, 0.1, 0], [0.52, 0.24, 1.1], white).box([0, 0.34, -0.06], [0.44, 0.2, 0.58], colourOf('#3a4652'))
-    .box([-0.16, 0.18, 0.55], [0.1, 0.07, 0.02], colourOf('#fff1c9'), 0.9).box([0.16, 0.18, 0.55], [0.1, 0.07, 0.02], colourOf('#fff1c9'), 0.9);
-  for (const [x, z] of [[-0.25, 0.33], [0.25, 0.33], [-0.25, -0.33], [0.25, -0.33]]) car.box([x, 0, z], [0.08, 0.2, 0.22], colourOf('#23262b'));
-  const tank = new Shape().round([0, 0.25, 0], [0.26, 0.26], 0.42, 8, colourOf('#9b7457')).round([0, 0.67, 0], [0.3, 0], 0.18, 8, colourOf('#6d5647'));
-  for (const [x, z] of [[-0.15, -0.15], [0.15, -0.15], [-0.15, 0.15], [0.15, 0.15]]) tank.box([x, 0, z], [0.04, 0.26, 0.04], iron);
-  return [
-    many(new Shape().box([0, 0, 0], [1, 1, 1], white), houses, { paint: HOUSE }),
-    many(new Shape().box([0, 0, 0], [1, 0.12, 1], [0.8, 0.78, 0.78]), roofs),
-    many(tank, tanks),
-    many(roundTree(colourOf('#6f9a52')), trees, { sways: 1.2 }),
-    many(lamp, lamps),
-    many(car, cars),
-  ];
+  place.lamps.length = Math.min(place.lamps.length, LIGHTS);
+  for (const more of [dotsOf(flies, fire), name === 'forest' && beams()]) if (more) group.add(more);
+  group.visible = false;
+  return place;
 }
+const lampsGlow = { value: 0 };
 
-function river() {
-  const S = Math.SQRT1_2;
-  // How far from the middle of the water, seen as the river lies.
-  const off = (x, z) => Math.abs(-(x + z) * S - bed((x - z) * S));
-  const at = (across, along) => [(across - along) * S, (-across - along) * S];
-  const land = (far, apart) => (x, z, out) => out > far && off(x, z) > apart;
-  const reeds = blades(colourOf('#7d9a4c'), 1.05).round([0.06, 0.5, 0], [0.035, 0.03], 0.34, 5, colourOf('#7a4f33')).round([-0.1, 0.4, 0.08], [0.035, 0.03], 0.3, 5, colourOf('#7a4f33'));
-  const plank = colourOf('#a97e58'), rail = colourOf('#8a6344'), bridge = new Shape();
-  // It rises a little in the middle.
-  const rises = (z) => 0.95 * Math.cos(z / 4.4 * Math.PI / 2) ** 0.8;
-  for (let k = -10; k <= 10; k++) bridge.box([0, rises(k * 0.4), k * 0.4], [1.5, 0.1, 0.34], plank.map((part) => part * (0.88 + 0.24 * some())));
-  for (const x of [-0.72, 0.72]) for (let k = -5; k <= 5; k++) {
-    bridge.box([x, rises(k * 0.8) - 0.02, k * 0.8], [0.09, 0.62, 0.09], rail);
-    if (k < 5) bridge.box([x, rises(k * 0.8 + 0.4) + 0.5, k * 0.8 + 0.4], [0.07, 0.07, 0.86], rail);
+// ---- its shadows ----
+
+const eye = new THREE.OrthographicCamera(-SHADE, SHADE, SHADE, -SHADE, 1, 90);
+let sheet = null, shadedFor = '', shadedAt = -1;
+
+// The sun looks at it whenever something there or the sun itself has moved.
+function castShadows(place) {
+  const { x, y, z } = all.way.value, moves = weather.wind.at > 0 || place.moving.some(({ kind }) => kind === 'washing' || kind === 'lantern');
+  const is = [there, ...[x, y, z].map((way) => way.toFixed(3)), ...all.toward.value.toArray().map((way) => way.toFixed(2)), comes.at.toFixed(2)].join();
+  if (is === shadedFor && !(moves && lives.value - shadedAt > 0.1)) return;
+  [shadedFor, shadedAt] = [is, lives.value];
+  if (!sheet) {
+    sheet = new THREE.WebGLRenderTarget(SHADE_DOTS, SHADE_DOTS, { depthTexture: new THREE.DepthTexture(SHADE_DOTS, SHADE_DOTS) });
+    all.shade.value = sheet.depthTexture;
   }
-  const boat = new Shape(), wood = colourOf('#b5523f'), inner = colourOf('#d8b088');
-  const hull = (t, wide, high) => { const w = Math.sqrt(Math.max(0, 1 - t * t)) * wide; return [[-w, high, t], [w, high, t]]; };
-  for (let k = -6; k < 6; k++) {
-    const [t, u] = [k / 6, (k + 1) / 6], [[a, b], [c, d]] = [hull(t, 0.42, 0.34), hull(u, 0.42, 0.34)], [[e, f], [g, h]] = [hull(t, 0.26, 0.02), hull(u, 0.26, 0.02)];
-    boat.face([a, e, g, c], wood).face([b, d, h, f], wood).face([a, c, g, e], inner).face([b, f, h, d], inner).face([[...e.with(1, 0.08)], [...g.with(1, 0.08)], [...h.with(1, 0.08)], [...f.with(1, 0.08)]], inner);
-  }
-  boat.box([0, 0.2, 0.05], [0.7, 0.05, 0.2], rail).box([0, 0.2, -0.45], [0.6, 0.05, 0.18], rail);
-  const [over, there] = [-7.5, 5.5], [spans, floats] = [at(over, bed(over)), at(there, bed(there) + 0.4)];
-  const cottage = new Shape().box([0, 0, 0], [2.4, 1.3, 1.8], colourOf('#efe3d0')).box([0.85, 1.6, 0.3], [0.32, 1, 0.32], colourOf('#a5776a'));
-  const [roof, light] = [colourOf('#b0604c'), colourOf('#f7d58c')];
-  cottage.face([[-1.4, 1.2, 1.1], [1.4, 1.2, 1.1], [1.4, 2.35, 0], [-1.4, 2.35, 0]], roof).face([[1.4, 1.2, -1.1], [-1.4, 1.2, -1.1], [-1.4, 2.35, 0], [1.4, 2.35, 0]], roof)
-    .face([[1.2, 1.3, 0.9], [1.2, 1.3, -0.9], [1.2, 2.25, 0]], colourOf('#efe3d0')).face([[-1.2, 1.3, -0.9], [-1.2, 1.3, 0.9], [-1.2, 2.25, 0]], colourOf('#efe3d0'))
-    .box([-0.6, 0.45, 0.91], [0.42, 0.46, 0.03], light, 0.8).box([0.65, 0.45, 0.91], [0.42, 0.46, 0.03], light, 0.8).box([0.02, 0, 0.91], [0.42, 0.85, 0.03], colourOf('#6f7f5c'));
-  const home = at(10.5, 9.5);
-  const free = (x, z) => Math.hypot(x - home[0], z - home[1]) > 3 && Math.hypot(x - spans[0], z - spans[1]) > 5;
-  const wide = land(CLEAR + 0.5, 4.6), trees = [[], [], []];
-  for (const place of scatter(4.3, (x, z, far) => wide(x, z, far) && free(x, z) && some() < 0.62, (x, z, far) => put(x, z, from(0.95, 1.4) * mix(1, 1.25, smooth(12, 34, far))))) trees[pick([0, 0, 1, 2])].push(place);
-  return [
-    many(roundTree(colourOf('#86a94f')), trees[0], { sways: 1.2 }),
-    many(roundTree(colourOf('#e2a3a0')), trees[1], { sways: 1.2 }),
-    many(conifer(4, colourOf('#4d8060')), trees[2], { sways: 1 }),
-    many(blades(GRASS), scatter(1.25, (x, z, far) => far > 7.8 && far < 26 && off(x, z) > 3.8, (x, z) => put(x, z, from(0.7, 1.3))), { sways: 5 }),
-    many(reeds, scatter(0.8, (x, z, far) => far > 8 && off(x, z) > 2.5 && off(x, z) < 3.1 && some() < 0.6 && free(x, z), (x, z) => put(x, z, from(0.75, 1.2))), { sways: 2.4 }),
-    many(stone(), scatter(1.7, (x, z, far) => far > 8 && off(x, z) > 2.2 && off(x, z) < 3.6 && some() < 0.45, (x, z) => put(x, z, from(0.4, 1.3)))),
-    many(bridge, [put(...spans, 1, { turn: TAU / 8 })]),
-    many(boat, [put(...floats, 1.25, { turn: -TAU / 8 + 0.35, y: -0.02 })]),
-    many(cottage, [put(...home, 1.15, { turn: TAU / 8 })]),
-  ];
+  eye.position.set(MIDDLE + x * 45, GROUND + y * 45, MIDDLE + z * 45);
+  eye.lookAt(MIDDLE, GROUND, MIDDLE);
+  eye.updateMatrixWorld();
+  all.shaded.value.multiplyMatrices(eye.projectionMatrix, eye.matrixWorldInverse);
+  const shown = [];
+  place.group.traverse((one) => { if ((one.isMesh || one.isPoints) && one.visible) shown.push(one); });
+  const casting = new Set(place.casts.map(([mesh]) => mesh));
+  for (const one of shown) one.visible = casting.has(one);
+  for (const [mesh, casts] of place.casts) mesh.material = casts;
+  // Nothing can be read that is being drawn on.
+  all.shade.value = null;
+  renderer.setRenderTarget(sheet);
+  renderer.clear();
+  renderer.render(place.group, eye);
+  renderer.setRenderTarget(null);
+  all.shade.value = sheet.depthTexture;
+  for (const [mesh, , paint] of place.casts) mesh.material = paint;
+  for (const one of shown) one.visible = true;
 }
-
-const PLACES = { forest, city, river };
 
 // ---- which one it is ----
 
-const comes = eased(0, 5), blows = weather.wind;
-const made = {};
+const comes = eased(0, 5);
+const made = {}, asked = {};
 // What is there, and what is wanted: a place by its name, a colour, or nothing for only the sky.
-let there = null, wanted = null, own = null;
+let there = null, wanted = null, own = null, tellCome = () => {};
 
 const nameOf = (behind) => (typeof behind === 'string' && behind in PLACES ? behind : null);
 
-// Each is made once, the first time it is wanted. Always the same ones, so two pictures of it can be compared.
-function placeOf(name) {
-  if (made[name]) return made[name];
-  last = 3;
-  const group = new THREE.Group(), land = new THREE.Mesh(new THREE.CircleGeometry(GONE + 1, 72), landPaint(name));
-  land.rotation.x = -Math.PI / 2;
-  land.position.set(MIDDLE, GROUND, MIDDLE);
-  group.add(land, ...PLACES[name]());
-  group.traverse((one) => { if (one.isMesh) one.castShadow = one.receiveShadow = false; });
-  group.visible = false;
-  scene.add(group);
-  return (made[name] = group);
+/** `come` is called when a place has been read and can be drawn. */
+export function begin(come) { tellCome = come; }
+
+// Each is read once, the first time it is wanted.
+const read = (name) => (asked[name] ??= build(name).then((place) => {
+  made[name] = place;
+  tellCome();
+}));
+
+/** Has read what is wanted first, so it is there from the first picture on. */
+export async function ready(behind) {
+  if (nameOf(behind)) await read(behind);
 }
 
 export function set(behind, now = false) {
   wanted = nameOf(behind);
   own = behind?.colour ?? null;
+  if (wanted) read(wanted);
   comes.to = wanted && wanted === there ? 1 : 0;
-  if (now) {
+  if (now && (!wanted || made[wanted])) {
     show(wanted);
     comes.at = comes.to;
   }
 }
 
 function show(name) {
-  if (there) made[there].visible = false;
+  if (there) made[there].group.visible = false;
   there = name;
-  if (there) placeOf(there).visible = true;
+  if (there) {
+    scene.add(made[there].group);
+    made[there].group.visible = true;
+    all.ends.value = PLACES[there].ends;
+    all.dapples.value = PLACES[there].dapples;
+    all.from.value = PLACES[there].from;
+    all.brush.value.fromArray(PLACES[there].brush);
+  }
   comes.to = there ? 1 : 0;
 }
 
-export const isMoving = () => !is_there(comes) || wanted !== there;
+export const isMoving = () => !is_there(comes) || (wanted !== there && (!wanted || !!made[wanted]));
+// Something there is always moving, unless this PC is told to move as little as it can.
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+export const isAlive = () => !!there && !calm.matches;
 // The place that is there, by its name, and all of it.
 export const placeNow = () => there;
-export const group = () => made[there];
+export const group = () => made[there]?.group;
 // It isn't the whole window that it is drawn on this time.
-export const drawnOn = (wide, high) => all.screen.value.set(wide, high);
+export const drawnOn = (wide, high) => {
+  all.screen.value.set(wide, high);
+  dots.value = high / 2;
+};
 
-// Before each picture. The old one is gone before the new one comes.
+// Before each picture. The old one is gone before the new one comes, and it waits for that one to be read.
 export function grow(dt) {
-  if (wanted !== there && comes.at === 0) show(wanted);
+  if (wanted !== there && comes.at === 0 && (!wanted || made[wanted])) show(wanted);
   step(comes, dt);
+  if (isAlive()) lives.value = (lives.value + dt) % 7200;
 }
 
 // ---- its sky ----
@@ -511,35 +602,56 @@ const [colour, other] = [new THREE.Color(), new THREE.Color()];
 const toward = (hex, to, share) => `#${colour.set(hex).lerp(other.set(to), share).getHexString()}`;
 let skies = null, skiesOf = null;
 
-// The colours of the sky as the room has them, or the user's own: by day, at night, as the sun goes down, and in the rain.
+// The colours of the sky as the room has them, the place's or the user's own: by day, at night, as the sun goes down, and in the rain.
 export function skyOf(usual) {
-  if (!own) return usual;
-  if (skiesOf !== own) {
-    skiesOf = own;
-    const kinds = (is) => [is, toward(is, '#10142c', 0.72), toward(is, '#7d5f78', 0.3), toward(is, '#6d7c84', 0.4)];
-    skies = [toward(own, '#ffffff', 0.16), own, toward(own, '#000000', 0.22)].map(kinds);
+  const air = own ?? PLACES[there]?.air, much = own ? 1 : comes.at, night = own ? null : PLACES[there]?.night;
+  if (!air || !much) return usual;
+  if (skiesOf !== air + much) {
+    skiesOf = air + much;
+    const kinds = (is, nth) => [is, night ? toward(night, nth ? '#000000' : '#ffffff', [0.03, 0, 0.4][nth]) : toward(is, '#10142c', 0.72), toward(is, '#7d5f78', 0.3), toward(is, '#6d7c84', 0.4)];
+    skies = [toward(air, '#ffffff', 0.16), air, toward(air, '#000000', 0.22)].map((is, nth) => kinds(is, nth).map((one, kind) => toward(usual[nth][kind], one, much)));
   }
   return skies;
 }
 
 const bytes = (hex) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255);
-// Whether words over it have to be dark.
-export const isPale = (hex) => { const [r, g, b] = bytes(hex); return r * 0.3 + g * 0.59 + b * 0.11 > 0.66; };
+// Whether words over it have to be dark. The ground of a place is so light only in snow.
+export const isPale = (hex) => { const [r, g, b] = bytes(hex); return there ? all.white.value * (1 - all.dark.value) > 0.5 : r * 0.3 + g * 0.59 + b * 0.11 > 0.66; };
+
+const place_ = new THREE.Vector3(), ONE = new THREE.Vector3(1, 1, 1);
 
 // The same light as the room's, gentler.
-export function shine(colours, { sun, sky, front, dark, centre }) {
+export function shine(colours, { sun, sky, front, dark, centre, at }) {
   if (!there) return;
+  const place = made[there], { sun: tints, open, haze } = PLACES[there];
   all.comes.value = comes.at;
   all.dark.value = dark;
-  all.wind.value = blows.at;
+  all.wind.value = weather.wind.at;
   all.white.value = weather.snow.at;
   all.wet.value = weather.rain.at;
   all.sky.value.forEach((value, nth) => value.set(...bytes(colours[nth])));
-  all.screen.value.set(innerWidth, innerHeight).multiplyScalar(pixels.value);
+  drawnOn(innerWidth * pixels.value, innerHeight * pixels.value);
   all.toward.value.set(camera.position.x - centre.x.at, camera.position.z - centre.z.at).normalize();
+  all.rise.value = camera.position.y / Math.hypot(camera.position.x - centre.x.at, camera.position.z - centre.z.at);
   all.way.value.copy(sun.position).sub(sun.target.position).normalize();
   const light = (into, from, strong) => into.value.set(from.color.r, from.color.g, from.color.b).multiplyScalar(strong);
-  light(all.sunny, sun, sun.intensity * 0.42);
-  light(all.high, sky, sky.intensity * 0.5 + front.intensity * 0.12);
-  all.low.value.set(sky.groundColor.r, sky.groundColor.g, sky.groundColor.b).multiplyScalar(sky.intensity * 0.62);
+  light(all.sunny, sun, sun.intensity * 0.5);
+  // The moon has no warmth to lend.
+  all.sunny.value.multiply(place_.fromArray(tints).lerp(ONE, dark));
+  light(all.high, sky, (sky.intensity * 0.46 + front.intensity * 0.1) * open);
+  all.low.value.set(sky.groundColor.r, sky.groundColor.g, sky.groundColor.b).multiplyScalar(sky.intensity * 0.55 * open);
+  // Its own haze, with some of what the sky is like just now.
+  const [day, night] = haze.map(bytes);
+  all.haze.value.fromArray(day.map((one, nth) => mix(mix(one, night[nth], dark), bytes(colours[1])[nth], 0.25)));
+  lampsGlow.value = dark;
+  for (const one of place.moving) one.glows.value = LIVES[one.kind](one, dark, at) ?? 0;
+  place.group.updateMatrixWorld();
+  all.lampIs.value.forEach((is, nth) => {
+    const { node, tint, strong, of } = place.lamps[nth] ?? {};
+    if (!node) return is.set(0, 0, 0);
+    all.lampAt.value[nth].copy(node.getWorldPosition(place_));
+    const burns = place.moving.find(({ kind }) => kind === of && kind !== 'lantern')?.glows.value ?? dark;
+    is.set(tint.r, tint.g, tint.b).multiplyScalar(strong * 3.2 * comes.at * (of === 'flame' ? mix(0.12, 1, dark) * (1 + wave(0.31) * 0.09 + wave(0.77) * 0.07) : burns));
+  });
+  castShadows(place);
 }

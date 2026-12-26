@@ -15,7 +15,8 @@ export async function readLook(look) {
   return (await fetched(`../looks/${look}/look.json`)).json();
 }
 
-export async function readModel(file) {
+/** `feels`: the mouse can touch it, so what it is made of is worked out as well. */
+export async function readModel(file, feels = true) {
   const bytes = await (await fetched(file)).arrayBuffer(), sizes = new DataView(bytes);
   // A header of 12, then what is in it, then the numbers, each behind its length and its kind.
   const long = sizes.getUint32(12, true), numbers = 20 + long + 8;
@@ -62,7 +63,7 @@ export async function readModel(file) {
     return made;
   };
   const made = make(about.scenes[about.scene ?? 0].nodes[0]);
-  return { made, paints, body: blocks(made) };
+  return { made, paints, body: feels ? blocks(made) : null };
 }
 
 export const meshOf = (part) => {

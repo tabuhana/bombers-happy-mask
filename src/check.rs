@@ -25,8 +25,12 @@ use gpui::{App, AsyncWindowContext, Entity, Keystroke, ScrollDelta, ScrollEvent,
 
 use crate::art::{Comes, Goes};
 use crate::brain;
-use crate::board::{Board, Cut, Look, Print, Side, Source, Spot, Style, What};
-use crate::desk::{Desk, Falls, KeySpot, LockSpot, RIM, SoundSpot};
+#[cfg(feature = "pictures")]
+use crate::board::Style;
+use crate::board::{Board, Cut, Look, Print, Side, Source, Spot, What};
+#[cfg(feature = "pictures")]
+use crate::desk::RIM;
+use crate::desk::{Desk, Falls, KeySpot, LockSpot, SoundSpot};
 use crate::desk::town::{Behind, Part};
 #[cfg(feature = "pictures")]
 use crate::drops::by_hand::{self, Step};
@@ -974,8 +978,7 @@ impl Check<'_> {
         self.wait(900).await;
         play::take_keyboard();
         self.now("the desk is on this PC", Desk::has_table)?;
-        // In real rain its window would never come to rest.
-        self.ask(|desk, cx| desk.change_town(cx, |stands| (stands.weather, stands.wind) = (Some(Falls::Clear), false)))?;
+        self.hold_weather()?;
         self.press("f10").await?;
         self.now("Home stays until the desk is there", |desk| !desk.table_is_there() && !desk.menu_is_out())?;
         self.at_desk("f10 brings the desk", 9000).await?;
@@ -1079,7 +1082,7 @@ impl Check<'_> {
         self.press("alt-b").await?;
         self.picture("y1-coming")?;
         self.until("alt-b brings the wallpapers, with the one in use in the middle", 4000, |desk| desk.walls_are_out() && is_on(desk, "Dusk")).await?;
-        self.now("the user's own is one of them, but not one that is cut out", |desk| desk.picked_wall().2 == 7)?;
+        self.now("the user's own is one of them, but not one that is cut out", |desk| desk.picked_wall().2 == 10)?;
         self.picture("y2-walls")?;
         self.press("right").await?;
         self.until("the arrow goes to the next, which is tried on", 3000, |desk| desk.walls_are_out() && is_on(desk, "Sea") && !desk.wears_its_own()).await?;
@@ -2110,7 +2113,9 @@ impl Check<'_> {
         self.wait(900).await;
         self.ask(|desk, cx| desk.change_view(cx))?;
         self.until("Home in 3D is there", 8000, Desk::town_is_there).await?;
-        self.places().await
+        let first = self.ask(|desk, _| desk.town.stands.clone())?;
+        self.places().await?;
+        self.ask(move |desk, cx| desk.change_town(cx, |stands| *stands = first))
     }
 
     // Where the clock is seen, and where it hangs then.
@@ -2125,6 +2130,11 @@ impl Check<'_> {
     async fn turn_a_bit(&mut self) {
         self.drag((500.0, 200.0), (420.0, 230.0)).await;
         self.release((420.0, 230.0)).await;
+    }
+
+    // In real rain neither the 3D Home nor the desk's window ever comes to rest.
+    fn hold_weather(&mut self) -> anyhow::Result<()> {
+        self.ask(|desk, cx| desk.change_town(cx, |stands| (stands.weather, stands.wind) = (Some(Falls::Clear), false)))
     }
 
     // The room is turned by so many degrees, a full pull for each.
@@ -2249,6 +2259,9 @@ impl Check<'_> {
         self.ask(|desk, _| desk.frames())?;
         self.panes_come_and_go().await?;
         self.paced("flat, with panes moving")?;
+        self.hold_weather()?;
+        // In a place something always moves.
+        self.ask(|desk, cx| desk.change_town(cx, |stands| stands.behind = None))?;
         self.ask(|desk, cx| desk.change_view(cx))?;
         self.until("Home in 3D is there", 8000, Desk::town_is_there).await?;
         self.until("and it rests", 4000, |desk| desk.town.rests).await?;
@@ -2257,8 +2270,10 @@ impl Check<'_> {
         eprintln!("[test] left alone");
         self.paced("coming")?;
         self.wait(12_000).await;
-        let frames = self.ask(|desk, _| (desk.frames().0, desk.town.rests))?;
-        self.tell(&format!("left alone for ten seconds, the window drew {} times and the town rests", frames.0), frames.0 < 5 && frames.1);
+        let frames = self.ask(|desk, _| desk.frames().0)?;
+        self.tell(&format!("left alone for ten seconds, the window drew {frames} times"), frames < 5);
+        // Not to the moment: once a minute the clock's hand moves.
+        self.until("and the town rests", 1500, |desk| desk.town.rests).await?;
         self.town_weather().await?;
         self.goes_back().await?;
         self.walls().await?;

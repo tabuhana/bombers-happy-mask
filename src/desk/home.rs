@@ -2324,6 +2324,7 @@ impl Desk {
         self.home.picked.clone()
     }
 
+    #[cfg(feature = "pictures")]
     pub fn is_carrying(&self) -> bool {
         self.home.landing.on
     }
@@ -2359,6 +2360,7 @@ impl Desk {
         self.home.writing.is_some()
     }
 
+    #[cfg(feature = "pictures")]
     pub fn comes_in(&mut self, style: Style, cx: &mut Context<Self>) {
         self.restyle(Whose::New, cx, |comes_in| *comes_in = style.clone());
     }

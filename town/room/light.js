@@ -175,7 +175,7 @@ export function shine(centre) {
     return `#${now.lerp(other.set(wet), grey * mix(0.25, 0.6, day)).getHexString()}`;
   });
   painted = colours;
-  behind.shine(colours, { sun, sky, front, dark, centre });
+  behind.shine(colours, { sun, sky, front, dark, centre, at });
   // On a light colour of the user's own the line and the hour are dark.
   const isPale = behind.isPale(colours[0]);
   line_colour.value.set(isPale ? '#3a3340' : '#fbf3df');

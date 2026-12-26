@@ -18,6 +18,39 @@ impl Check<'_> {
         self.now(&format!("it went all the way: {way}"), move |desk| desk.ways_gone().last() == Some(&way))
     }
 
+    // The key again and again, sometimes in the middle of the way, sometimes at its end. Wherever that leads, it is one of
+    // the two, all of it, and the next press leads on from there.
+    async fn in_a_rush(&mut self, from: &str, is_home: fn(&Desk) -> bool) -> anyhow::Result<()> {
+        for (keys, apart) in [(&["f10"][..], 30), (&["f10"], 110), (&["f10"], 260), (&["f10", "enter", "f10", "escape"], 150)] {
+            for nth in 0..12 {
+                self.press(keys[nth % keys.len()]).await?;
+                self.wait(apart).await;
+            }
+            self.wait(1500).await;
+            self.has_arrived().await?;
+            // That can have led into the computer.
+            if self.ask(|desk, _| desk.menu_is_out())? {
+                self.press("escape").await?;
+                self.at_desk("out of the menu", 3000).await?;
+            }
+            self.until(&format!("{from}, twelve keys {} ms apart lead to one of the two", apart + 70), 3000, move |desk| {
+                desk.table_is_there() != (desk.table_is_away() && is_home(desk))
+            })
+            .await?;
+            if self.ask(|desk, _| desk.table_is_there())? {
+                self.press("f10").await?;
+            }
+            self.until("from there it is Home again", 4000, move |desk| desk.table_is_away() && is_home(desk)).await?;
+            self.has_arrived().await?;
+            self.press("f10").await?;
+            self.at_desk("and the desk comes as ever", 4000).await?;
+            self.press("f10").await?;
+            self.until("and goes", 4000, move |desk| desk.table_is_away() && is_home(desk)).await?;
+            self.has_arrived().await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn ways(&mut self) -> anyhow::Result<()> {
         // The flat Home gets small on the computer's screen.
         self.press("f10").await?;
@@ -41,6 +74,7 @@ impl Check<'_> {
         self.press("right").await?;
         self.until("and at Home", 2000, |desk| desk.table_is_away() && desk.is_at_home()).await?;
 
+        self.in_a_rush("from the 2D home", Desk::is_at_home).await?;
         self.press("alt-c").await?;
         self.wait(700).await;
         self.press("f10").await?;
@@ -123,6 +157,7 @@ impl Check<'_> {
         self.press("escape").await?;
         self.until("escape is the way back as well", 4000, |desk| desk.table_is_away() && desk.town_is_there()).await?;
         self.has_arrived().await?;
+        self.in_a_rush("from Home in 3D", Desk::town_is_there).await?;
         self.ask(move |desk, cx| desk.change_town(cx, |stands| *stands = first))?;
         self.wait(600).await;
         self.ask(|desk, cx| desk.change_view(cx))?;

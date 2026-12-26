@@ -3,10 +3,12 @@
 
 import * as behind from './behind.js';
 import { eased, is_there, mix, smooth, step } from './eased.js';
+import * as flight from './flight.js';
 import * as light from './light.js';
 import { drawSky, drawToday, turnHands } from './live.js';
 import { readLook, readModel, touches } from './models.js';
 import * as places from './places.js';
+import * as view from './view.js';
 import * as weather from './weather.js';
 
 const FLOOR = -1.7;
@@ -25,7 +27,8 @@ addEventListener('error', (event) => say({ says: 'broke', why: String(event.mess
 addEventListener('unhandledrejection', (event) => say({ says: 'broke', why: String(event.reason) }));
 
 const { parts } = places;
-const told = { free: null, covered: false, arranging: false };
+// `views`: the window has a use for pictures of what is behind the room.
+const told = { free: null, covered: false, arranging: false, views: false };
 const mouse = { x: 0, y: 0, here: false, held: false, dragged: 0, grip: null };
 // What is under the mouse, and what Happy Mask was last told of that.
 let over = null, ball = null, named = null;
@@ -47,7 +50,7 @@ const things = () => [rises, light.hour, ...places.moving()];
 
 let loop = null, runs = true, woke = true, drawn = 0;
 // Only the weather moves, which needs no more pictures than this many milliseconds apart.
-let isCalm = false, before = 0;
+let isCalm = false, isAtRest = false, before = 0;
 const CALM = 11;
 let gaps = [], last = 0;
 
@@ -91,7 +94,10 @@ async function modelsOf(name) {
   const [has, whole] = await Promise.all([readLook(name), readLook(WHOLE)]);
   const from = (part) => (has.parts.includes(part) ? name : WHOLE);
   const each = whole.parts.map(async (part) => [part, await (read[`${from(part)}/${part}`] ??= readModel(`../looks/${from(part)}/${part}.glb`))]);
-  return Object.fromEntries(await Promise.all(each));
+  const models = Object.fromEntries(await Promise.all(each));
+  // Where the television's glass is goes with whoever made it.
+  models.television.glass = (has.parts.includes('television') ? has : whole).glass;
+  return models;
 }
 
 function wear(models) {
@@ -100,6 +106,7 @@ function wear(models) {
     parts[part].add(made);
     parts[part].userData.body = body;
   }
+  flight.hang(parts.television, models.television.glass);
   light.useLamps(Object.values(parts), Object.values(models).flatMap(({ paints }) => paints));
   showNow();
 }
@@ -123,8 +130,10 @@ function place() {
   const flat = Math.cos(pitch.at) * far;
   camera.position.set(x.at + Math.sin(yaw.at) * flat, Math.sin(pitch.at) * far + EYES, z.at + Math.cos(yaw.at) * flat);
   camera.lookAt(x.at, EYES, z.at);
-  // A little lower than the middle: the bar is over it, and the hour goes under the sun.
-  camera.setViewOffset(innerWidth, high, innerWidth / 2 - middle.at, -8 - high * 0.01, innerWidth, high);
+  flight.place(spot.set(x.at, EYES, z.at));
+  // A little lower than the middle: the bar is over it, and the hour goes under the sun. At the television it is all there is.
+  const aside = 1 - flight.share();
+  camera.setViewOffset(innerWidth, high, (innerWidth / 2 - middle.at) * aside, (-8 - high * 0.01) * aside, innerWidth, high);
   camera.updateMatrixWorld();
 }
 
@@ -165,7 +174,7 @@ const isBehind = (one, [x, y]) => meets(ray(x, y))[1] < one.getWorldPosition(spo
 function feelAround() {
   if (mouse.held) return;
   [over, ball] = [null, null];
-  if (mouse.here && rises.at > 0.9) {
+  if (mouse.here && rises.at > 0.9 && !flight.isFlying()) {
     ball = light.ballAt(mouse.x, mouse.y);
     if (ball && isBehind(ball, light.onScreen(ball))) ball = null;
     if (!ball) [over] = meets(ray());
@@ -186,7 +195,7 @@ function writeHour(at) {
   if (label.textContent !== words) label.textContent = words;
   // Below its light, so none of that is on the words.
   label.style.transform = `translate(${x.toFixed(1)}px, ${(y + light.reach(up)).toFixed(1)}px) translateX(-50%)`;
-  const shows = rises.at > 0.9 && (mouse.grip === 'ball' || !isBehind(up, [x, y])) ? '1' : '0';
+  const shows = rises.at > 0.9 && !flight.isFlying() && (mouse.grip === 'ball' || !isBehind(up, [x, y])) ? '1' : '0';
   if (label.style.opacity !== shows) label.style.opacity = shows;
 }
 
@@ -250,8 +259,11 @@ function stepGlide(dt) {
 
 function hear(words) {
   if (words.stands) hearStands(words.stands);
+  if (words.views) told.views = true;
+  if (words.screen) flight.show(words.screen).then(wake);
+  if (words.skip) flight.skip();
   if (words.mouse) feel(words.mouse, words.x, words.y);
-  if (words.wheel) {
+  if (words.wheel && !flight.isFlying()) {
     stopGlide();
     zoom.to = Math.min(1.5, Math.max(0.4, zoom.to * Math.exp(-words.wheel * 0.0016)));
     waitAlone();
@@ -268,7 +280,13 @@ function hear(words) {
     [middle.to, width.to] = [(words.left + words.free) / 2, words.free - words.left];
     if (first) [middle.at, width.at] = [middle.to, width.to];
     waitAlone();
+    if (told.covered) flight.end();
     if (told.covered) return rest();
+  }
+  if (words.flies) {
+    if (mouse.held) release(false);
+    stopGlide();
+    flight.fly(words.flies);
   }
   wake();
 }
@@ -346,6 +364,8 @@ function feel(what, x, y) {
   }
   const [dx, dy] = [x - mouse.x, y - mouse.y];
   Object.assign(mouse, { x, y, here: true });
+  // The television is all there is, or will be.
+  if (flight.isFlying()) return;
   if (what === 'press') {
     stopGlide();
     press();
@@ -374,6 +394,7 @@ function everyMinute() {
 
 // ---- the page ----
 
+flight.begin(() => say({ says: 'in' }));
 say({ says: 'hello' });
 const began = await begun;
 look = began.look;
@@ -437,20 +458,25 @@ Fuse.start({
       Object.assign(rises, { to: 1, speed: 4.5 });
     }
     behind.grow(dt);
+    // One at a time, and only while everything stands still.
+    if (told.views && isAtRest && view.wants()) view.take(places.centre, behind.GROUND, (of, files) => say({ says: 'view', of, ...files }));
+    flight.step(dt);
     place();
     // How light it is follows the hour, which is where it will be drawn.
     weather.blow(dt, places.centre, light.daylight());
     drawSky(parts.weather, light.now(), sky, seconds.value);
-    if (places.lookFrom(yaw.at)) renderer.shadowMap.needsUpdate = true;
+    if (places.lookFrom(flight.isFlying() ? flight.turned(yaw.at) : yaw.at)) renderer.shadowMap.needsUpdate = true;
     places.put(rises.at, sky.wind.at, seconds.value);
     scene.updateMatrixWorld();
     const at = light.shine(places.centre);
     feelAround();
     tellName();
     writeHour(at);
+    flight.draw();
     if (++drawn === 3) say({ says: 'drew' });
-    const still = !mouse.held && !glide && !behind.isMoving() && [...sights, ...things()].every(is_there);
+    const still = !mouse.held && !glide && !behind.isMoving() && !flight.isMoving() && [...sights, ...things()].every(is_there);
     isCalm = still && !weather.isChanging();
-    if (drawn > 3 && still && !weather.isMoving()) rest();
+    isAtRest = drawn > 3 && isCalm && !flight.isFlying();
+    if (drawn > 3 && still && !weather.isMoving() && !(told.views && isAtRest && view.wants())) rest();
   },
 });

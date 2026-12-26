@@ -1,6 +1,8 @@
 //! Glass, for Happy Mask. GPUI has no fill that shows what is behind it, so this is one: it goes on a plain box, and the
 //! renderer draws the box as a pane of glass over everything drawn before it.
 
+use std::cell::RefCell;
+
 use anyhow::{Context, Result};
 use gpui::{Background, Bounds, Hsla, Quad, Rgba, ScaledPixels, linear_color_stop, linear_gradient};
 use windows::Win32::Foundation::HWND;
@@ -45,6 +47,83 @@ pub fn window_hole(round: f32) -> Background {
     linear_gradient(-1.0 - pack([round, HOLE, 0.0]), linear_color_stop(black, SHAPES), linear_color_stop(black, 0.0))
 }
 
+/// Takes a picture of all that is drawn so far where it lies, and draws nothing itself. `picture_taken` has it from the next frame on.
+pub fn window_picture() -> Background {
+    let black = Hsla { h: 0.0, s: 0.0, l: 0.0, a: 1.0 };
+    linear_gradient(-1.0 - pack([0.0, PICTURE, 0.0]), linear_color_stop(black, SHAPES), linear_color_stop(black, 0.0))
+}
+
+/// What `window_picture` lay over, in the window's own dots.
+#[derive(Debug)]
+pub struct Picture {
+    pub wide: u32,
+    pub high: u32,
+    /// Four numbers for each dot: blue, green, red, and how much of it there is, which the others are already dimmed by.
+    pub dots: Vec<u8>,
+}
+
+struct Taken {
+    context: ID3D11DeviceContext,
+    texture: ID3D11Texture2D,
+    size: (u32, u32),
+}
+
+thread_local! {
+    // Windows are drawn and asked for it on the same thread.
+    static TAKEN: RefCell<Option<Taken>> = const { RefCell::new(None) };
+}
+
+/// The picture, once. Asked for a frame later, the graphics card has it ready and nobody waits for that.
+pub fn picture_taken() -> Option<Result<Picture>> {
+    TAKEN.take().map(|taken| taken.read())
+}
+
+impl Taken {
+    fn read(self) -> Result<Picture> {
+        let (wide, high) = self.size;
+        let row = wide as usize * 4;
+        let mut dots = vec![0; row * high as usize];
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        unsafe { self.context.Map(&self.texture, 0, D3D11_MAP_READ, 0, Some(&mut mapped))? };
+        for (nth, line) in dots.chunks_exact_mut(row).enumerate() {
+            // SAFETY: while it is mapped there are `high` rows of `RowPitch` bytes, which is never less than a row's own.
+            line.copy_from_slice(unsafe { std::slice::from_raw_parts(mapped.pData.cast::<u8>().add(nth * mapped.RowPitch as usize), row) });
+        }
+        unsafe { self.context.Unmap(&self.texture, 0) };
+        Ok(Picture { wide, high, dots })
+    }
+}
+
+pub(crate) fn take_picture(device: &ID3D11Device, context: &ID3D11DeviceContext, from: &ID3D11Texture2D, quad: &Quad) -> Result<()> {
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    unsafe { from.GetDesc(&mut desc) };
+    let sides = [quad.bounds.origin.x, quad.bounds.origin.y, quad.bounds.origin.x + quad.bounds.size.width, quad.bounds.origin.y + quad.bounds.size.height];
+    let [left, top, right, bottom] = sides.map(|side| side.as_f32().round().max(0.0) as u32);
+    let (right, bottom) = (right.min(desc.Width), bottom.min(desc.Height));
+    if right <= left || bottom <= top {
+        return Ok(());
+    }
+    let size = (right - left, bottom - top);
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: size.0,
+        Height: size.1,
+        MipLevels: 1,
+        ArraySize: 1,
+        Usage: D3D11_USAGE_STAGING,
+        BindFlags: 0,
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+        MiscFlags: 0,
+        ..desc
+    };
+    let mut texture = None;
+    let cut = D3D11_BOX { left, top, front: 0, right, bottom, back: 1 };
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture))? };
+    let texture: ID3D11Texture2D = texture.context("no texture for a picture")?;
+    unsafe { context.CopySubresourceRegion(&texture, 0, 0, 0, 0, from, 0, Some(&cut)) };
+    TAKEN.set(Some(Taken { context: context.clone(), texture, size }));
+    Ok(())
+}
+
 /// The colour for a shadow that glass casts, which falls that many of the app's pixels, whole ones. It isn't drawn under
 /// the glass, where it would be seen through it.
 pub fn shadow_of_glass(colour: Hsla, falls: f32) -> Hsla {
@@ -77,11 +156,12 @@ impl Parts {
     }
 }
 
-/// What is cut: all but a shape that is this round, or a hole that is, and how much of that.
+/// What is cut: all but a shape that is this round, or a hole that is, and how much of that. Or nothing, and a picture is taken.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Cut {
     round: f32,
     hole: f32,
+    takes_picture: bool,
 }
 
 impl Cut {
@@ -89,10 +169,19 @@ impl Cut {
         self.hole > 0.0
     }
 
+    pub(crate) fn takes_picture(self) -> bool {
+        self.takes_picture
+    }
+
+    /// It is about what lies under it, so everything has to be drawn in its order.
+    pub(crate) fn needs_order(self) -> bool {
+        self.is_hole() || self.takes_picture
+    }
+
     fn read(fill: &Background) -> Option<Cut> {
         let parts = Parts::of_ours(fill)?;
         let [round, kind, _] = unpack(-1.0 - parts.angle);
-        (parts.first[4] == SHAPES).then(|| Cut { round, hole: if kind == HOLE { parts.first[3] } else { 0.0 } })
+        (parts.first[4] == SHAPES).then(|| Cut { round, hole: if kind == HOLE { parts.first[3] } else { 0.0 }, takes_picture: kind == PICTURE })
     }
 }
 
@@ -106,6 +195,7 @@ const GRADIENT: u32 = 1;
 const SHAPES: f32 = 2.0;
 /// Where a pane has how far in its hole begins.
 const HOLE: f32 = 1.0;
+const PICTURE: f32 = 2.0;
 const FROSTS: f32 = 32.0;
 const GRAIN: f32 = 0.045;
 
@@ -445,9 +535,11 @@ mod tests {
         assert_eq!(shows, 0.5);
         assert!(Glass::read(&window_shape(26.0)).is_none());
         assert!(Glass::read(&window_hole(8.0)).is_none() && Cut::read(&glass.fill()).is_none());
-        assert_eq!(Cut::read(&window_shape(26.0)), Some(Cut { round: 26.0, hole: 0.0 }));
+        assert_eq!(Cut::read(&window_shape(26.0)), Some(Cut { round: 26.0, hole: 0.0, takes_picture: false }));
         assert!([window_hole(8.0), window_shape(26.0)].map(|fill| Cut::read(&fill).is_some_and(Cut::is_hole)) == [true, false]);
-        assert_eq!(Cut::read(&window_hole(8.25).opacity(0.5)), Some(Cut { round: 8.25, hole: 0.5 }));
+        assert_eq!(Cut::read(&window_hole(8.25).opacity(0.5)), Some(Cut { round: 8.25, hole: 0.5, takes_picture: false }));
+        let takes = Cut::read(&window_picture()).unwrap();
+        assert!(takes.takes_picture() && takes.needs_order() && !takes.is_hole() && Glass::read(&window_picture()).is_none());
         assert!(Glass::read(&linear_gradient(165.0, linear_color_stop(glass.tint, 0.0), linear_color_stop(glass.tint, 1.0))).is_none());
     }
 }

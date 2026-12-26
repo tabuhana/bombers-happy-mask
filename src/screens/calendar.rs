@@ -409,7 +409,7 @@ fn todays(all: &Calendar, has_others: bool, desk: &Desk, cx: &mut Context<Desk>)
     rows.extend(events.into_iter().enumerate().map(|(nth, event)| event_row(event, nth, 2.55, false, cx).into_any_element()));
     let others: Vec<_> = all.others.iter().filter(|other| other.day == now && has_others).collect();
     if !others.is_empty() {
-        rows.push(part("From the other parts").into_any_element());
+        rows.push(part("From the other pre-built apps").into_any_element());
         rows.extend(others.into_iter().map(|other| other_row(other).into_any_element()));
     }
     let todos = to_do(all);

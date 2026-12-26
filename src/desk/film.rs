@@ -127,6 +127,7 @@ impl Desk {
                     self.say("That wallpaper can’t move here, so it stands still");
                 }
             }
+            News::Now(film) => self.film_is_now(film),
             News::Pictured(file) => {
                 let wears = self.home.wallpaper().clone();
                 if self.home.studio().still_of(&wears).is_some_and(|still| still == file) {

@@ -59,6 +59,7 @@ impl Desk {
         self.game_is_open = on;
         if !on {
             (self.game_hears, self.game_plays, self.game_told) = (false, false, None);
+            (self.old_saves, self.opening) = (None, None);
         }
         self.say_sounds();
     }

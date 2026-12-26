@@ -3,7 +3,8 @@
 The part of Bombers you look at: home and the panes, drawn in Rust with [GPUI](https://github.com/zed-industries/gpui), and
 the swap to a web view when a game opens.
 
-It is early. What the parts say is what you write in them: Bombers' brain keeps it, in a notebook on your own PC.
+It is early. Two words: the **pre-built apps** come with Bombers (Notebook, Calendar, Habits, Moods, Clock, Money, Fitness, Weather, Music, Monitor), and an **app** is what [Link](https://github.com/tabuhana/bombers-link)
+makes out of a GitHub repo. Games are neither, and none is part of this program. What the pre-built apps say is what you write in them: Bombers' brain keeps it, in a notebook on your own PC.
 
 ## Run it
 
@@ -21,7 +22,8 @@ cargo run --release
 Without the brain the window looks as it did last, and what is chosen waits until the brain is back.
 
 The controller key in the bar goes to the games: a desk with a computer on it, whose screen is the games menu, and the consoles beside it. The desk is
-`../games/desk` and the games are in `../../../../game-vibes-kit/games`; neither is part of this repo, and without the desk the menu opens by itself.
+`../games/desk` and the games are in `../../../../game-vibes-kit/games`; neither is part of this repo, and without the desk the menu opens by itself. From Home in 3D the way there leads through its television, and from the flat one Home itself becomes
+the picture on the computer. Any key ends the way at once. The desk's window looks out on the place that is picked for Home in 3D.
 The programs that run console games are in `../consoles`. No console game comes with them: you point them at a file of your own.
 The key beside the window's own three switches between two looks: bars that float inside, or bars on the outside.
 
@@ -35,12 +37,12 @@ stand still when nobody sees them or when Windows is set to show less movement.
 How new pictures come in is set there too, under Pictures. Home and copies of its pictures are kept in `saves/`. It remembers the file each came from,
 and the folder key in a picture's tools shows it. One that wasn't a file yet is saved in `saves/dropped/`.
 
-**Notebook, Calendar, Habits and Moods** are parts you open in a pane or keep small on Home. In the notebook you type, and `/` brings what else a line can be:
+**Notebook, Calendar, Habits and Moods** are pre-built apps you open in a pane or keep small on Home. In the notebook you type, and `/` brings what else a line can be:
 headings, lists, boxes to tick, tables, columns, a picture, or a drawing with the pens. In the calendar, Alt+C, type a line such as `Swim every Friday at 18:00` under
 the date and it shows what it will be before you add it; pull over the hours of a day to make something there. Habits has a square for each day of the year, darker for
 more. In Moods a day's marbles fall in the month's jar. Ctrl+Z takes back the last thing in any of them.
 
-They are in the bar at the top too. A press there opens a small panel, and the key in its corner, or Return, makes it the whole part.
+They are in the bar at the top too. A press there opens a small panel, and the key in its corner, or Return, makes it all of it.
 
 **Weather** asks for a town once, and never guesses it. **Music** plays files, links and radio stations, and goes on when the window is closed. **Monitor** is how busy
 this PC is.
@@ -57,7 +59,7 @@ The weather and the wind of the 3D Home are in Arrange, or follow the real forec
 The speaker in the bar has the volume of everything, of each thing that can be heard, and which speakers to use. The wheel over it turns everything up and
 down. Windows' own volume stays as it is.
 
-**Theme** on the same rail changes the colours, for everything or for one app, and what things are made of: solid, glass, or terminal,
+**Theme** on the same rail changes the colours, for everything or for one pre-built app, and what things are made of: solid, glass, or terminal,
 which is flat with a drawn border. Glass goes from matte to clear, and from clear to frosted. **Glass** and **Acrylic** are two themes to show it.
 The themes come from the brain, which has all of [Omarchy](https://omarchy.org)'s. To add another, put its folder in `.config/bombers/themes` in your
 own folder, and it shows at once.
@@ -86,7 +88,7 @@ The ring around it is the day. The sun follows the real time; drag it to pick an
 Arrange lets you pick things up and drop them on another place, and change the models, the time, the wallpaper and the theme.
 
 It is a page, in `town/room/`, made with Fuse, Bombers' games engine, which it looks for in `../games/engines/3d` and which isn't in this repo. It draws
-only while something moves. What lies behind the room, a forest, a city, a river or a colour, is in `town/behind/`. A set of models is a folder in `town/looks/` with a `look.json`; what it doesn't have comes from `cosy`.
+only while something moves. What lies behind the room, a forest, a city, a river or a colour, is in `town/behind/`. A set of models is a folder in `town/looks/` with a `look.json`; what it doesn't have comes from `cosy`. One with a television also says where its `glass` is.
 
 The models are made by scripts, in Blender 5.3. Name the parts to make only those:
 
@@ -102,8 +104,8 @@ cargo run --release --features pictures -- --check
 ```
 
 tries the swap by itself, `--check-panes` tries the panes, `--check-home` tries Home, `--check-looks` tries the two looks, `--check-themes` tries the themes, `--check-glass` tries glass, `--check-terminal` tries the terminal with a shell that knows nothing of yours, `--check-town` tries Home in 3D and says how smooth it is, `--check-brain` tries the brain and its keys, `--check-keys` the keys as Windows sends them, `--check-key-list` the list of keys, `--check-picker` the theme picker, `--check-saver` the screensaver, `--check-parts` the built-in parts with a notebook of its own, `--check-shown` the weather, the music and the monitor
-from made-up numbers, `--check-games` the games menu, `--check-desk` the desk and the consoles, `--check-walls` the wallpapers, `--check-flat` the moving ones and what is new on Home, `--check-scenes` the living widgets, `--check-apps` the menu of everything,
-`--check-added` an app that was added with [Link](https://github.com/tabuhana/bombers-link), `--check-lock` the lock, and `--check-alone` doing without the brain. You don't see them: their window is outside every screen. Each has
+from made-up numbers, `--check-games` the games menu, `--check-desk` the desk and the consoles, `--check-every` each game once, `--check-walls` the wallpapers, `--check-flat` the moving ones and what is new on Home, `--check-scenes` the living widgets, `--check-apps` the menu of everything,
+`--check-old` what a game had saved in the Bombers from before, `--check-added` an app that was added with [Link](https://github.com/tabuhana/bombers-link), `--check-lock` the lock, and `--check-alone` doing without the brain. You don't see them: their window is outside every screen. Each has
 a Home and a brain of its own, and saves what it drew in `shots/`.
 
 ## Good to know

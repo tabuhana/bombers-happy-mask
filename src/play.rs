@@ -32,7 +32,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetCapture, GetFocus, GetKeyState, GetLastInputInfo, LASTINPUTINFO, MAPVK_VK_TO_VSC, MapVirtualKeyW, ReleaseCapture, SetCapture, SetFocus, SetKeyboardState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_F10, VK_F4, VK_MENU, VK_SHIFT, VK_SPACE, VkKeyScanW,
+    EnableWindow, GetCapture, GetFocus, GetKeyState, GetLastInputInfo, LASTINPUTINFO, MAPVK_VK_TO_VSC, MapVirtualKeyW, ReleaseCapture, SetCapture, SetFocus, SetKeyboardState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_F10, VK_F4, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_SPACE, VkKeyScanW,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SHCreateStreamOnFileEx, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -40,6 +40,10 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 const DO_ORDERS: u32 = WM_APP + 1;
 const TAKE_KEYS: u32 = WM_APP + 2;
+const TRY_AGAIN: u32 = WM_APP + 3;
+// Right after another Happy Mask was ended, Windows is still putting its web view away and gives none to this one.
+const TRIES: u32 = 20;
+const TRIES_AFTER: Duration = Duration::from_secs(3);
 // Windows keeps it among its buttons and lists, which nothing here needs.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const HOST: PCWSTR = w!("HappyMaskGame");
@@ -66,8 +70,8 @@ enum Web {
 
 pub enum Order {
     Ready,
-    // The address of its page.
-    Open(String),
+    // The address of its page, and what the game starts from if it has saved nothing here.
+    Open { page: String, old: Option<String> },
     Show,
     Enter,
     Leave,
@@ -79,6 +83,7 @@ pub enum Order {
     Hide,
     Close,
     Run(String),
+    Ask(String),
     PressBack,
     TouchTop,
     Mouse(Mouse, f32, f32),
@@ -94,6 +99,8 @@ pub enum Order {
     TellTable(String),
     TableMouse(Mouse, f32, f32),
     RunTable(String),
+    // Over the other pages, or under them until it is to be seen.
+    RaiseTable(bool),
     CloseTable,
     PictureTable(PathBuf),
     // The picture of a console's game: a surface its own program draws on, as a handle of ours.
@@ -197,6 +204,7 @@ pub enum News {
     Pace(String),
     Broke(String),
     Pictured,
+    PageSaid(String),
     Town(String),
     TownBroke(String),
     Table(String),
@@ -291,6 +299,8 @@ struct Console {
 struct Inside {
     parent: HWND,
     game: Seat,
+    // What the wanted game had saved in the Bombers from before.
+    old: Option<String>,
     // Where the wallpaper moves. What is in it is its own affair (see `film.rs`).
     film: HWND,
     town: Seat,
@@ -306,6 +316,8 @@ struct Inside {
     tell: UnboundedSender<News>,
     orders: VecDeque<Order>,
     environment: Option<ICoreWebView2Environment>,
+    // How often there was no web view to be had, one after the other.
+    tried: u32,
     entered: Option<Entered>,
     // The panes whose page is shown.
     added: BTreeSet<u32>,
@@ -393,6 +405,7 @@ pub fn start(
         INSIDE.set(Some(Inside {
             parent,
             game: seat(game),
+            old: None,
             film,
             town: seat(town),
             table: seat(table),
@@ -407,6 +420,7 @@ pub fn start(
             tell,
             orders: VecDeque::new(),
             environment: None,
+            tried: 0,
             entered: None,
             added: BTreeSet::new(),
         }));
@@ -459,7 +473,46 @@ unsafe extern "system" fn hear(hwnd: HWND, message: u32, one: WPARAM, two: LPARA
             added::take_keys();
             LRESULT(0)
         }
+        TRY_AGAIN => {
+            if one.0 == ForWhom::Film as usize {
+                film::try_again();
+            } else if let Err(error) = make_environment() {
+                try_later(error);
+            }
+            LRESULT(0)
+        }
         _ => unsafe { DefWindowProcW(hwnd, message, one, two) },
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum ForWhom {
+    Pages,
+    Film,
+}
+
+// Whether it is worth another try, which then comes by itself.
+pub fn comes_again(whom: ForWhom, tried: u32, error: &webview2_com::Error) -> bool {
+    eprintln!("no web view yet: {error}");
+    let Some(host) = inside(|inside| inside.game.host.0 as isize).filter(|_| tried < TRIES) else { return false };
+    std::thread::spawn(move || {
+        std::thread::sleep(TRIES_AFTER);
+        let _ = unsafe { PostMessageW(Some(HWND(host as *mut c_void)), TRY_AGAIN, WPARAM(whom as usize), LPARAM(0)) };
+    });
+    true
+}
+
+// Nothing of what was begun with it is of use any more. The pages that were asked for still are.
+fn try_later(error: webview2_com::Error) {
+    let Some(tried) = inside(|inside| {
+        inside.environment = None;
+        inside.tried += 1;
+        inside.tried
+    }) else {
+        return;
+    };
+    if !comes_again(ForWhom::Pages, tried, &error) {
+        [Web::Game, Web::Town, Web::Table].into_iter().for_each(|web| broke(web, error.to_string()));
     }
 }
 
@@ -679,6 +732,12 @@ fn fit() {
     }
 }
 
+fn raise_table(on: bool) {
+    // Windows puts it right below the one it is told: the console's picture, which always lies over it, or the lowest of the others.
+    let Some((table, below)) = inside(|inside| (inside.table.host, if on { inside.console.host } else { inside.film })) else { return };
+    let _ = unsafe { SetWindowPos(table, Some(below), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+}
+
 fn show(web: Web, on: bool) {
     inside(|inside| inside.seat(web).shown = on);
     see();
@@ -742,9 +801,9 @@ fn enter(what: Option<Entered>) {
 
 fn follow(order: Order) -> webview2_com::Result<()> {
     match order {
-        Order::Ready => make_environment()?,
-        Order::Open(page) => {
-            inside(|inside| inside.game.wanted = Some(page));
+        Order::Ready => make_environment().unwrap_or_else(try_later),
+        Order::Open { page, old } => {
+            inside(|inside| (inside.game.wanted, inside.old) = (Some(page), old));
             enter(None);
             show(Web::Game, true);
             go(Web::Game)?;
@@ -820,12 +879,14 @@ fn follow(order: Order) -> webview2_com::Result<()> {
         Order::TellTable(what) => tell(Web::Table, what)?,
         Order::TableMouse(does, x, y) => tell(Web::Table, mouse_words(does, x, y))?,
         Order::RunTable(script) => run(Web::Table, script)?,
+        Order::RaiseTable(on) => raise_table(on),
         Order::CloseTable => {
             show(Web::Table, false);
             close(Web::Table)?;
         }
         Order::PictureTable(file) => picture(Web::Table, file)?,
         Order::Run(script) => run(Web::Game, script)?,
+        Order::Ask(script) => ask(script)?,
         Order::PressBack => press_back(),
         Order::TouchTop => touch_top(),
         Order::Mouse(does, x, y) => move_mouse(does, x, y),
@@ -868,6 +929,18 @@ fn tell(web: Web, what: String) -> webview2_com::Result<()> {
 fn run(web: Web, script: String) -> webview2_com::Result<()> {
     if let Some(view) = view(web)? {
         let done = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
+        unsafe { view.ExecuteScript(&HSTRING::from(script), &done)? };
+    }
+    Ok(())
+}
+
+// What the game's page makes of it, for the self-check.
+fn ask(script: String) -> webview2_com::Result<()> {
+    if let Some(view) = view(Web::Game)? {
+        let done = ExecuteScriptCompletedHandler::create(Box::new(|result, said| {
+            say(News::PageSaid(result.map_or_else(|error| error.to_string(), |()| said)));
+            Ok(())
+        }));
         unsafe { view.ExecuteScript(&HSTRING::from(script), &done)? };
     }
     Ok(())
@@ -922,11 +995,18 @@ fn make_environment() -> webview2_com::Result<()> {
             &HSTRING::from(saves.as_path()),
             &ICoreWebView2EnvironmentOptions::from(options),
             &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(|result, environment| {
-                result?;
+                if let Err(error) = result {
+                    try_later(error.into());
+                    return Ok(());
+                }
                 inside(|inside| inside.environment = environment);
                 // The others only if they were asked for meanwhile.
                 for web in [Web::Game, Web::Town, Web::Table] {
-                    if web != Web::Game && inside(|inside| inside.seat(web).wanted.is_none()).unwrap_or(true) {
+                    let is_wanted = inside(|inside| {
+                        let seat = inside.seat(web);
+                        seat.controller.is_none() && (web == Web::Game || seat.wanted.is_some())
+                    });
+                    if is_wanted != Some(true) {
                         continue;
                     }
                     make_view(web).unwrap_or_else(|error| broke(web, error.to_string()));
@@ -942,9 +1022,17 @@ fn make_view(web: Web) -> webview2_com::Result<()> {
     let Some((Some(environment), host)) = inside(|inside| (inside.environment.clone(), inside.seat(web).host)) else {
         return Ok(());
     };
+    let with = environment.clone();
     let made = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, controller| {
-        result?;
+        if let Err(error) = result {
+            // The first of them to hear of it tries again for all.
+            if inside(|inside| inside.environment.as_ref() == Some(&with)) == Some(true) {
+                try_later(error.into());
+            }
+            return Ok(());
+        }
         if let Some(controller) = controller {
+            inside(|inside| inside.tried = 0);
             prepare(web, controller).unwrap_or_else(|error| broke(web, error.to_string()));
         }
         Ok(())
@@ -958,13 +1046,37 @@ fn go(web: Web) -> webview2_com::Result<()> {
     let wanted = inside(|inside| {
         let seat = inside.seat(web);
         let controller = seat.controller.clone()?;
-        Some((seat.wanted.take()?, controller))
+        let page = seat.wanted.take()?;
+        let old = if web == Web::Game { inside.old.take() } else { None };
+        Some((page, controller, old))
     });
-    let Some((page, controller)) = wanted.flatten() else { return Ok(()) };
+    let Some((page, view, old)) = wanted.flatten() else { return Ok(()) };
     fit();
     see();
-    unsafe { controller.CoreWebView2()?.Navigate(&HSTRING::from(page))? };
+    let Some(old) = old else {
+        unsafe { view.CoreWebView2()?.Navigate(&HSTRING::from(page))? };
+        return Ok(());
+    };
+    // Every game gets a web view of its own, so this one's is never there for the next.
+    let script = HSTRING::from(start_from(&page, &old));
+    let there = view.clone();
+    let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |result, _| {
+        // It was closed meanwhile.
+        if controller(web).as_ref() != Some(&there) {
+            return Ok(());
+        }
+        let opened = result.and_then(|()| unsafe { there.CoreWebView2()?.Navigate(&HSTRING::from(page)) });
+        opened.unwrap_or_else(|error| broke(web, error.to_string()));
+        Ok(())
+    }));
+    unsafe { view.CoreWebView2()?.AddScriptToExecuteOnDocumentCreated(&script, &done)? };
     Ok(())
+}
+
+// Before the page's own scripts, and for no other page it may lead to. `old` is what Fuse reads: the game's files by their names.
+fn start_from(page: &str, old: &str) -> String {
+    let [page, old] = [page, old].map(|words| serde_json::Value::from(words).to_string());
+    format!("if (window === window.top && location.href.split(/[?#]/)[0] === {page}) window.__FUSE_OLD__ = JSON.parse({old});")
 }
 
 fn prepare(web: Web, controller: ICoreWebView2Controller) -> webview2_com::Result<()> {
@@ -1220,6 +1332,14 @@ pub fn press(key: Key) -> bool {
     held_keys(key).chain([key.number]).all(|number| send_key(number, true, alt)) && send_key(key.number, false, alt)
 }
 
+// Whose the keyboard is, for the self-check.
+pub fn keyboard_is() -> String {
+    let (has, parent) = (unsafe { GetFocus() }, inside(|inside| inside.parent));
+    let held = [("ctrl", VK_CONTROL), ("alt", VK_MENU), ("shift", VK_SHIFT), ("windows", VK_LWIN), ("windows", VK_RWIN)];
+    let held: Vec<&str> = held.into_iter().filter(|(_, key)| unsafe { GetKeyState(key.0.into()) } < 0).map(|(name, _)| name).collect();
+    format!("held {held:?}, the keyboard is {}", if Some(has) == parent { "Bombers'" } else if has.is_invalid() { "nobody's" } else { "another window's" })
+}
+
 // How long nothing was done on this PC, with the keyboard or the mouse. It is only the time: not what was done, or where.
 pub fn idle() -> Duration {
     let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
@@ -1241,7 +1361,8 @@ pub fn is_away() -> bool {
 
 // Somebody typed on this PC meanwhile, and Windows took back what this thread was told is held. The key was then another one.
 pub fn was_disturbed(key: Key) -> bool {
-    held_keys(key).any(|number| unsafe { GetKeyState(number as i32) } >= 0)
+    let is_held = |number: u16| unsafe { GetKeyState(number.into()) } < 0;
+    [VK_CONTROL, VK_MENU, VK_SHIFT].into_iter().zip(key.held).any(|(number, held)| is_held(number.0) != held) || is_held(VK_LWIN.0) || is_held(VK_RWIN.0)
 }
 
 // Ctrl, Alt and Shift are let go of last.
@@ -1382,4 +1503,19 @@ pub fn is_ours_at(x: f32, y: f32) -> Option<bool> {
     let hit = unsafe { ChildWindowFromPointEx(parent, at, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED) };
     // A console's lets the mouse through while it isn't for the game.
     inside(|inside| hit == parent || (hit == inside.console.host && (inside.entered != Some(Entered::Console) || inside.bar)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whatever_a_game_had_saved_stays_words() {
+        let said = start_from("https://a/b.html", r#"{"records":{"name":"\"); alert(1); (\""}}"#);
+        let old = said.split_once("JSON.parse(").and_then(|(_, rest)| rest.strip_suffix(");")).unwrap();
+        let old: String = serde_json::from_str(old).unwrap();
+        let old: serde_json::Value = serde_json::from_str(&old).unwrap();
+        assert_eq!(old["records"]["name"], "\"); alert(1); (\"");
+        assert!(said.contains(r#"=== "https://a/b.html")"#), "{said}");
+    }
 }

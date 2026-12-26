@@ -36,8 +36,21 @@
     atTop = false;
   }, true);
   document.addEventListener('visibilitychange', () => { last = 0; });
-  addEventListener('load', () => next(() => next(() => {
-    bridge.postMessage('bombers:drew');
-    next(step);
-  })));
+  // A game goes on building long after its page has loaded. It is there once the first frame it asked for itself has been drawn;
+  // one that never asks for any, or can't go on, is shown as it is.
+  let isThere = false;
+  const drew = () => {
+    if (isThere) return;
+    isThere = true;
+    window.requestAnimationFrame = next;
+    next(() => next(() => {
+      bridge.postMessage('bombers:drew');
+      next(step);
+    }));
+  };
+  window.requestAnimationFrame = (draws) => next((now) => {
+    draws(now);
+    drew();
+  });
+  addEventListener('load', () => setTimeout(drew, 15000));
 })();

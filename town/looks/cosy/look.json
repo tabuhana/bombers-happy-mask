@@ -1,5 +1,6 @@
 {
   "name": "Cosy",
+  "glass": { "at": [-0.08, 1.177, -0.58], "size": [0.8, 0.6] },
   "parts": [
     "desk",
     "television",

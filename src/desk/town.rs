@@ -81,6 +81,10 @@ enum Says {
     // It waits to hear where everything stands.
     Hello,
     Drew,
+    // The games menu on its television fills the window.
+    In,
+    // It took pictures of what is behind the room.
+    View { of: String, #[serde(flatten)] view: super::views::View },
     // What is under the mouse, and the middle of its lower side.
     Over { part: Option<Part>, x: f32, y: f32 },
     // Something was moved, or another hour picked.
@@ -156,6 +160,19 @@ impl Town {
 
     pub(super) fn tell_stands(&self) {
         play::order(Order::TellTown(serde_json::json!({ "stands": self.stands }).to_string()));
+    }
+
+    // Its page is there.
+    pub(super) fn is_ready(&self) -> bool {
+        self.drew
+    }
+
+    pub(super) fn show_at_once(&mut self) {
+        (self.shows, self.board) = (Fade::still(true, BAR_SLIDES), Fade::still(false, BAR_SLIDES));
+    }
+
+    pub(super) fn hide_at_once(&mut self) {
+        self.shows = Fade::still(false, BAR_SLIDES);
     }
 
     fn keep(&mut self, stands: Stands) {
@@ -238,25 +255,48 @@ impl Desk {
         cx.notify();
     }
 
+    // What a game still waits for, for the self-check.
+    pub fn why_no_game(&self) -> String {
+        format!(
+            "stage {}, drew {}, open {}, town {}, films {}, desk asked {}, pages covered {}, dived {}",
+            match self.stage {
+                Stage::Bombers => "Bombers",
+                Stage::Waiting => "Waiting",
+                Stage::Leaving(_) => "Leaving",
+                Stage::Game => "Game",
+                Stage::Returning { .. } => "Returning",
+            },
+            self.game_drew,
+            self.has_game(),
+            self.town.shows.now(),
+            self.films.shows.now(),
+            self.table.is_asked(),
+            self.pages_are_covered(),
+            self.menu_has_dived(),
+        )
+    }
+
     // Before each frame: whether it is there, and what it has to know.
     pub(super) fn keep_town(&mut self, cx: &mut Context<Self>) {
         let in_3d = self.in_3d();
         // It goes when the panes come, like the flat one, and makes room for the games menu and for a wallpaper to be seen.
         let is_free = !self.is_at_games() && self.table.shows.now() == 0.0 && !self.walls.round.out.on;
         let wanted = in_3d && is_free && self.stage == Stage::Bombers && self.view == View::Home;
+        // The desk is still over it, and it takes over from that.
+        let gets_ready = in_3d && self.ways.needs_town();
         let pages_are_covered = self.pages_are_covered();
         let town = &mut self.town;
         if !wanted && town.shows.on {
             // The mouse is on something else now, whatever it was doing here.
             play::order(Order::TellTown(r#"{"mouse":"leave"}"#.into()));
         }
-        if wanted && !town.asked {
+        if (wanted || gets_ready) && !town.asked {
             town.asked = true;
             play::order(Order::ShowTown(true));
         }
         town.shows.go(wanted && town.drew && pages_are_covered);
         town.board.go(!in_3d || (town.board.on && !town.shows.on));
-        if !wanted && town.asked && town.shows.now() == 0.0 {
+        if !wanted && !gets_ready && town.asked && town.shows.now() == 0.0 {
             town.asked = false;
             play::order(Order::ShowTown(false));
         }
@@ -272,7 +312,7 @@ impl Desk {
             left: if self.is_arranging() { self.rail_takes() } else { 0.0 },
             arranging: self.is_arranging(),
             free: self.space.0,
-            covered: (!self.town.shows.on && self.town.shows.now() == 0.0) || self.is_all_hidden(),
+            covered: (!self.town.shows.on && self.town.shows.now() == 0.0 && !gets_ready) || self.is_all_hidden(),
             falls,
             much,
             wind,
@@ -293,8 +333,17 @@ impl Desk {
             Err(error) => return eprintln!("the town said {words}: {error}"),
         };
         match says {
-            Says::Hello => return self.town.tell_stands(),
+            Says::Hello => {
+                self.town.tell_stands();
+                // The desk's window shows what is behind the room.
+                if self.table.is_here() {
+                    play::order(Order::TellTown(r#"{"views":true}"#.into()));
+                }
+                return;
+            }
             Says::Drew => self.town.drew = true,
+            Says::In => self.town_is_at_television(),
+            Says::View { of, view } => self.view_came(of, view),
             // The page says nothing of the weather and of what is behind the room but what it is told.
             Says::Stands(stands) => {
                 let Stands { weather, wind, behind, .. } = self.town.stands.clone();
@@ -327,6 +376,9 @@ impl Desk {
     // The flat Home is always there.
     pub(super) fn town_broke(&mut self, why: &str, cx: &mut Context<Self>) {
         eprintln!("Home in 3D stopped: {why}");
+        if self.ways.is_on() {
+            self.give_way_up(cx);
+        }
         self.town = Town { broke: true, ..Town::new(false) };
         play::order(Order::CloseTown);
         self.arrange(false);
@@ -593,5 +645,8 @@ mod tests {
         let says = serde_json::from_str(r#"{"says":"over","part":null,"x":0,"y":0}"#).unwrap();
         assert!(matches!(says, Says::Over { part: None, .. }));
         assert!(matches!(serde_json::from_str(r#"{"says":"drew"}"#).unwrap(), Says::Drew));
+        assert!(matches!(serde_json::from_str(r#"{"says":"in"}"#).unwrap(), Says::In));
+        let view = r#"{"says":"view","of":"city","day":"a","low":"b","night":"c"}"#;
+        assert!(matches!(serde_json::from_str(view).unwrap(), Says::View { of, .. } if of == "city"));
     }
 }

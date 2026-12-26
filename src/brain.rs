@@ -12,6 +12,7 @@ use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use futures::future::{Either, select};
 use futures::{FutureExt, StreamExt};
 use gpui::{BackgroundExecutor, Keystroke, Task};
+use serde_json::Value;
 
 use crate::screens::Screen;
 use crate::settings::write;
@@ -54,6 +55,8 @@ pub enum News {
     Notice(Notice),
     // What was new in what was written has these ids now, in turn.
     Wrote(u64, Vec<Option<String>>),
+    // What the game had saved in the Bombers from before, by its files' names. `Done` comes after it.
+    OldSaves(u64, BTreeMap<String, Value>),
     Mixed,
     Seen(See),
     // The play key, and the ones beside it, for a sound of ours.
@@ -75,7 +78,9 @@ fn look() -> Look {
         look.can.insert(id.into(), Vec::new());
     }
     look.can.insert(OPEN.into(), Screen::ALL.map(|screen| Choice::new(screen.id(), screen.name(), "")).into());
-    look.can.insert("play".into(), crate::games().iter().map(|game| Choice::new(&game.id, &game.name, "")).collect());
+    let games = crate::games();
+    look.can.insert("play".into(), games.iter().map(|game| Choice::new(&game.id, &game.name, "")).collect());
+    look.games = games.into_iter().filter(|game| game.is_ours()).map(|game| game.id).collect();
     look
 }
 
@@ -144,7 +149,7 @@ impl Brain {
                     }
                     // There is no window yet to close.
                     News::Quit => std::process::exit(0),
-                    News::Changed | News::Nothing | News::Done(_, None) | News::Notice(_) | News::Wrote(..) | News::Mixed | News::Seen(_) | News::Press(..) | News::Show => {}
+                    News::Changed | News::Nothing | News::Done(_, None) | News::Notice(_) | News::Wrote(..) | News::OldSaves(..) | News::Mixed | News::Seen(_) | News::Press(..) | News::Show => {}
                 },
                 _ => break,
             }
@@ -207,6 +212,7 @@ impl Brain {
             // An AI's answer. There is no pane for it yet.
             Tell::Words { .. } => return News::Nothing,
             Tell::Wrote { n, ids } => return News::Wrote(n, ids),
+            Tell::OldSaves { n, saves } => return News::OldSaves(n, saves),
             // It has rung already.
             Tell::Notice(notice) => return News::Notice(notice),
             Tell::Show => return News::Show,

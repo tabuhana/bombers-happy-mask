@@ -264,7 +264,7 @@ fn read(file: &Path) -> Option<Board> {
     serde_json::from_slice(&saved).inspect_err(|error| eprintln!("{} could not be read: {error}", file.display())).ok()
 }
 
-// Home, and whether icons of apps by themselves went from it. The apps menu has all of them now.
+// Home, and whether icons by themselves went from it. The apps menu has all of them now.
 fn load(file: &Path, studio: &Studio) -> (Board, bool) {
     if let Some(mut board) = read(file) {
         board.settle();
@@ -1235,6 +1235,9 @@ impl Desk {
         }
         if self.press_in_locks(press, cx) {
             return;
+        }
+        if self.skip_way(press.is_held) {
+            return cx.stop_propagation();
         }
         if self.picker.round.out.on {
             return self.press_in_picker(press, cx);

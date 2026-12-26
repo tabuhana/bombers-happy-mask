@@ -51,9 +51,9 @@ pub(super) struct Consoles {
 }
 
 // What a game is told to do, a page or a console's.
-#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Runner {
-    Open,
+    // With what it had saved in the Bombers from before, if it is to start from that.
+    Open(Option<String>),
     Show,
     Enter,
     Leave,
@@ -190,13 +190,13 @@ impl Desk {
     pub(super) fn run_game(&mut self, does: Runner) {
         let consoles = &mut self.consoles;
         match (&self.game.runs, does) {
-            (Runs::Page(page), Runner::Open) => play::order(Order::Open(page.clone())),
+            (Runs::Page(page), Runner::Open(old)) => play::order(Order::Open { page: page.clone(), old }),
             (Runs::Page(_), Runner::Show) => play::order(Order::Show),
             (Runs::Page(_), Runner::Enter) => play::order(Order::Enter),
             (Runs::Page(_), Runner::Hide) => play::order(Order::Hide),
             (Runs::Page(_), Runner::Close) => play::order(Order::Close),
             (_, Runner::Leave) => play::order(Order::Leave),
-            (Runs::OnConsole, Runner::Open) => {
+            (Runs::OnConsole, Runner::Open(_)) => {
                 consoles.start();
                 consoles.say(json!({ "play": { "id": self.game.id } }));
                 consoles.say(json!({ "pause": false }));

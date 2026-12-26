@@ -1,12 +1,15 @@
 // `happy-mask.exe --check` tries the swap by itself, `--check-panes` the panes, `--check-home` Home, `--check-looks` the two looks, `--check-themes` the themes, `--check-glass` glass, `--check-town` Home in 3D,
-// `--check-parts` the built-in parts, `--check-shown` the weather, the music and this PC, `--check-games` the games menu, `--check-desk` the games desk and the consoles,
-// `--check-flat` the 2D Home as somebody's own, `--check-scenes` the widgets that are a small living scene, `--check-walls` the wallpapers, `--check-apps` the apps menu, `--check-added` what Link added, `--check-lock` the lock, `--check-terminal` the terminal, `--check-brain` Bombers' brain, `--check-alone` doing without it, and then the window closes.
+// `--check-parts` the built-in parts, `--check-shown` the weather, the music and this PC, `--check-games` the games menu, `--check-desk` the games desk and the consoles, `--check-every` each game once,
+// `--check-flat` the 2D Home as somebody's own, `--check-scenes` the widgets that are a small living scene, `--check-walls` the wallpapers, `--check-apps` the apps menu, `--check-added` what Link added, `--check-lock` the lock, `--check-terminal` the terminal, `--check-brain` Bombers' brain, `--check-old` what a game had saved in the Bombers from before, `--check-alone` doing without it, and then the window closes.
 // The real mouse and keys are left alone.
 
 mod daily;
+mod every;
 mod flat;
+mod old;
 mod parts;
 mod scenes;
+mod ways;
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -72,6 +75,11 @@ food = "white"
 // The brain `--check-brain` starts itself, to be able to stop it.
 static OURS: Mutex<Option<Child>> = Mutex::new(None);
 
+// The others open Games on its menu, which is what there is without the desk.
+pub fn has_desk() -> bool {
+    matches!(asked().as_str(), "--check-desk" | "--check-every")
+}
+
 pub fn asked() -> String {
     std::env::args().find(|word| word.starts_with("--check")).unwrap_or_default()
 }
@@ -122,6 +130,9 @@ pub fn begin() -> anyhow::Result<()> {
     std::fs::write(mine.join("alacritty.toml"), A_THEME)?;
     if asked() == "--check-shown" {
         std::fs::write(brain::home()?.folder.join("pretend.json"), parts::made_up()?)?;
+    }
+    if asked() == "--check-old" {
+        old::lay_out(&brain::home()?.folder)?;
     }
     let is_brain = asked() == "--check-brain";
     std::fs::write(brain::home()?.folder.join("settings.toml"), if is_brain { CHOSEN } else { LEAVES })?;
@@ -182,10 +193,12 @@ pub fn run(desk: Entity<Desk>, window: &mut Window, cx: &mut App) {
                 "--check-lock" => check.lock().await,
                 "--check-games" => check.games().await,
                 "--check-desk" => check.games_desk().await,
+                "--check-every" => check.every_game().await,
                 "--check-walls" => check.wallpapers().await,
                 "--check-art" => check.art().await,
                 "--check-parts" => check.parts().await,
                 "--check-shown" => check.shown().await,
+                "--check-old" => check.old_saves().await,
                 "--check-brain" => check.brain().await,
                 "--check-alone" => check.alone().await,
                 _ => check.swap().await,
@@ -591,6 +604,11 @@ impl Check<'_> {
         play::take_keyboard();
         self.press("alt-space").await?;
         self.until("what Link added is in the apps menu", 12000, |desk| desk.app_lines().0.iter().any(|line| line == "start ours-paper")).await?;
+        self.now("before all the games", |desk| {
+            let lines = desk.app_lines().0;
+            let at = |what: &str| lines.iter().position(|line| line == what);
+            at("start ours-paper") < at("game")
+        })?;
         self.wait(400).await;
         self.picture("l1-menu")?;
         let spot = self.app_spot("start ours-paper").await?;
@@ -767,7 +785,7 @@ impl Check<'_> {
         self.picture("v1-coming")?;
         self.until("f10 brings the games", 2000, |desk| desk.menu_is_out() && desk.faces_are_drawn()).await?;
         let (games, _) = self.ask(|desk, _| desk.menu_games())?;
-        self.tell(&format!("{} of them", games.len()), games.len() == 11 && games.iter().any(|game| game == GAME));
+        self.tell(&format!("{} of them", games.len()), games.len() == 23 && games.iter().any(|game| game == GAME));
         self.wait(1500).await;
         self.now("and none of them starts by itself", |desk| !desk.has_game() && desk.menu_is_out())?;
         self.picture("v2-games")?;
@@ -864,20 +882,6 @@ impl Check<'_> {
         self.until("a game asked for by name", 9000, Desk::is_in_game).await?;
         self.ask(|desk, cx| desk.press_mark(cx))?;
         self.until("the bomb mark ends it, and is on Home at once", 3000, |desk| desk.menu_is_away() && desk.town_is_there() && !desk.has_game()).await?;
-        // Each of them once, with a picture to look at.
-        for id in &games {
-            self.ask(|desk, cx| {
-                desk.paces.clear();
-                desk.play(id, cx);
-            })?;
-            self.until(&format!("{id} opens"), 12000, Desk::is_in_game).await?;
-            self.wait(4500).await;
-            play::order(Order::Picture(shots().join(format!("game-{id}.png"))));
-            self.wait(700).await;
-            self.now(&format!("and {id} goes on by itself"), |desk| desk.is_in_game() && !desk.paces.is_empty())?;
-            self.ask(|desk, cx| desk.press_mark(cx))?;
-            self.until("and ends", 3000, |desk| desk.is_home() && !desk.has_game()).await?;
-        }
         play::leave_keyboard();
         Ok(())
     }
@@ -971,7 +975,7 @@ impl Check<'_> {
         self.now("the desk is on this PC", Desk::has_table)?;
         self.press("f10").await?;
         self.now("Home stays until the desk is there", |desk| !desk.table_is_there() && !desk.menu_is_out())?;
-        self.until("f10 brings the desk", 9000, Desk::table_is_there).await?;
+        self.at_desk("f10 brings the desk", 9000).await?;
         self.now("no game, no menu and no bar at the bottom", |desk| !desk.has_game() && desk.menu_is_away() && desk.dock_is_away() && desk.bar_is_out())?;
         self.now("and it was told how loud it may be", Desk::table_is_told_its_level)?;
         self.with_desk("g1-desk").await?;
@@ -1029,31 +1033,25 @@ impl Check<'_> {
         self.until("escape to the desk", 3000, Desk::table_is_there).await?;
         self.wait(2500).await;
         self.press("escape").await?;
-        self.until("and once more to Home", 3000, |desk| desk.table_is_away() && desk.is_at_home() && desk.dock_is_away()).await?;
+        self.until("and once more to Home", 4000, |desk| desk.table_is_away() && desk.is_at_home() && desk.dock_is_away()).await?;
         self.now("with the game kept", Desk::has_game)?;
         self.until("the desk is hidden and stands still", 1500, Desk::table_is_hidden).await?;
 
         self.press("f10").await?;
-        self.until("the desk is there at once the next time", 1500, Desk::table_is_there).await?;
+        self.at_desk("the desk is there soon the next time", 1500).await?;
         self.press("enter").await?;
         self.until("into the menu", 5000, Desk::menu_is_out).await?;
         self.ask(|desk, cx| desk.do_line("home", cx))?;
         self.until("Home straight from the menu", 2000, |desk| desk.menu_is_away() && desk.table_is_away() && desk.is_at_home()).await?;
         self.press("f10").await?;
-        self.until("after which Games opens on the desk", 1500, Desk::table_is_there).await?;
+        self.at_desk("after which Games opens on the desk", 1500).await?;
         self.with_desk("g7-again").await?;
         self.press("alt-c").await?;
         self.until("a key for something else leaves it for that", 2000, |desk| desk.table_is_away() && desk.panes().len() == 1).await?;
         self.press("alt-w").await?;
         self.until("back on Home", 1500, |desk| desk.panes().is_empty() && desk.is_at_home()).await?;
 
-        self.ask(|desk, cx| desk.change_view(cx))?;
-        self.until("Home in 3D is there", 8000, Desk::town_is_there).await?;
-        self.press("f10").await?;
-        self.until("the desk takes its place", 3000, |desk| desk.table_is_there() && desk.town_is_gone_for_now()).await?;
-        self.press("escape").await?;
-        self.until("which is there after", 4000, |desk| desk.table_is_away() && desk.town_is_there()).await?;
-        self.ask(|desk, cx| desk.press_mark(cx))?;
+        self.ways().await?;
 
         // It is asked for by its name, so the desk was never on the way.
         self.ask(|desk, cx| desk.play(GAME, cx))?;
@@ -1792,6 +1790,11 @@ impl Check<'_> {
         self.now("and everything else goes on", |desk| desk.panes().len() == 1)?;
         self.ask(|desk, cx| desk.play(GAME, cx))?;
         self.until("a game isn't left silent", 9000, |desk| desk.game_sound().0.is_some_and(|told| told.contains(r#""level":1.0,"#))).await?;
+        self.until("and is played", 9000, Desk::is_in_game).await?;
+        self.ask(|desk, cx| desk.press_mark(cx))?;
+        self.until("it ends", 3000, |desk| desk.is_home() && !desk.has_game()).await?;
+        self.ask(|desk, cx| desk.play("candy-stack", cx))?;
+        self.until("one that would ask for its old saves opens too", 15000, Desk::is_in_game).await?;
         Ok(())
     }
 

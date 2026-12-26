@@ -21,6 +21,7 @@ mod locks;
 pub mod fitness;
 pub mod money;
 pub mod moods;
+mod old_saves;
 mod parts;
 mod picker;
 pub mod player;
@@ -31,8 +32,10 @@ mod sound;
 mod stands;
 mod table;
 pub mod town;
+mod views;
 mod volume;
 mod walls;
+mod ways;
 pub mod weather;
 
 use std::rc::Rc;
@@ -87,6 +90,7 @@ pub use keys::Spot as KeySpot;
 use locks::Locks;
 pub use locks::Spot as LockSpot;
 use moods::MoodPage;
+use old_saves::OldSaves;
 use picker::Picker;
 use table::Table;
 use player::{Player, Slide};
@@ -97,8 +101,10 @@ use sees::Towns;
 pub use sees::Watched;
 use town::Town;
 pub use volume::Spot as SoundSpot;
+use views::Views;
 use volume::Volume;
 use walls::Walls;
+use ways::Ways;
 
 actions!(bombers, [LetGo]);
 
@@ -290,6 +296,8 @@ pub struct Desk {
     walls: Walls,
     menu: Menu,
     pub table: Table,
+    ways: Ways,
+    views: Views,
     consoles: Consoles,
     saver: Saver,
     // When it was first there.
@@ -310,6 +318,9 @@ pub struct Desk {
     game_plays: bool,
     game_hears: bool,
     game_told: Option<String>,
+    // What it had saved in the Bombers from before, while the brain is asked for that, and what ends the waiting for it to open.
+    old_saves: Option<OldSaves>,
+    opening: Option<Task<()>>,
     // What is under the window can be seen through it.
     sees_through: bool,
     // What the pages of added apps were told: whether the mouse is theirs, which one has the keys, and what each of Bombers' own does.
@@ -321,6 +332,8 @@ pub struct Desk {
     written: Written,
     books: Books,
     pub paces: Vec<String>,
+    // What the game's page said to the self-check.
+    pub page_said: Option<String>,
     // When each frame was drawn, once the self-check has asked.
     times: Option<Vec<Option<Instant>>>,
 }
@@ -367,8 +380,10 @@ impl Desk {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
                 let ticks = desk.update(cx, |desk, cx| {
                     if !crate::is_checking() {
-                        desk.saver_by_itself(play::idle(), cx);
-                        desk.lock_by_itself(play::idle(), cx);
+                        // Windows doesn't notice a controller, so a game that was just left counts as something done.
+                        let idle = play::idle().min(desk.stepped.elapsed());
+                        desk.saver_by_itself(idle, cx);
+                        desk.lock_by_itself(idle, cx);
                     }
                     cx.notify();
                 });
@@ -432,8 +447,10 @@ impl Desk {
             walls: Walls::default(),
             menu: Menu::new(crate::games()),
             // The other checks are of the menu by itself.
-            table: Table::new(crate::games_desk().is_some() && (!crate::is_checking() || crate::check::asked() == "--check-desk")),
-            consoles: Consoles::new(crate::console_program().filter(|_| !crate::is_checking() || crate::check::asked() == "--check-desk"), cx),
+            ways: Ways::new(),
+            views: Views::new(),
+            table: Table::new(crate::games_desk().is_some() && (!crate::is_checking() || crate::check::has_desk())),
+            consoles: Consoles::new(crate::console_program().filter(|_| !crate::is_checking() || crate::check::has_desk()), cx),
             saver: Saver::after(launch),
             opened: Instant::now(),
             dock: Dock::default(),
@@ -450,6 +467,8 @@ impl Desk {
             game_plays: false,
             game_hears: false,
             game_told: None,
+            old_saves: None,
+            opening: None,
             sees_through: false,
             pages_mouse: false,
             pages_keys: None,
@@ -458,6 +477,7 @@ impl Desk {
             written: Written::default(),
             books: Books::new(),
             paces: Vec::new(),
+            page_said: None,
             times: None,
         };
         desk.tell_own_keys();
@@ -951,15 +971,7 @@ impl Desk {
             return;
         }
         self.game_opens(true);
-        self.run_game(Runner::Open);
-        cx.spawn(async move |desk, cx| {
-            cx.background_executor().timer(LONGEST_WAIT).await;
-            let _ = desk.update(cx, |desk, cx| {
-                desk.game_drew |= desk.stage == Stage::Waiting;
-                cx.notify();
-            });
-        })
-        .detach();
+        self.open_game(cx);
     }
 
     fn go_in(&mut self, cx: &mut Context<Self>) {
@@ -994,7 +1006,8 @@ impl Desk {
                 self.forget_the_desk();
                 self.to_game(self.game.clone(), cx);
             }
-            Stage::Bombers => self.show_games(!self.menu.out.on && !self.table.on, cx),
+            Stage::Bombers if self.menu.out.on || self.table.on => self.leave_games(cx),
+            Stage::Bombers => self.show_games(true, cx),
             _ => self.back(false, cx),
         }
     }
@@ -1008,6 +1021,7 @@ impl Desk {
             News::WantsLevel => self.game_wants_level(),
             News::Plays(plays) => self.game_plays(plays),
             News::Pictured => {}
+            News::PageSaid(said) => self.page_said = Some(said),
             News::Town(words) => self.hear_town(&words, cx),
             News::TownBroke(why) => self.town_broke(&why, cx),
             News::Table(words) => self.hear_table(&words, cx),
@@ -1073,7 +1087,7 @@ impl Desk {
             self.back(true, cx);
         } else if self.menu.out.on || self.table.on {
             self.look_at(View::Home);
-            self.show_games(false, cx);
+            self.leave_games(cx);
         } else if self.tree.is_some() {
             self.look_at(if self.view == View::Home { View::Panes } else { View::Home });
             cx.notify();
@@ -1426,12 +1440,14 @@ impl Desk {
 
     // Home or the panes. A game shows through as this fades.
     fn bombers(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let turned = ease(share(self.view_since, VIEW_FADES));
+        // Its picture is taken as it will be.
+        let is_pictured = self.ways.draws_home();
+        let turned = if is_pictured { 1.0 } else { ease(share(self.view_since, VIEW_FADES)) };
         let home = if self.view == View::Home { turned } else { 1.0 - turned };
         let board = self.town.board.now();
         // Under the games menu nothing of it is seen, and where the games desk is it would hide that.
-        let hides = self.menu_hides() || self.table.hides_all();
-        let stays = 1.0 - self.table.shows.now();
+        let hides = !is_pictured && (self.menu_hides() || self.table.hides_all());
+        let stays = if is_pictured { 1.0 } else { 1.0 - self.table.shows.now() };
         let mut panes: Vec<AnyElement> = Vec::new();
         if home < 1.0 && !hides {
             panes.extend(self.panes.iter().filter(|pane| pane.tucked.now() < 1.0).map(|pane| self.draw_pane(pane, cx)));
@@ -1444,6 +1460,7 @@ impl Desk {
             .when(self.town.shows.on, |desk| desk.child(self.draw_town(cx)))
             .when(home > 0.0 && board > 0.0 && !hides, |desk| desk.child(div().absolute().size_full().opacity(board * stays).child(self.draw_home(home, cx))))
             .when(home < 1.0 && !hides, |desk| desk.child(div().absolute().size_full().opacity((1.0 - home) * stays).children(panes)))
+            .children(self.ways.draw())
             .when(self.is_at_table(), |desk| desk.child(self.draw_table(cx)))
             .children(self.draw_menu(cx))
             .children(self.draw_dock(cx))
@@ -1508,6 +1525,7 @@ impl Desk {
             ("walls.round.is_moving", self.walls.round.is_moving()),
             ("menu_moves", self.menu_moves()),
             ("table.shows.is_moving", self.table.shows.is_moving()),
+            ("ways.is_moving", self.ways.is_moving()),
             ("saver.is_moving", self.saver.is_moving()),
             ("dock.is_moving", self.dock.is_moving()),
             ("scenes.hour.is_moving", self.scenes.hour.is_moving()),
@@ -1557,6 +1575,8 @@ impl Render for Desk {
         self.keep_scenes(window, cx);
         self.keep_added(window.scale_factor());
         self.keep_town(cx);
+        self.keep_view(cx);
+        self.keep_way(window.scale_factor(), cx);
         self.keep_skies(cx);
         self.keep_film();
         let cover = self.cover();
@@ -1634,7 +1654,8 @@ impl Render for Desk {
             .text_color(colours().ink)
             // Under the rim too, for when that is glass.
             .when(cover > 0.0 && !hides, |window| {
-                let shown = cover * (1.0 - self.town.shows.now()) * (1.0 - self.table.shows.now()) * self.menu_leaves();
+                let stays = if self.ways.draws_home() { 1.0 } else { 1.0 - self.table.shows.now() };
+                let shown = cover * (1.0 - self.town.shows.now()) * stays * self.menu_leaves();
                 window.child(div().absolute().inset_0().opacity(shown).child(self.draw_wallpaper()))
             })
             .child(
@@ -1649,6 +1670,7 @@ impl Render for Desk {
                     .opacity(if self.menu.out.on { 1.0 } else { cover })
                     .when(cover > 0.0 && !hides, |inner| inner.child(self.bombers(cx))),
             )
+            .children(self.ways.draw_over_home())
             .child(self.plate(inner))
             // Over a game too.
             .children([self.draw_locked_games(cx), self.draw_volume(cx), self.draw_flap(cx), self.draw_apps(cx), self.draw_keys(cx), self.draw_locks(cx), self.draw_picker(cx), self.draw_walls(cx), self.draw_over_dock(cx), self.draw_notices(cx)].into_iter().flatten().map(|panel| {

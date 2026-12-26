@@ -427,7 +427,7 @@ impl D3D11Renderer {
         background_appearance: WindowBackgroundAppearance,
     ) -> Result<()> {
         let depth_scale = quad_depth_scale(scene.quads.len());
-        let in_order = scene.quads.iter().any(|quad| Glass::of(quad).is_some() || shape_of(quad).is_some_and(|cut| cut.is_hole()));
+        let in_order = scene.quads.iter().any(|quad| Glass::of(quad).is_some() || shape_of(quad).is_some_and(|cut| cut.needs_order()));
         self.pre_draw(
             &match background_appearance {
                 WindowBackgroundAppearance::Opaque => [1.0f32; 4],
@@ -810,6 +810,11 @@ impl D3D11Renderer {
             from = at + 1;
             let devices = self.devices.as_ref().context("devices missing")?;
             let resources = self.resources.as_ref().context("resources missing")?;
+            if shape.is_some_and(|cut| cut.takes_picture()) {
+                let from = resources.render_target.as_ref().context("render target missing")?;
+                crate::glass::take_picture(&devices.device, &devices.device_context, from, &quads[at])?;
+                continue;
+            }
             let pipeline = match self.glass.take() {
                 Some(pipeline) if pipeline.fits(self.width, self.height) => pipeline,
                 _ => GlassPipeline::new(&devices.device, self.width, self.height).context("Creating glass")?,

@@ -10,7 +10,7 @@ use futures::channel::mpsc::UnboundedSender;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
 use windows::Win32::Foundation::*;
-use windows::Win32::System::Com::{IStream, STGM_CREATE, STGM_READWRITE};
+use windows::Win32::System::Com::{IStream, STGM_CREATE, STGM_READWRITE, STREAM_SEEK_END, STREAM_SEEK_SET};
 use windows::Win32::UI::Shell::{SHCreateMemStream, SHCreateStreamOnFileEx};
 use windows::core::{BOOL, HSTRING, Interface, PWSTR, w};
 
@@ -59,6 +59,8 @@ pub enum Order {
     Still(String),
     // A stranger's page as it is now.
     Picture(PathBuf),
+    // The same of whatever is worn, only to look at.
+    Now,
     Close,
 }
 
@@ -69,6 +71,8 @@ pub enum News {
     // It can't be played, or no still can be made of it.
     Broke { name: String, why: String },
     Pictured(PathBuf),
+    // A picture of it, or none if there can't be one.
+    Now(Option<Vec<u8>>),
 }
 
 struct Inside {
@@ -80,6 +84,8 @@ struct Inside {
     controller: Option<ICoreWebView2Controller>,
     // It is being made.
     comes: bool,
+    // How often there was none to be had, one after the other.
+    tried: u32,
     // Our page has said that it listens.
     listens: bool,
     size: (i32, i32),
@@ -107,6 +113,7 @@ pub fn start(host: HWND, pictures: PathBuf, saves: PathBuf, tell: UnboundedSende
         environment: None,
         controller: None,
         comes: false,
+        tried: 0,
         listens: false,
         size: (1, 1),
         shown: false,
@@ -223,6 +230,7 @@ pub fn follow(order: Order) -> webview2_com::Result<()> {
             make()?;
         }
         Order::Picture(file) => picture(file)?,
+        Order::Now => now().unwrap_or_else(|_| say(News::Now(None))),
         Order::Close => {
             inside(|inside| (inside.shown, inside.wears) = (false, None));
             play::see();
@@ -252,6 +260,36 @@ fn picture(file: PathBuf) -> webview2_com::Result<()> {
         controller.CoreWebView2()?.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, &stream, &done)?;
     }
     Ok(())
+}
+
+fn now() -> webview2_com::Result<()> {
+    let Some(Some(controller)) = inside(|inside| inside.controller.clone()) else {
+        say(News::Now(None));
+        return Ok(());
+    };
+    unsafe {
+        let stream = SHCreateMemStream(None).ok_or_else(windows::core::Error::from_win32)?;
+        let kept = stream.clone();
+        let done = CapturePreviewCompletedHandler::create(Box::new(move |result| {
+            say(News::Now(result.and_then(|()| all_of(&kept)).ok()));
+            Ok(())
+        }));
+        controller.CoreWebView2()?.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, &stream, &done)?;
+    }
+    Ok(())
+}
+
+fn all_of(stream: &IStream) -> windows::core::Result<Vec<u8>> {
+    let mut long = 0;
+    unsafe {
+        stream.Seek(0, STREAM_SEEK_END, Some(&mut long))?;
+        stream.Seek(0, STREAM_SEEK_SET, None)?;
+        let mut bytes = vec![0; long as usize];
+        let mut read = 0;
+        stream.Read(bytes.as_mut_ptr().cast(), bytes.len() as u32, Some(&mut read)).ok()?;
+        bytes.truncate(read as usize);
+        Ok(bytes)
+    }
 }
 
 fn close() {
@@ -288,7 +326,10 @@ fn make() -> webview2_com::Result<()> {
             &HSTRING::from(saves.join("films").as_path()),
             &ICoreWebView2EnvironmentOptions::from(options),
             &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, environment| {
-                result?;
+                if let Err(error) = result {
+                    try_later(error.into());
+                    return Ok(());
+                }
                 let Some(environment) = environment else { return Ok(()) };
                 inside(|inside| inside.environment = Some(environment.clone()));
                 make_view(&environment, host).unwrap_or_else(|error| broke(error.to_string()));
@@ -299,11 +340,32 @@ fn make() -> webview2_com::Result<()> {
     Ok(())
 }
 
+// The same as for the games and the pages.
+fn try_later(error: webview2_com::Error) {
+    let tried = inside(|inside| {
+        (inside.environment, inside.comes) = (None, false);
+        inside.tried += 1;
+        inside.tried
+    });
+    if !play::comes_again(play::ForWhom::Film, tried.unwrap_or_default(), &error) {
+        broke(error.to_string());
+    }
+}
+
+pub fn try_again() {
+    if inside(|inside| inside.wears.is_some() || !inside.waits.is_empty()) == Some(true) {
+        make().unwrap_or_else(try_later);
+    }
+}
+
 fn make_view(environment: &ICoreWebView2Environment, host: HWND) -> webview2_com::Result<()> {
     let of = environment.clone();
     let made = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, controller| {
-        inside(|inside| inside.comes = false);
-        result?;
+        if let Err(error) = result {
+            try_later(error.into());
+            return Ok(());
+        }
+        inside(|inside| (inside.comes, inside.tried) = (false, 0));
         if let Some(controller) = controller {
             prepare(&of, &controller).unwrap_or_else(|error| broke(error.to_string()));
         }

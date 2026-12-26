@@ -9,8 +9,10 @@ pub const OWN_ADDRESS: &str = "own-games.bombers.example";
 const PAGE: &str = "index.html";
 const OWN_PAGE: &str = "assets/game.html";
 // Bombers' own games that start without Bombers round them. Only until a line in a game's manifest says so.
-const START_ALONE: [&str; 10] =
-    ["apex-burn", "candy-stack", "dead-mans-shell", "death-wish", "demons-hand", "emberdeep", "neon-swarm", "pinball", "riichi", "solitaire"];
+const START_ALONE: [&str; 22] = [
+    "apex-burn", "battleship", "bomb-party", "candy-stack", "chess", "connect-four", "dead-mans-shell", "death-wish", "demons-hand", "dodge-trainer",
+    "emberdeep", "mahjong-match", "mancala", "minesweeper", "monopoly", "neon-swarm", "pinball", "riichi", "solitaire", "songless", "stackfall", "word-sprint",
+];
 
 // The same game as another one, and only there where that isn't.
 const OLDER: (&str, &str) = ("cards", "solitaire");
@@ -30,6 +32,13 @@ pub enum Runs {
     Page(String),
     // A console's, which the program for those plays.
     OnConsole,
+}
+
+impl Game {
+    // Bombers' own, from the folder where they are made. The others are the kit's, or a console's.
+    pub fn is_ours(&self) -> bool {
+        matches!(&self.runs, Runs::Page(page) if page.strip_prefix("https://").and_then(|page| page.strip_prefix(OWN_ADDRESS)).is_some_and(|page| page.starts_with('/')))
+    }
 }
 
 impl Default for Runs {
@@ -105,13 +114,13 @@ mod tests {
     fn a_folder_without_a_page_is_no_game_and_none_is_there_twice() {
         let both = std::env::temp_dir().join(format!("happy-mask-games-{}", std::process::id()));
         let (kit, own) = (both.join("kit"), both.join("own"));
-        for folder in [kit.join("zebra"), kit.join("pinball"), kit.join("nothing"), own.join("pinball/assets"), own.join("riichi/assets"), own.join("chess/assets")] {
+        for folder in [kit.join("zebra"), kit.join("pinball"), kit.join("nothing"), own.join("pinball/assets"), own.join("riichi/assets"), own.join("not-ready/assets")] {
             std::fs::create_dir_all(folder).unwrap();
         }
         std::fs::write(kit.join("zebra/index.html"), "<title>A zebra</title>").unwrap();
         std::fs::write(kit.join("pinball/index.html"), "<p>").unwrap();
         std::fs::write(kit.join("pinball/icon.svg"), "<svg/>").unwrap();
-        for id in ["pinball", "riichi", "chess"] {
+        for id in ["pinball", "riichi", "not-ready"] {
             std::fs::write(own.join(id).join(OWN_PAGE), "<title>Own</title>").unwrap();
         }
         let found = all(&kit, &own);
@@ -124,6 +133,8 @@ mod tests {
             ("pinball", true, page("https://games.bombers.example/pinball/index.html")),
         ];
         assert_eq!(said, expected);
+        let ours: Vec<_> = found.iter().filter(|game| game.is_ours()).map(|game| game.id.as_str()).collect();
+        assert_eq!(ours, ["riichi"]);
         assert_eq!(all(&kit, &own), []);
     }
 }

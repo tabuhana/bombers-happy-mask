@@ -150,7 +150,13 @@ fn ones(list: &[Thing], typed: &str, within: Option<&str>, now: impl Fn(&str) ->
         }
     };
     if typed.trim().is_empty() {
-        let place = |thing: &Thing| if thing.id == "game" { (Sort::Game, 0) } else { (thing.sort, 1) };
+        // The games are many, so whatever was added stands before them.
+        let place = |thing: &Thing| match thing.sort {
+            _ if thing.id == "game" => 2,
+            Sort::Game => 3,
+            Sort::Added => 1,
+            _ => 0,
+        };
         let mut apps: Vec<&Thing> = list.iter().filter(|thing| is_app(thing)).collect();
         apps.sort_by_key(|thing| place(thing));
         for thing in apps {

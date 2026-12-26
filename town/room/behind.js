@@ -6,7 +6,8 @@ import { pixels, seconds, sky as weather } from './weather.js';
 
 const TAU = Math.PI * 2;
 // Between the places on the floor, which is where it lies round, and how high its ground is.
-const MIDDLE = 3.2, GROUND = -1.73;
+const MIDDLE = 3.2;
+export const GROUND = -1.73;
 // Nothing stands nearer than this. From there on it melts away, until it is gone.
 const CLEAR = 10.5, GONE = 31;
 
@@ -492,6 +493,11 @@ function show(name) {
 }
 
 export const isMoving = () => !is_there(comes) || wanted !== there;
+// The place that is there, by its name, and all of it.
+export const placeNow = () => there;
+export const group = () => made[there];
+// It isn't the whole window that it is drawn on this time.
+export const drawnOn = (wide, high) => all.screen.value.set(wide, high);
 
 // Before each picture. The old one is gone before the new one comes.
 export function grow(dt) {

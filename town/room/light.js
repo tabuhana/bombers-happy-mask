@@ -69,7 +69,7 @@ function hangRing() {
 }
 
 // All round, and as far away as the camera, so they turn with the room and never come nearer.
-const stars = new THREE.Group();
+export const stars = new THREE.Group();
 const starry = { shows: { value: 0 } };
 function hangStars() {
   const [spots, sizes] = [[], []];
@@ -127,6 +127,8 @@ export function useLamps(parts, paints) {
 }
 
 const near = new THREE.Vector3();
+// The colours of the sky as it was painted last: in the middle, round it, and at the corners.
+export let painted = [];
 
 export const now = () => (hour.at % 24 + 24) % 24;
 const height = (at) => Math.sin((at - 6) / 24 * TAU);
@@ -172,6 +174,7 @@ export function shine(centre) {
     const now = between(colour, night, light, day).lerp(other.set(low), red * 0.42);
     return `#${now.lerp(other.set(wet), grey * mix(0.25, 0.6, day)).getHexString()}`;
   });
+  painted = colours;
   behind.shine(colours, { sun, sky, front, dark, centre });
   // On a light colour of the user's own the line and the hour are dark.
   const isPale = behind.isPale(colours[0]);

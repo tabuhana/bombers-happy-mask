@@ -65,6 +65,8 @@ pub struct Table {
     // What was there before goes, and the desk is seen.
     pub(super) shows: Fade,
     asked: bool,
+    // It lies over the other pages.
+    raised: Option<bool>,
     hears: bool,
     drew: bool,
     out: Out,
@@ -91,6 +93,7 @@ impl Table {
             on: false,
             shows: Fade::still(false, FADES),
             asked: false,
+            raised: None,
             hears: false,
             drew: false,
             out: Out::No,
@@ -111,6 +114,35 @@ impl Table {
     // It listens, so what it is told isn't lost.
     pub(super) fn hears(&self) -> bool {
         self.hears
+    }
+
+    pub(super) fn is_here(&self) -> bool {
+        self.is_here
+    }
+
+    // Its page listens, and has drawn itself.
+    pub(super) fn is_ready(&self) -> bool {
+        self.hears && self.drew
+    }
+
+    // It isn't on its way out of the menu.
+    pub(super) fn out_is_free(&self) -> bool {
+        self.is_here && self.out == Out::No
+    }
+
+    // It looks like what is there now, and has to be over the other pages before that goes.
+    pub(super) fn show_at_once(&mut self) {
+        (self.shows, self.is_at_desk, self.raised) = (Fade::still(true, FADES), false, Some(true));
+        play::order(Order::RaiseTable(true));
+    }
+
+    pub(super) fn hide_at_once(&mut self) {
+        self.shows = Fade::still(false, FADES);
+    }
+
+    // The menu's picture isn't on the glass any more.
+    pub(super) fn forget_looks(&mut self) {
+        self.looks = None;
     }
 
     pub(super) fn is_asked(&self) -> bool {
@@ -149,7 +181,7 @@ fn hex(colour: Rgba) -> String {
 }
 
 // As a page takes a picture that has no address.
-fn as_address(picture: &RgbaImage) -> anyhow::Result<String> {
+pub(super) fn as_address(picture: &RgbaImage) -> anyhow::Result<String> {
     let mut png = Vec::new();
     PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Sub).write_image(
         picture.as_raw(),
@@ -163,12 +195,12 @@ fn as_address(picture: &RgbaImage) -> anyhow::Result<String> {
 impl Desk {
     // Games has the window: its desk, or the menu. While the desk is being fetched Home or the panes stay.
     pub(super) fn is_at_games(&self) -> bool {
-        self.menu.out.on || (self.table.on && self.table.drew)
+        self.menu.out.on || (self.table.on && self.table.drew && !self.ways.is_going_in())
     }
 
     // The desk itself has the mouse and the keys.
     pub(super) fn is_at_table(&self) -> bool {
-        self.table.on && self.table.drew && !self.menu.out.on && self.stage == Stage::Bombers
+        self.table.on && self.table.drew && !self.menu.out.on && !self.ways.is_on() && self.stage == Stage::Bombers
     }
 
     pub fn show_games(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -183,6 +215,7 @@ impl Desk {
             }
             if self.table.is_here {
                 self.set_menu(cx);
+                self.begin_way_in();
                 self.table.on = true;
                 if !self.table.drew {
                     self.wait_for_table(cx);
@@ -201,6 +234,7 @@ impl Desk {
 
     // The next time Games opens on the desk again, wherever it was left.
     pub(super) fn end_table(&mut self) {
+        self.end_way();
         if self.table.on {
             if self.menu.out.on {
                 // Nobody saw it under the menu, so there is nothing to fade.
@@ -215,7 +249,7 @@ impl Desk {
     // One step back: from the menu to the desk, and from the desk to where Games was opened.
     pub(super) fn step_out_of_games(&mut self, cx: &mut Context<Self>) {
         if !self.menu.out.on {
-            return if self.is_at_table() { self.press_table("escape") } else { self.show_games(false, cx) };
+            return if self.is_at_table() { self.press_table("escape") } else { self.leave_games(cx) };
         }
         if !self.table.is_here {
             return self.show_games(false, cx);
@@ -249,21 +283,27 @@ impl Desk {
         let has_no_game = self.stage == Stage::Bombers || self.consoles.is_on_the_way(&self.stage);
         let is_under = self.menu_hides() && self.table.out == Out::No && self.menu.is_over_for(GOES_UNDER);
         let (hides_desk, pages_are_covered) = (self.consoles.hides_desk(), self.pages_are_covered());
-        let is_saved = self.is_all_hidden();
+        let (is_saved, goes_in) = (self.is_all_hidden(), self.ways.is_going_in());
         let table = &mut self.table;
         // Under the menu it stays as it is: nobody sees it.
         if !(table.on && self.menu.out.on) {
-            table.shows.go(table.on && table.drew && self.town.shows.now() == 0.0 && pages_are_covered);
+            table.shows.go(table.on && table.drew && !goes_in && self.town.shows.now() == 0.0 && pages_are_covered);
         }
         let shown = has_no_game && !is_under && (table.on || table.shows.now() > 0.0);
         if shown != table.asked {
             table.asked = shown;
             play::order(Order::ShowTable(shown));
         }
+        // While it only gets ready, what is there now isn't hidden by it.
+        let raised = table.shows.on || table.shows.now() > 0.0;
+        if table.raised != Some(raised) {
+            table.raised = Some(raised);
+            play::order(Order::RaiseTable(raised));
+        }
         if !table.hears {
             return;
         }
-        let covered = !shown || self.menu.out.on || is_saved || hides_desk;
+        let covered = !shown || self.menu.out.on || is_saved || hides_desk || (goes_in && table.drew);
         if table.covered != Some(covered) {
             table.covered = Some(covered);
             say(&serde_json::json!({ "covered": covered }));
@@ -284,21 +324,28 @@ impl Desk {
         // It is taken as it stands, so not while it still comes back from a game.
         if self.table.out == Out::Wanted && self.menu_leaves() == 1.0 {
             self.table.out = Out::Asked;
-            self.hand_menu_over(scale, true, cx);
-        } else if self.table.out == Out::No && !self.menu.out.on && self.menu.is_read() && self.table.looks != Some(self.menu_looks(scale)) {
-            self.hand_menu_over(scale, false, cx);
+            self.hand_menu_over(scale, true, false, cx);
+        } else if self.table.out == Out::No && self.ways.lets_menu_on() && !self.menu.out.on && self.menu.is_read() && self.table.looks != Some(self.menu_looks(scale)) {
+            let fades = self.ways.menu_fades();
+            self.hand_menu_over(scale, false, fades, cx);
         }
     }
 
-    // The menu as it is now, for the glass. Drawing it is quick; making a file of it is done aside.
-    fn hand_menu_over(&mut self, scale: f32, out: bool, cx: &mut Context<Self>) {
+    // The menu as it is now, for a glass.
+    pub(super) fn take_menu_picture(&mut self, scale: f32) -> RgbaImage {
         self.table.looks = Some(self.menu_looks(scale));
         self.table.pictured_at = self.menu.time();
-        let picture = self.picture_of_menu(scale);
+        self.picture_of_menu(scale)
+    }
+
+    // Drawing it is quick; making a file of it is done aside.
+    fn hand_menu_over(&mut self, scale: f32, out: bool, fades: bool, cx: &mut Context<Self>) {
+        let picture = self.take_menu_picture(scale);
         self.table.picture = Some(cx.spawn(async move |desk, cx| {
             let address = cx.background_spawn(async move { as_address(&picture) }).await;
             _ = desk.update(cx, |desk, cx| match address {
                 Ok(address) if out => say(&serde_json::json!({ "screen": address, "out": true })),
+                Ok(address) if fades => say(&serde_json::json!({ "screen": address, "fades": 450 })),
                 Ok(address) => say(&serde_json::json!({ "screen": address })),
                 Err(error) => desk.table_broke(&format!("the menu can't be handed over: {error}"), cx),
             });
@@ -315,6 +362,8 @@ impl Desk {
                 let table = &mut self.table;
                 (table.hears, table.is_at_desk, table.covered, table.looks, table.accent) = (true, true, None, None, None);
                 self.consoles.forget_told();
+                self.ways.page_is_new();
+                self.views.page_is_new();
                 self.say_sounds();
             }
             Says::Drew => {
@@ -327,6 +376,7 @@ impl Desk {
                     self.menu.out = Fade::still(false, super::games::OUT);
                     self.menu.let_go();
                 }
+                self.desk_takes_over();
                 self.desk_has_game();
             }
             Says::At { place: Place::Computer | Place::GameBoy } => self.table.is_at_desk = false,
@@ -338,6 +388,7 @@ impl Desk {
                 }
             }
             Says::In { place: Place::GameBoy } => self.console_is_at_glass(),
+            Says::In { .. } if self.ways.is_going_out() => self.desk_is_at_computer(),
             Says::In { .. } if self.is_at_table() => {
                 self.table.is_over = false;
                 self.menu.take_over_from(self.table.pictured_at);
@@ -345,7 +396,7 @@ impl Desk {
             Says::In { .. } => {}
             Says::Play { id } => self.plug_in(&id, cx),
             Says::Over { on } => self.table.is_over = on,
-            Says::Leave if self.is_at_table() => self.show_games(false, cx),
+            Says::Leave if self.is_at_table() => self.leave_games(cx),
             Says::Leave => {}
             Says::Rests { on } => {
                 self.table.rests = on;
@@ -363,7 +414,8 @@ impl Desk {
     // The menu is always there, so Games opens on that until Bombers is opened again.
     pub(super) fn table_broke(&mut self, why: &str, cx: &mut Context<Self>) {
         eprintln!("the games desk stopped: {why}");
-        let (was_on, leaves) = (self.table.on, self.table.is_leaving_the_menu());
+        let (was_on, leaves) = (self.table.on, self.table.is_leaving_the_menu() || self.ways.is_going_out());
+        self.end_way();
         self.table = Table::new(false);
         self.forget_the_desk();
         self.menu.let_go();

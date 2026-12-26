@@ -34,6 +34,7 @@ impl Desk {
             Said::Notice(notice) => {
                 return self.hear_notice(notice, cx);
             }
+            Said::OldSaves(n, saves) => return self.old_saves_came(n, saves),
             Said::Do(n, what) => return self.answer(n, &what, cx),
             Said::Mixed => {
                 self.tell_level();
@@ -49,6 +50,7 @@ impl Desk {
             Said::Quit => return self.leave(cx),
             Said::Done(n, trouble) => {
                 self.forget_written(n, cx);
+                self.old_saves_answered(n, cx);
                 if !self.lock_answered(n, trouble.as_deref(), cx)
                     && let Some(trouble) = trouble
                 {
@@ -58,11 +60,15 @@ impl Desk {
             Said::Lost(why) if was_here => {
                 self.forget_all_written(cx);
                 self.lock_unanswered();
+                self.old_saves_unanswered(cx);
                 eprintln!("{why}");
                 self.say("Bombers stopped, and is being started again");
             }
             // It says so every second.
             Said::Lost(_) => return,
+        }
+        if self.brain.is_here {
+            self.ask_for_old_saves(cx);
         }
         self.tell_level();
         self.follow(cx);
@@ -146,6 +152,10 @@ impl Desk {
         let pane = self.in_use.filter(|_| self.is_in_panes());
         let no = |why: &str| Some(why.to_owned());
         match what.id.as_str() {
+            "home" if self.stage == Stage::Bombers && self.is_at_games() => {
+                self.look_at(View::Home);
+                self.leave_games(cx);
+            }
             "home" => {
                 self.leave_menu(cx);
                 self.look_at(View::Home);

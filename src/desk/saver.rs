@@ -167,7 +167,7 @@ impl Desk {
             if is_there || self.opened.elapsed() > WAITS_FOR_TOWN {
                 saver.out.go(false);
                 if std::mem::take(&mut self.home.ready.icons_went) {
-                    self.say("The icons of apps left Home. Alt+Space has all of them");
+                    self.say("The icons by themselves left Home. Alt+Space has all of them");
                 }
             }
         } else if saver.out.on && Act::is_over(saver.began.elapsed().as_secs_f32()) {

@@ -1,5 +1,6 @@
 {
   "name": "First",
+  "glass": { "at": [-0.13, 1.2, -0.57], "size": [0.8, 0.6] },
   "parts": [
     "desk",
     "television",

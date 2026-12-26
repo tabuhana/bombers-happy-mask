@@ -2369,6 +2369,12 @@ impl Desk {
         self.restyle(Whose::Picked, cx, does);
     }
 
+    // Without the hand that drops it, which only the build that saves pictures has.
+    #[cfg(not(feature = "pictures"))]
+    pub fn put_on_home(&mut self, file: PathBuf, at: (f32, f32), cx: &mut Context<Self>) {
+        self.take_in(vec![Given::Path(file)], Goes::Home(Some(at)), cx);
+    }
+
     pub fn tape_with(&mut self, file: PathBuf, cx: &mut Context<Self>) {
         if let Some(id) = self.home.tools_for {
             self.take_in(vec![Given::Path(file)], Goes::Tape(id), cx);

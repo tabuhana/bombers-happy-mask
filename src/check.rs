@@ -1143,8 +1143,9 @@ impl Check<'_> {
             self.until("called what its file is", 4000, |desk| desk.walls_are_out() && is_on(desk, "a hill")).await?;
             self.now("and nothing new lies on Home", |desk| !desk.is_carrying())?;
             self.picture("y8-dropped")?;
-            self.press("escape").await?;
         }
+        self.press("escape").await?;
+        self.until("escape closes them", 3000, Desk::walls_are_away).await?;
         self.ask(|desk, cx| desk.change_view(cx))?;
         self.until("Home in 3D is there", 8000, Desk::town_is_there).await?;
         self.press("alt-b").await?;
@@ -2796,6 +2797,13 @@ impl Check<'_> {
             let habits = self.where_is(Screen::Habits)?;
             self.click((habits.x + habits.w - 23.0, habits.y + 24.0)).await;
             self.ask(|desk, cx| desk.arrange_home(true, cx))?;
+            self.wait(500).await;
+        }
+        #[cfg(not(feature = "pictures"))]
+        {
+            let (file, count) = (file.clone(), first.len() + 1);
+            self.ask(|desk, cx| desk.put_on_home(file, (620.0, 300.0), cx))?;
+            self.until("a photo is put on Home", 3000, |desk| desk.things().len() == count).await?;
             self.wait(500).await;
         }
         let (_, what, photo) = self.thing(is_own)?;

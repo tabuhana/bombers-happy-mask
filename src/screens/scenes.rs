@@ -66,7 +66,7 @@ pub fn face(desk: &Desk, id: u32, widget: Widget, at: Rect, cx: &mut Context<Des
         grid: Grid::covering(real(w), real(h), dot, widget.size),
         k,
         wide: w / f32::from(em(k)),
-        hues: Hues::of(&sheet()),
+        hues: Hues::of(&sheet(), worn().scenery),
         rests: Rests::default(),
     };
     let mut label = None;

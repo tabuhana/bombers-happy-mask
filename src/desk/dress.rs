@@ -44,6 +44,7 @@ fn put_on(themes: &[Theme], settings: &Settings) -> Vec<Worn> {
             glass: if is_glass { glass / 100.0 } else { 0.0 },
             frost: if is_glass { frost / 100.0 } else { 0.0 },
             reads: theme.palette.reads(),
+            scenery: theme.palette.scenery,
             font: shape.font,
         }
     };

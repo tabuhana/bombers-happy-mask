@@ -91,6 +91,8 @@ enum Says {
     Stands(Stands),
     Open { part: Part, x: f32, y: f32, w: f32, h: f32 },
     Rests { on: bool },
+    // What is behind the room has come all the way: a place by its name, or none.
+    Behind { is: Option<String> },
     Pace { words: String },
     Broke { why: String },
 }
@@ -130,12 +132,13 @@ pub struct Town {
     name: Fade,
     told: Option<Told>,
     pub rests: bool,
+    pub came: Option<String>,
     pub paces: Vec<String>,
 }
 
 impl Town {
     pub(super) fn new(in_3d: bool) -> Town {
-        let (file, looks) = (crate::saves().join("town.json"), looks(&crate::here().join("town/looks")));
+        let (file, looks) = (crate::saves().join("town.json"), looks(&crate::town().join("looks")));
         let stands = Stands::load(&file, &looks);
         Town {
             tone: tone_of(stands.behind.as_ref().and_then(Behind::is_colour).unwrap_or(TONES[0])),
@@ -154,6 +157,7 @@ impl Town {
             name: Fade::still(false, MARKER_MOVES),
             told: None,
             rests: false,
+            came: None,
             paces: Vec::new(),
         }
     }
@@ -364,6 +368,10 @@ impl Desk {
                 self.town.rests = on;
                 return;
             }
+            Says::Behind { is } => {
+                self.town.came = is;
+                return;
+            }
             Says::Pace { words } => {
                 self.town.paces.push(words);
                 return;
@@ -519,7 +527,7 @@ impl Desk {
         let places = PLACES.iter().enumerate().map(|(nth, (file, name, behind))| {
             choice(("behind", nth), behind == is)
                 .h(px(98.0))
-                .child(img(crate::here().join(format!("town/behind/{file}.jpg"))).w_full().h(px(70.0)).rounded(corners(5.0)).object_fit(ObjectFit::Cover))
+                .child(img(crate::town().join(format!("behind/{file}.jpg"))).w_full().h(px(70.0)).rounded(corners(5.0)).object_fit(ObjectFit::Cover))
                 .child(strong(*name, 0.82).py(px(3.0)))
                 .on_click(cx.listener(move |desk, _, _, cx| desk.put_behind(behind.clone(), cx)))
         });
@@ -645,6 +653,8 @@ mod tests {
         let says = serde_json::from_str(r#"{"says":"over","part":null,"x":0,"y":0}"#).unwrap();
         assert!(matches!(says, Says::Over { part: None, .. }));
         assert!(matches!(serde_json::from_str(r#"{"says":"drew"}"#).unwrap(), Says::Drew));
+        assert!(matches!(serde_json::from_str(r#"{"says":"behind","is":"river"}"#).unwrap(), Says::Behind { is: Some(_) }));
+        assert!(matches!(serde_json::from_str(r#"{"says":"behind","is":null}"#).unwrap(), Says::Behind { is: None }));
         assert!(matches!(serde_json::from_str(r#"{"says":"in"}"#).unwrap(), Says::In));
         let view = r#"{"says":"view","of":"city","day":"a","low":"b","night":"c"}"#;
         assert!(matches!(serde_json::from_str(view).unwrap(), Says::View { of, .. } if of == "city"));

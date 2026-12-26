@@ -14,12 +14,32 @@ struct Painting {
     files: &'static [(&'static str, &'static [u8])],
 }
 
-const ALL: [Painting; 1] = [Painting {
-    wall: "wall-night-rain",
-    folder: "night-rain",
-    still: include_bytes!("../paintings/night-rain/still.jpg"),
-    files: painting!("night-rain": "paint.json", "base.jpg", "shine.png", "front-lantern.png", "front-hydrangea.png", "front-fern.png"),
-}];
+const ALL: [Painting; 4] = [
+    Painting {
+        wall: "wall-night-rain",
+        folder: "night-rain",
+        still: include_bytes!("../paintings/night-rain/still.jpg"),
+        files: painting!("night-rain": "paint.json", "base.jpg", "shine.png", "front-lantern.png", "front-hydrangea.png", "front-fern.png"),
+    },
+    Painting {
+        wall: "wall-harbour",
+        folder: "harbour",
+        still: include_bytes!("../paintings/harbour/still.jpg"),
+        files: painting!("harbour": "paint.json", "base.jpg", "sky.jpg", "sky-mask.png", "shine.png", "front-boat-red.png", "front-boat-white.png", "front-boat-yellow.png", "front-bougainvillea.png"),
+    },
+    Painting {
+        wall: "wall-porch",
+        folder: "porch",
+        still: include_bytes!("../paintings/porch/still.jpg"),
+        files: painting!("porch": "paint.json", "base.jpg", "sky.jpg", "sky-mask.png", "shine.png", "front-chime-fish.png", "front-chime-lemon.png", "front-chime-sea.png"),
+    },
+    Painting {
+        wall: "wall-sea-wall",
+        folder: "sea-wall",
+        still: include_bytes!("../paintings/sea-wall/still.jpg"),
+        files: painting!("sea-wall": "paint.json", "base.jpg", "sky.jpg", "sky-mask.png", "shine.png", "front-bush.png", "front-daisies.png", "front-lemon-tree.png", "front-tail-black.png", "front-tail-calico.png", "front-tail-tabby.png"),
+    },
+];
 
 pub fn still(wall: &str) -> Option<&'static [u8]> {
     ALL.iter().find(|painting| painting.wall == wall).map(|painting| painting.still)
@@ -51,6 +71,7 @@ mod tests {
         for painting in &ALL {
             let says: serde_json::Value = serde_json::from_slice(file(&format!("{}/paint.json", painting.folder)).expect("it says what moves").0).expect("it can be read");
             let mut names = vec![says["base"].clone(), says["shine"]["mask"].clone()];
+            names.extend([says["sky"]["src"].clone(), says["sky"]["mask"].clone()]);
             names.extend(says["fronts"].as_array().into_iter().flatten().map(|front| front["src"].clone()));
             for name in names.iter().filter_map(|name| name.as_str()) {
                 let bytes = file(&format!("{}/{name}", painting.folder)).unwrap_or_else(|| panic!("{name} isn't there")).0;

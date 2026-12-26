@@ -13,7 +13,7 @@ use bombers_shared::see::Sky;
 use gpui::Rgba;
 
 use crate::board::Size;
-use crate::theme::{Sheet, blend, contrast, light};
+use crate::theme::{Scenery, Sheet, blend, contrast, light};
 
 pub const S0: u8 = 0;
 pub const S1: u8 = 1;
@@ -307,17 +307,18 @@ pub struct Hues {
     pub green: Rgba,
     pub pale: Rgba,
     pub dark: Rgba,
+    pub scenery: Scenery,
 }
 
 impl Hues {
-    pub fn of(sheet: &Sheet) -> Hues {
+    pub fn of(sheet: &Sheet, scenery: Scenery) -> Hues {
         let (top, ink) = (Rgba { a: 1.0, ..sheet.top }, Rgba { a: 1.0, ..sheet.ink });
         let (pale, dark) = if light(top) > light(ink) { (top, ink) } else { (ink, top) };
-        Hues { blue: sheet.blue, orange: sheet.orange, yellow: sheet.yellow, magenta: sheet.magenta, red: sheet.red, green: sheet.green, pale, dark }
+        Hues { blue: sheet.blue, orange: sheet.orange, yellow: sheet.yellow, magenta: sheet.magenta, red: sheet.red, green: sheet.green, pale, dark, scenery }
     }
 
     fn at(&self, moment: Moment) -> [Rgba; 10] {
-        let Hues { blue: b, orange: o, yellow: y, magenta: m, red: r, green: g, pale: p, dark: d } = *self;
+        let Hues { blue: b, orange: o, yellow: y, magenta: m, red: r, green: g, pale: p, dark: d, scenery } = *self;
         let mix = blend;
         match moment {
             Moment::Night => [mix(d, b, 0.22), mix(d, b, 0.36), mix(d, b, 0.27), mix(d, b, 0.17), mix(d, b, 0.1), mix(d, b, 0.04), mix(p, y, 0.1), y, mix(r, d, 0.45), mix(d, b, 0.46)],
@@ -337,8 +338,8 @@ impl Hues {
                 ]
             }
             Moment::Day => {
-                let v = mix(b, g, 0.4);
-                [b, mix(b, p, 0.55), mix(v, d, 0.18), mix(v, d, 0.4), mix(b, d, 0.6), mix(b, d, 0.8), p, y, mix(r, o, 0.35), mix(b, p, 0.78)]
+                let (v, up) = (mix(b, g, 0.4), scenery.sky.unwrap_or(b));
+                [up, mix(up, p, 0.55), mix(v, d, 0.18), mix(v, d, 0.4), mix(b, d, 0.6), mix(b, d, 0.8), p, y, mix(r, o, 0.35), mix(up, p, 0.78)]
             }
             Moment::Dusk => {
                 let v = mix(m, r, 0.5);
@@ -424,7 +425,18 @@ impl Look {
             look.tones[nth] = mix(from[nth], to[nth], along);
         }
         // The town's own come from those: walls a little warm, glass that holds the sky.
-        look[WALL] = mix(mix(look[FAR], look[MID], 0.4), hues.orange, 0.2);
+        look[WALL] = match hues.scenery.ground {
+            // The ground of a painting is the painting's own, and gets darker with the hour as everything else does.
+            Some(ground) => {
+                let dim = |moment| match moment {
+                    Moment::Day => 0.0,
+                    Moment::Dawn | Moment::Dusk => 0.3,
+                    Moment::Night => 0.72,
+                };
+                mix(ground, hues.dark, dim(one) + (dim(two) - dim(one)) * along)
+            }
+            None => mix(mix(look[FAR], look[MID], 0.4), hues.orange, 0.2),
+        };
         look[SMOKE] = look[S0];
         look[RAIN] = look[S0];
         look[SKY] = look[S0];

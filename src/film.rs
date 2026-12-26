@@ -90,6 +90,8 @@ struct Inside {
     listens: bool,
     size: (i32, i32),
     shown: bool,
+    // What our page was asked to show and hasn't drawn yet. Asleep it never would.
+    draws: bool,
     wears: Option<Film>,
     // What waits for the page.
     waits: Vec<String>,
@@ -117,6 +119,7 @@ pub fn start(host: HWND, pictures: PathBuf, saves: PathBuf, tell: UnboundedSende
         listens: false,
         size: (1, 1),
         shown: false,
+        draws: false,
         wears: None,
         waits: Vec::new(),
     }));
@@ -168,10 +171,29 @@ pub fn see(seen: bool) {
     }
 }
 
-// Not only out of sight: it uses nothing at all.
+// Not only out of sight: it uses nothing at all. It falls asleep a moment later, and by then there may be something to draw again.
 fn rest(controller: &ICoreWebView2Controller) {
-    let done = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+    if inside(|inside| inside.draws) == Some(true) {
+        return;
+    }
+    let done = TrySuspendCompletedHandler::create(Box::new(|_, _| {
+        if let Some(Some(film)) = inside(|inside| inside.wears.clone().filter(|_| inside.draws)) {
+            wake();
+            film.said().into_iter().for_each(tell);
+        }
+        Ok(())
+    }));
     let _ = unsafe { controller.CoreWebView2().and_then(|view| view.cast::<ICoreWebView2_3>()).and_then(|view| view.TrySuspend(&done)) };
+}
+
+// There is nothing left to stay awake for, unless it is seen.
+fn drawn() {
+    if let Some((false, Some(controller))) = inside(|inside| {
+        inside.draws = false;
+        (inside.shown, inside.controller.clone())
+    }) {
+        rest(&controller);
+    }
 }
 
 // What is told to one that rests is lost.
@@ -205,6 +227,7 @@ pub fn follow(order: Order) -> webview2_com::Result<()> {
                     make()?;
                 }
                 Film::File(_) | Film::Painting(_) => {
+                    inside(|inside| inside.draws = true);
                     wake();
                     film.said().into_iter().for_each(tell);
                     make()?;
@@ -543,7 +566,10 @@ fn hear(args: &ICoreWebView2WebMessageReceivedEventArgs) -> windows::core::Resul
             });
             waits.unwrap_or_default().into_iter().for_each(tell);
         }
-        Ok(Says::Drew) => say(News::Drew),
+        Ok(Says::Drew) => {
+            drawn();
+            say(News::Drew);
+        }
         Ok(Says::Still { name, jpeg }) => {
             use base64::Engine as _;
             match base64::engine::general_purpose::STANDARD.decode(jpeg.rsplit(',').next().unwrap_or_default()) {
@@ -555,7 +581,10 @@ fn hear(args: &ICoreWebView2WebMessageReceivedEventArgs) -> windows::core::Resul
                 see(false);
             }
         }
-        Ok(Says::Broke { name, why }) => say(News::Broke { name, why }),
+        Ok(Says::Broke { name, why }) => {
+            drawn();
+            say(News::Broke { name, why });
+        }
         Err(error) => eprintln!("the wallpaper's page said {words:.80}: {error}"),
     }
     Ok(())

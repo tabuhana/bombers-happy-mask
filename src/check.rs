@@ -1,4 +1,4 @@
-// `happy-mask.exe --check` tries the swap by itself, `--check-panes` the panes, `--check-home` Home, `--check-looks` the two looks, `--check-themes` the themes, `--check-glass` glass, `--check-town` Home in 3D,
+// `happy-mask.exe --check` tries the swap by itself, `--check-panes` the panes, `--check-home` Home, `--check-looks` the two looks, `--check-themes` the themes, `--check-glass` glass, `--check-town` Home in 3D, `--check-places` only what stands behind it,
 // `--check-parts` the built-in parts, `--check-shown` the weather, the music and this PC, `--check-games` the games menu, `--check-desk` the games desk and the consoles, `--check-every` each game once,
 // `--check-flat` the 2D Home as somebody's own, `--check-scenes` the widgets that are a small living scene, `--check-walls` the wallpapers, `--check-apps` the apps menu, `--check-added` what Link added, `--check-lock` the lock, `--check-terminal` the terminal, `--check-brain` Bombers' brain, `--check-old` what a game had saved in the Bombers from before, `--check-alone` doing without it, and then the window closes.
 // The real mouse and keys are left alone.
@@ -183,6 +183,7 @@ pub fn run(desk: Entity<Desk>, window: &mut Window, cx: &mut App) {
                 "--check-flat" => check.flat().await,
                 "--check-scenes" => check.scenes().await,
                 "--check-town" => check.town().await,
+                "--check-places" => check.only_places().await,
                 "--check-terminal" => check.terminals().await,
                 "--check-keys" => check.windows_keys().await,
                 "--check-key-list" => check.key_list().await,
@@ -973,6 +974,8 @@ impl Check<'_> {
         self.wait(900).await;
         play::take_keyboard();
         self.now("the desk is on this PC", Desk::has_table)?;
+        // In real rain its window would never come to rest.
+        self.ask(|desk, cx| desk.change_town(cx, |stands| (stands.weather, stands.wind) = (Some(Falls::Clear), false)))?;
         self.press("f10").await?;
         self.now("Home stays until the desk is there", |desk| !desk.table_is_there() && !desk.menu_is_out())?;
         self.at_desk("f10 brings the desk", 9000).await?;
@@ -2038,12 +2041,15 @@ impl Check<'_> {
         self.ask(|desk, cx| desk.arrange_home(true, cx))?;
         self.ask(|desk, cx| desk.show_shelf(3, cx))?;
         self.wait(900).await;
-        for (name, behind) in [("z1-forest", Behind::Forest), ("z2-city", Behind::City), ("z3-river", Behind::River), ("z4-colour", Behind::colour(0x4F8A5B))] {
+        for (place, name, behind) in [("forest", "z1-forest", Behind::Forest), ("city", "z2-city", Behind::City), ("river", "z3-river", Behind::River)] {
             self.ask(move |desk, cx| desk.put_behind(Some(behind), cx))?;
-            self.wait(300).await;
-            self.until(&format!("{name} comes, and it rests"), 9000, |desk| desk.town.rests).await?;
+            self.until(&format!("the {place} comes"), 9000, move |desk| desk.town.came.as_deref() == Some(place)).await?;
             self.both(name).await?;
         }
+        self.ask(|desk, cx| desk.put_behind(Some(Behind::colour(0x4F8A5B)), cx))?;
+        self.wait(300).await;
+        self.until("a colour comes, and it rests", 9000, |desk| desk.town.rests).await?;
+        self.both("z4-colour").await?;
         // The sliders for a colour of one's own.
         let hue = self.ask(|desk, _| ((desk.slider(8, 0.35), desk.slider_line(8)), (desk.slider(8, 0.9), desk.slider_line(8))))?;
         self.drag(hue.0, hue.1).await;
@@ -2056,20 +2062,55 @@ impl Check<'_> {
         let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(crate::saves().join("town.json"))?)?;
         self.tell("the colour is kept", kept["behind"]["colour"] == "#4f8a5b");
         self.ask(|desk, cx| desk.arrange_home(false, cx))?;
-        for (name, behind) in [("z5-forest-night", Behind::Forest), ("z6-city-night", Behind::City), ("z7-river-night", Behind::River)] {
-            self.ask(move |desk, cx| desk.change_town(cx, |stands| (stands.behind, stands.hour) = (Some(behind), Some(22.0))))?;
-            self.wait(300).await;
-            self.until("at night too", 9000, |desk| desk.town.rests).await?;
-            self.both(name).await?;
-        }
-        self.ask(|desk, cx| desk.change_town(cx, |stands| (stands.weather, stands.wind) = (Some(Falls::Rain), true)))?;
-        self.wait(1500).await;
-        self.ask(|desk, _| (desk.frames(), std::mem::take(&mut desk.town.paces)))?;
-        self.wait(3000).await;
-        self.paced("the river in rain and wind")?;
-        self.both("z8-river-rain").await?;
+        self.places().await?;
         self.ask(move |desk, cx| desk.change_town(cx, |stands| *stands = first))?;
         self.until("only the sky again, it rests", 9000, |desk| desk.town.rests).await
+    }
+
+    // Each place through the day, from all sides and in all weathers. `--only=forest` looks at one of them.
+    async fn places(&mut self) -> anyhow::Result<()> {
+        let only = crate::given("--only=");
+        for (place, behind) in [("forest", Behind::Forest), ("city", Behind::City), ("river", Behind::River)] {
+            if only.as_ref().is_some_and(|only| only != place) {
+                continue;
+            }
+            self.ask(|desk, cx| desk.change_town(cx, |stands| (stands.weather, stands.wind) = (Some(Falls::Clear), false)))?;
+            for (when, hour) in [("day", 11.0), ("low", 17.6), ("night", 22.0)] {
+                let behind = behind.clone();
+                self.ask(move |desk, cx| desk.change_town(cx, |stands| (stands.behind, stands.hour) = (Some(behind), Some(hour))))?;
+                self.until(&format!("the {place}, {when}"), 9000, move |desk| desk.town.came.as_deref() == Some(place)).await?;
+                self.wait(2500).await;
+                self.both(&format!("z5-{place}-{when}")).await?;
+            }
+            self.ask(|desk, _| (desk.frames(), std::mem::take(&mut desk.town.paces)))?;
+            self.wait(10500).await;
+            self.paced(&format!("the {place} by itself"))?;
+            // From the other three sides, where something of it has to make way.
+            self.ask(|desk, cx| desk.change_town(cx, |stands| stands.hour = Some(11.0)))?;
+            for side in 1..4 {
+                self.turn_town(90.0).await?;
+                self.both(&format!("z6-{place}-side-{side}")).await?;
+            }
+            self.turn_town(90.0).await?;
+            for (falls, fall, wind) in [("rain", Falls::Rain, true), ("snow", Falls::Snow, false)] {
+                self.ask(move |desk, cx| desk.change_town(cx, |stands| (stands.weather, stands.wind) = (Some(fall), wind)))?;
+                self.wait(2500).await;
+                self.ask(|desk, _| (desk.frames(), std::mem::take(&mut desk.town.paces)))?;
+                self.wait(3000).await;
+                self.paced(&format!("the {place} in {falls}"))?;
+                self.both(&format!("z8-{place}-{falls}")).await?;
+            }
+        }
+        Ok(())
+    }
+
+    // The places alone, for when one of them is new.
+    async fn only_places(&mut self) -> anyhow::Result<()> {
+        std::fs::create_dir_all(shots())?;
+        self.wait(900).await;
+        self.ask(|desk, cx| desk.change_view(cx))?;
+        self.until("Home in 3D is there", 8000, Desk::town_is_there).await?;
+        self.places().await
     }
 
     // Where the clock is seen, and where it hangs then.
@@ -2084,6 +2125,15 @@ impl Check<'_> {
     async fn turn_a_bit(&mut self) {
         self.drag((500.0, 200.0), (420.0, 230.0)).await;
         self.release((420.0, 230.0)).await;
+    }
+
+    // The room is turned by so many degrees, a full pull for each.
+    async fn turn_town(&mut self, degrees: f32) -> anyhow::Result<()> {
+        let to = (500.0 - degrees.to_radians() / 0.0075, 200.0);
+        self.drag((500.0, 200.0), to).await;
+        self.release(to).await;
+        self.wait(700).await;
+        Ok(())
     }
 
     // Turned and left alone, it goes back to how it was looked at.

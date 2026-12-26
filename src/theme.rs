@@ -106,7 +106,15 @@ pub struct Worn {
     pub frost: f32,
     // As dark and as light as glass may get for its words to be read.
     pub reads: (f32, f32),
+    pub scenery: Scenery,
     pub font: Font,
+}
+
+// What a scene stands on, and its sky at noon. Only a theme taken from a painting says so.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Scenery {
+    pub ground: Option<Rgba>,
+    pub sky: Option<Rgba>,
 }
 
 impl Worn {
@@ -143,6 +151,7 @@ impl Worn {
             glass: mix(self.glass, to.glass),
             frost: mix(self.frost, to.frost),
             reads: (mix(self.reads.0, to.reads.0), mix(self.reads.1, to.reads.1)),
+            scenery: to.scenery,
             font: to.font,
         }
     }
@@ -173,6 +182,7 @@ pub struct Palette {
     bright_cyan: Rgba,
     bright_blue: Rgba,
     bright_magenta: Rgba,
+    pub scenery: Scenery,
 }
 
 // What a theme says things are made of. Only a few do.
@@ -238,6 +248,7 @@ impl Theme {
                 bright_cyan: of(is.bright_cyan),
                 bright_blue: of(is.bright_blue),
                 bright_magenta: of(is.bright_magenta),
+                scenery: Scenery { ground: is.ground.map(of), sky: is.sky.map(of) },
             },
             says: theme.made_of.as_ref().and_then(|says| {
                 Some(Says { made: Made::of(&says.items)?, glass: says.glass as f32, frost: says.frost as f32 })
@@ -273,6 +284,7 @@ impl Theme {
                 bright_cyan: rgb(0x8CC7C4),
                 bright_blue: rgb(0x93B6DC),
                 bright_magenta: rgb(0xB9A3DD),
+                scenery: Scenery::default(),
             },
             says: None,
         }
@@ -304,6 +316,7 @@ impl Palette {
         let item = if flat { self.background } else { apart(self.lighter_background, self.background, self.foreground, 1.1) };
         let on = self.lit(item);
         let hover = blend(item, on, 0.55);
+        let accent = apart(self.accent, item, self.foreground, 2.6);
         let colours = Colours {
             plate: self.background,
             item,
@@ -315,8 +328,8 @@ impl Palette {
             well: blend(item, on, 0.42),
             edge: if flat { apart(self.muted, item, self.foreground, 1.7) } else { faint(self.foreground, 0.16) },
             edge_in_use: if flat { self.accent } else { faint(self.accent, 0.42) },
-            accent: self.accent,
-            accent_lit: if self.is_light { blend(self.accent, rgb(0x000000), 0.14) } else { blend(self.accent, rgb(0xFFFFFF), 0.22) },
+            accent,
+            accent_lit: if self.is_light { blend(accent, rgb(0x000000), 0.14) } else { blend(accent, rgb(0xFFFFFF), 0.22) },
             danger: self.red,
             marker: faint(self.accent, 0.3),
             grip: faint(blend(self.accent, rgb(0xFFFFFF), 0.8), 0.85),

@@ -351,6 +351,19 @@ impl Check<'_> {
         self.both_film("f29-night-rain-later").await?;
         let (first, later) = (std::fs::read(shots().join("f28-night-rain-under.jpg"))?, std::fs::read(shots().join("f29-night-rain-later-under.jpg"))?);
         self.tell("it isn't the same picture after", first != later);
+        for wall in ["harbour", "porch", "sea-wall"] {
+            self.ask(|desk, cx| desk.take_wallpaper(&format!("wall-{wall}"), cx))?;
+            self.until("the one before it goes", 4000, |desk| !desk.film_is_there()).await?;
+            self.film_comes(&format!("{wall} moves"), 12000).await?;
+            self.now("without a word from the window", |desk| desk.noted().is_none())?;
+            let name = format!("f30-{wall}");
+            self.both_film(&name).await?;
+            self.wait(1200).await;
+            let later = format!("{name}-later");
+            self.both_film(&later).await?;
+            let under = |name: &str| std::fs::read(shots().join(format!("{name}-under.jpg")));
+            self.tell("it isn't the same picture after", under(&name)? != under(&later)?);
+        }
         let bad = folder.join("no video.mp4");
         std::fs::write(&bad, "hello")?;
         let had = self.ask(|desk, _| desk.own_walls())?;
@@ -362,7 +375,7 @@ impl Check<'_> {
     }
 
     fn a_video(&self) -> Option<PathBuf> {
-        std::env::var_os("HAPPY_MASK_VIDEO").map(PathBuf::from).filter(|video| video.is_file())
+        crate::given("--video=").map(PathBuf::from).filter(|video| video.is_file())
     }
 
     fn lay_out_engine(&mut self, steam: &Path, port: u16) -> anyhow::Result<()> {

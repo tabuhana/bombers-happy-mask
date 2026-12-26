@@ -987,8 +987,9 @@ fn make_environment() -> webview2_com::Result<()> {
         // The play key on the keyboard is Bombers' own to hand on.
         // The self-check's window is on no screen, which must not stop its pages.
         let unseen = if crate::is_checking() { ",CalculateNativeWinOcclusion" } else { "" };
+        // Every page lies on this disk. Kept a second time, an old one could come back after Happy Mask or a game is made new.
         options.set_additional_browser_arguments(format!(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,HardwareMediaKeyHandling{unseen} --autoplay-policy=no-user-gesture-required"
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,HardwareMediaKeyHandling{unseen} --disable-http-cache --autoplay-policy=no-user-gesture-required"
         ));
         CreateCoreWebView2EnvironmentWithOptions(
             None,

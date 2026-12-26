@@ -1,11 +1,13 @@
 "use strict";
 // A living painting: one large painting, and what moves in it drawn over that, as the drawing for it does (it says all of it in its
 // `paint.json`). Every place is a share of the painting, so it covers a window of any shape.
+//   sky     a wider sky that slides behind what stands before it, where a mask lets it
 //   lights  far ones that breathe, and some that go out and come back, each by its own clock
+//   glints  where the sun catches the water, each for a moment and by its own clock
 //   shine   the light on the wet road, sliding down it where a mask lets it
 //   rings   where drops land
 //   rain    in three depths, slanted by one wind
-//   fronts  pieces in front that sway about where they hang or stand
+//   fronts  pieces in front that sway about where they hang or stand, and lift where they float
 // The graphics card knows where every drop and light is, and is only told the time. So a picture costs next to nothing.
 const PICTURES_A_SECOND = 30;
 // It goes a little past the window, because what sways at its border would leave a gap there.
@@ -55,16 +57,27 @@ const COLOURS = `#version 300 es
 const PIECE = [`${PLACES}
   uniform vec4 box;
   uniform vec2 pivot;
-  uniform float turn;
+  uniform float turn, lift;
   out vec2 on;
   void main() {
     on = at;
     vec2 middle = put(pivot), far = put(box.xy + at * box.zw) - middle;
+    middle.y += lift * wide.y;
     gl_Position = lay(middle + mat2(cos(turn), sin(turn), -sin(turn), cos(turn)) * far);
   }`, `${COLOURS}
   uniform sampler2D image;
   in vec2 on;
   void main() { colour = texture(image, on); }`];
+
+// The sky goes past both sides of the painting by a share of it, and only that much of it can be moved.
+const SKY = [`${PLACES}
+  uniform float high;
+  out vec2 on;
+  void main() { on = at; gl_Position = lay(put(vec2(at.x, at.y * high))); }`, `${COLOURS}
+  uniform sampler2D image, mask;
+  uniform float side, slid;
+  in vec2 on;
+  void main() { colour = vec4(texture(image, vec2((on.x + side - slid) / (1.0 + side * 2.0), on.y)).rgb, 1.0) * texture(mask, on).a; }`];
 
 const SHINE = [`${PLACES}
   uniform vec4 box;
@@ -73,6 +86,7 @@ const SHINE = [`${PLACES}
   uniform sampler2D image;
   uniform vec4 box;
   uniform float turned, bands, slides, much;
+  uniform vec3 tone;
   in vec2 on;
   void main() {
     float down = (on.y - box.y) / (box.w - box.y), light = 0.0;
@@ -83,24 +97,29 @@ const SHINE = [`${PLACES}
       light += one * (1.0 - light);
     }
     light *= texture(image, on).a;
-    colour = vec4(vec3(1.0, 0.925, 0.824) * light, light);
+    colour = vec4(tone * light, light);
   }`];
 
 const LIGHT = [`${PLACES}
   in vec3 where;
-  in vec4 tone, clock;
+  // How often in a round and from when, then which of them it is: it breathes, blinks or flashes.
+  in vec4 tone;
+  in vec3 clock;
   out vec2 on;
   out vec3 is;
+  flat out float isGlint;
   void main() {
-    float turns = turned * clock.x + clock.y;
-    float much = clock.z > 0.5 ? step(fract(turns), 0.5) : 0.775 + 0.225 * sin(turns * TURN);
+    float turns = turned * clock.x + clock.y, gone = fract(turns);
+    float much = clock.z < 0.5 ? 0.775 + 0.225 * sin(turns * TURN) : clock.z < 1.5 ? step(gone, 0.5) : gone < 0.16 ? sin(gone / 0.16 * TURN / 2.0) : 0.0;
+    isGlint = step(1.5, clock.z);
     is = tone.rgb * tone.a * much;
     on = at * 2.0 - 1.0;
     gl_Position = lay(put(where.xy) + on * max(1.5, where.z * wide.x));
   }`, `${COLOURS}
   in vec2 on;
   in vec3 is;
-  void main() { float near = max(0.0, 1.0 - length(on)); colour = vec4(is * near * near, 0); }`];
+  flat in float isGlint;
+  void main() { float near = max(0.0, 1.0 - length(on)); colour = vec4(is * near * mix(near, 1.0, isGlint), 0); }`];
 
 const RING = [`${PLACES}
   in vec4 where;
@@ -161,7 +180,7 @@ async function painting(folder) {
   if (!answer.ok) throw new Error("it isn't there");
   const is = await answer.json(), [PW, PH] = is.size, tall = PH / PW;
   const load = name => picture(`${folder}/${name}`);
-  const [base, mask, ...images] = await Promise.all([load(is.base), is.shine && load(is.shine.mask), ...(is.fronts ?? []).map(front => load(front.src))]);
+  const [base, mask, air, airMask, ...images] = await Promise.all([load(is.base), is.shine && load(is.shine.mask), is.sky && load(is.sky.src), is.sky && load(is.sky.mask), ...(is.fronts ?? []).map(front => load(front.src))]);
 
   const chance = chances(is.seed ?? 7), wind = is.rain?.wind ?? 0;
   const bands = (is.rain?.bands ?? []).map(band => ({
@@ -173,9 +192,14 @@ async function painting(folder) {
   }));
   const lights = (is.lights ?? []).flatMap(light => {
     const from = chance(), every = light.per ?? (light.blink ? 2.4 + chance() * 3.2 : 3 + chance() * 4), on = chance();
-    return [...light.at, light.r, ...parts(light.c), light.a ?? 0.6, often(every), light.blink ? on : from, light.blink ? 1 : 0, 0];
+    return [...light.at, light.r, ...parts(light.c), light.a ?? 0.6, often(every), light.blink ? on : from, light.blink ? 1 : 0];
   });
   const rings = Array.from({ length: is.rings?.n ?? 0 }, () => ({ from: chance(), every: 0.9 + chance() * 0.7, times: -1, x: 0, y: 0 }));
+
+  for (const at of is.glints?.at ?? []) {
+    const from = chance(), every = 1.4 + chance() * 2.6, big = 0.6 + chance() * 0.8;
+    lights.push(...at, is.glints.r * big, ...parts(is.glints.c), is.glints.alpha, often(every), from, 2);
+  }
 
   const shown = document.createElement("canvas");
   const gl = shown.getContext("webgl2", { alpha: false, antialias: false, depth: false, preserveDrawingBuffer: true, powerPreference: "low-power" });
@@ -238,8 +262,9 @@ async function painting(folder) {
   };
 
   const piece = kind(PIECE), ground = skin(base);
+  const sky = air && { ...kind(SKY), skin: skin(air), mask: skin(airMask) };
   const shine = mask && { ...kind(SHINE), skin: skin(mask) };
-  const glows = lights.length > 0 && kind(LIGHT, lights, [["where", 3], ["tone", 4], ["clock", 4]]);
+  const glows = lights.length > 0 && kind(LIGHT, lights, [["where", 3], ["tone", 4], ["clock", 3]]);
   const lands = rings.length > 0 && kind(RING, new Array(rings.length * 4).fill(0), [["where", 4]]);
   const rains = bands.map(band => ({ band, ...kind(RAIN, band.drops, [["drop", 4]]) }));
   const fronts = (is.fronts ?? []).map((front, nth) => ({ ...front, skin: skin(images[nth]) }));
@@ -267,11 +292,13 @@ async function painting(folder) {
   };
   const puts = it => gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, it.many);
   const over = () => gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-  const hang = (texture, [x, y, w, h], [px, py] = [0, 0], turn = 0) => {
+  const swings = ({ s, ph = 0 }, round) => Math.sin(round * often(s) * 2 * Math.PI + ph);
+  const hang = (texture, [x, y, w, h], [px, py] = [0, 0], turn = 0, lift = 0) => {
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.uniform4f(piece.uses.box, x, y, w, h);
     gl.uniform2f(piece.uses.pivot, px, py);
     gl.uniform1f(piece.uses.turn, turn);
+    gl.uniform1f(piece.uses.lift, lift);
     puts(piece);
   };
 
@@ -297,6 +324,18 @@ async function painting(folder) {
     over();
     uses(piece, round);
     hang(ground, [0, 0, 1, 1]);
+    if (sky) {
+      const at = uses(sky, round), { side, high, drift } = is.sky;
+      gl.uniform1i(at.mask, 1);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, sky.mask);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, sky.skin);
+      gl.uniform1f(at.high, high);
+      gl.uniform1f(at.side, side);
+      gl.uniform1f(at.slid, drift.dx * swings(drift, round));
+      puts(sky);
+    }
     if (shine) {
       const at = uses(shine, round);
       gl.bindTexture(gl.TEXTURE_2D, shine.skin);
@@ -304,6 +343,7 @@ async function painting(folder) {
       gl.uniform1f(at.bands, is.shine.bands);
       gl.uniform1f(at.slides, Math.max(1, Math.round(is.shine.speed * ROUND)));
       gl.uniform1f(at.much, is.shine.alpha);
+      gl.uniform3f(at.tone, ...parts(is.shine.c ?? "255,236,210"));
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR);
       puts(shine);
     }
@@ -332,9 +372,7 @@ async function painting(folder) {
       puts(rain);
     }
     uses(piece, round);
-    for (const { skin, at, pivot, sway } of fronts) {
-      hang(skin, at, pivot, sway.deg * Math.PI / 180 * Math.sin(round * often(sway.s) * 2 * Math.PI + (sway.ph ?? 0)));
-    }
+    for (const { skin, at, pivot, sway, bob } of fronts) hang(skin, at, pivot, sway.deg * Math.PI / 180 * swings(sway, round), bob ? bob.dy * swings(bob, round) : 0);
   };
 
   let time = 0, last = 0, asked = 0, isOver = false;

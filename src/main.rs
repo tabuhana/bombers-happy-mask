@@ -75,9 +75,10 @@ pub fn games() -> Vec<games::Game> {
     games::all(&here().join(KIT), &here().join(OWN_GAMES))
 }
 
-// The desk that Games opens on, if all of it is on this PC. It is written beside the games.
+// The desk that Games opens on, if all of it is on this PC. It is written beside the games. A check can be given another.
 pub fn games_desk() -> Option<PathBuf> {
-    let folder = std::path::absolute(here().join(GAMES_DESK)).ok()?;
+    let folder = given("--desk=").map_or_else(|| here().join(GAMES_DESK), PathBuf::from);
+    let folder = std::path::absolute(folder).ok()?;
     ["index.html", "models/room.glb", "models/computer.glb"].iter().all(|file| folder.join(file).is_file()).then_some(folder)
 }
 
@@ -89,6 +90,16 @@ pub fn console_program() -> Option<PathBuf> {
     beside.into_iter().chain(built).find(|file| file.is_file())
 }
 
+// The pages and models of the 3D Home. A check can be given others, to try a new place before Home has it.
+pub fn town() -> PathBuf {
+    given("--town=").map_or_else(|| here().join("town"), PathBuf::from)
+}
+
+// What a check is told beside its name. What the shell round it knows is forgotten when Happy Mask starts.
+pub fn given(name: &str) -> Option<String> {
+    std::env::args().filter(|_| is_checking()).find_map(|word| Some(word.strip_prefix(name)?.to_owned()))
+}
+
 fn folders() -> anyhow::Result<Folders> {
     let find = |folder: PathBuf| {
         let folder = std::path::absolute(folder)?;
@@ -98,7 +109,7 @@ fn folders() -> anyhow::Result<Folders> {
     Ok(Folders {
         games: find(here().join(KIT))?,
         own_games: find(here().join(OWN_GAMES))?,
-        town: find(here().join("town"))?,
+        town: find(town())?,
         fuse: find(here().join("../games/engines/3d/assets"))?,
         table: games_desk(),
         saves: saves(),

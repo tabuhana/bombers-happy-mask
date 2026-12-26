@@ -16,7 +16,7 @@ use crate::theme::{Made, contrast};
 
 const ALL: [Screen; 8] = [Screen::Weather, Screen::Clock, Screen::Habits, Screen::Music, Screen::Calendar, Screen::Money, Screen::Fitness, Screen::Notebook];
 const LINES: [&str; 5] = ["- [x] Turn the compost", "- [ ] Fix the water butt tap", "- [ ] Ask about the **cold frame**", "- Order twine", "Seeds are on the list."];
-const THEMES: [&str; 4] = ["happy-mask", "catppuccin-latte", "gruvbox", "tokyo-night"];
+const THEMES: [&str; 7] = ["happy-mask", "catppuccin-latte", "gruvbox", "tokyo-night", "harbour", "porch", "sea-wall"];
 
 fn scene(screen: Screen, size: Size) -> Widget {
     Widget { face: Face::Scene, ..Widget::new(screen, size) }
@@ -132,7 +132,7 @@ impl Check<'_> {
     fn words_can_be_read(&mut self) -> anyhow::Result<()> {
         let themes = self.ask(|desk, _| desk.themes().to_vec())?;
         let began = Instant::now();
-        let hues: Vec<_> = themes.iter().map(|theme| (theme.id.clone(), Hues::of(&theme.palette.sheet(Made::Solid)))).collect();
+        let hues: Vec<_> = themes.iter().map(|theme| (theme.id.clone(), Hues::of(&theme.palette.sheet(Made::Solid), theme.palette.scenery))).collect();
         let faint: Vec<_> = hues.iter().flat_map(|(id, hues)| all_faint(*hues).into_iter().map(move |what| format!("{id}: {what}"))).collect();
         faint.iter().take(30).for_each(|what| eprintln!("[check] too faint: {what}"));
         self.tell(&format!("every word on a scene can be read in {} themes ({} can't, {} s)", themes.len(), faint.len(), began.elapsed().as_secs()), faint.is_empty() && themes.len() > 1);

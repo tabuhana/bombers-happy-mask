@@ -14,7 +14,7 @@
   const kind = name => IMAGES[name.split(".").pop().toLowerCase()];
   const address = name => "https://film.bombers.example/" + encodeURIComponent(name);
 
-  let goes = false, on = null;
+  let goes = false, on = null, tells = null;
   const lost = why => { if (on) say({ says: "broke", name: on.name, why: String(why) }); };
   addEventListener("error", ({ message }) => lost(message));
   addEventListener("unhandledrejection", ({ reason }) => lost(reason));
@@ -87,12 +87,15 @@
   function put(it, old) {
     if (on !== it) return;
     it.there = true;
-    old?.shown.remove();
+    old?.shown?.remove();
     document.body.append(it.shown);
-    // Told once it is on the screen, or right away when nobody is looking.
-    if (document.hidden) say({ says: "drew" });
-    else requestAnimationFrame(() => requestAnimationFrame(() => say({ says: "drew" })));
+    // Told once it is on the screen, or right away when nobody is looking: out of sight there is no next frame.
+    const tell = () => { if (tells === tell) { tells = null; say({ says: "drew" }); } };
+    tells = tell;
+    if (document.hidden) tell();
+    else requestAnimationFrame(() => requestAnimationFrame(tell));
   }
+  document.addEventListener("visibilitychange", () => { if (document.hidden) tells?.(); });
 
   async function still(name) {
     const put = (from, wide, high) => {

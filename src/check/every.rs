@@ -34,8 +34,7 @@ impl Check<'_> {
         let (games, _) = self.ask(|desk, _| desk.menu_games())?;
         self.tell(&format!("{} games", games.len()), games.len() == 23);
         // `--only=chess --times=30` goes in and out of one of them, again and again.
-        let word = |name: &str| std::env::args().find_map(|word| Some(word.strip_prefix(name)?.to_owned()));
-        let (only, times) = (word("--only="), word("--times=").and_then(|times| times.parse().ok()).unwrap_or(1));
+        let (only, times) = (crate::given("--only="), crate::given("--times=").and_then(|times| times.parse().ok()).unwrap_or(1));
         for (nth, id) in games.iter().enumerate() {
             if only.as_ref().is_some_and(|only| only != id) {
                 if nth > 0 {

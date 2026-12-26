@@ -43,7 +43,8 @@ pub const TAPES: [u32; 8] = [0xE8D49A, 0xF2A7B5, 0xF0B183, 0xB7D3A0, 0xA9C9E8, 0
 // The pictures that come with Happy Mask, with their shapes.
 pub const ART: [(&str, f32); 4] =
     [("art-poster", 2.0 / 3.0), ("art-flowers", 8.0 / 15.0), ("art-lake", 1.0), ("art-sticker", 1.0)];
-pub const WALLPAPERS: [&str; 6] = ["wall-dusk", "wall-sea", "wall-meadow", "wall-paper", "wall-plum", "wall-night-rain"];
+pub const WALLPAPERS: [&str; 9] =
+    ["wall-dusk", "wall-sea", "wall-meadow", "wall-paper", "wall-plum", "wall-night-rain", "wall-harbour", "wall-porch", "wall-sea-wall"];
 
 // The colours of words that nobody chose one for, and that have no paper under them.
 pub const INKS: [u32; 2] = [0xFCFAFF, 0x1C1924];
